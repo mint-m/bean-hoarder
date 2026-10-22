@@ -47,6 +47,15 @@ export function formToRow(form: FormState): Record<FormKey, string> {
     TASTING_NOTE: form.TASTING_NOTE.trim(),
     MEMO: form.MEMO.trim(),
     SOURCE_URL: form.SOURCE_URL.trim(),
+    FARM: form.FARM.trim(),
+    DISTRICT: form.DISTRICT.trim(),
+    PROCESS_DETAIL: form.PROCESS_DETAIL.trim(),
+    PROJECT: form.PROJECT.trim(),
+    // 줄바꿈이 곧 구성의 경계라 줄은 살리고, 줄마다 앞뒤 공백과 빈 줄만 걷는다
+    BLEND_RATIO: form.BLEND_RATIO.split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .join("\n"),
   };
 }
 
@@ -84,6 +93,11 @@ export function beanToForm(bean: Record<string, unknown>): { form: FormState; re
     TASTING_NOTE: notes,
     MEMO: g("MEMO"),
     SOURCE_URL: g("SOURCE_URL"),
+    FARM: g("FARM"),
+    DISTRICT: g("DISTRICT"),
+    PROCESS_DETAIL: g("PROCESS_DETAIL"),
+    PROJECT: g("PROJECT"),
+    BLEND_RATIO: g("BLEND_RATIO"),
   };
   return { form, retyped };
 }

@@ -23,6 +23,13 @@ export interface FormState {
   TASTING_NOTE: string;
   MEMO: string;
   SOURCE_URL: string;
+  // 상세 정보 확장(#77) — 검증 스텝의 "상세"에서 값이 있거나 사용자가 꺼낸 칸만 그린다
+  FARM: string;
+  DISTRICT: string;
+  PROCESS_DETAIL: string;
+  PROJECT: string;
+  /** 여러 줄 — 한 줄에 구성 하나 */
+  BLEND_RATIO: string;
 }
 
 export type FormKey = keyof FormState;
@@ -48,6 +55,11 @@ export function emptyForm(): FormState {
     TASTING_NOTE: "",
     MEMO: "",
     SOURCE_URL: "",
+    FARM: "",
+    DISTRICT: "",
+    PROCESS_DETAIL: "",
+    PROJECT: "",
+    BLEND_RATIO: "",
   };
 }
 

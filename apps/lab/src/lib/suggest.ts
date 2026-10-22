@@ -7,7 +7,6 @@ import { canonicalNote, FLAVOR_NOTES, parseNotes } from "@bnhd/schema/flavor";
 // 그대로 다시 내보낸다(폼 쪽 import 경로를 바꾸지 않기 위해).
 import { BLEND_VALUE, isBlend } from "@bnhd/schema/headline";
 import { ROAST_LEVELS, roastLevelValue } from "@bnhd/schema/roast";
-import { isoOffset } from "./format";
 
 export { BLEND_VALUE, isBlend };
 

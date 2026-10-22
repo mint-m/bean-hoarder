@@ -43,3 +43,17 @@ test("편집 왕복: 표기 변환(날짜·단위·대문자·노트 어휘)이 
     TASTING_NOTE: "Jasmine, Bergamot",
   });
 });
+
+test("상세 정보 5열(#77): 편집 왕복에서 값이 살고, 블렌드 구성은 줄을 지키며 빈 줄만 걷힌다", () => {
+  const detail = {
+    FARM: "La Cabaña",
+    DISTRICT: "Bruselas",
+    PROCESS_DETAIL: "72h anaerobic",
+    PROJECT: "End of Season",
+    BLEND_RATIO: "Ethiopia West Arsi 50%\nEthiopia Karamo 50%",
+  };
+  const { form } = beanToForm({ ...OLD_BEAN, ...detail });
+  expect(formToRow(form)).toMatchObject(detail);
+  const messy = formToRow({ ...form, BLEND_RATIO: "  A 50% \n\n  B 50%  \n" });
+  expect(messy.BLEND_RATIO).toBe("A 50%\nB 50%");
+});

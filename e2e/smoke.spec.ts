@@ -192,6 +192,36 @@ test("랩: 향미 피커는 어휘와 한두 글자 다른 말에 어휘 표기�
   await expect(page.locator(".note-token")).toHaveText(["Bergamot×", "Yuzzu×"]);
 });
 
+// 상세 스텝은 값이 있거나 꺼낸 칸만 그린다(#77). 고정 칸을 다 펼치면 대부분 빈 채로 남기 때문이다.
+test("랩: 상세 칸은 '+ 항목 추가'로 꺼내고, 빈 채로 꺼낸 칸은 닫을 수 있다", async ({ page }) => {
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  await page.getByRole("button", { name: /상세 \(선택\)/ }).click();
+
+  // 처음엔 아무 칸도 없다 — 추가 목록만
+  const add = page.getByRole("combobox", { name: "상세 항목 추가" });
+  await expect(add).toBeVisible();
+  await expect(page.getByPlaceholder("Finca El Paraiso")).toHaveCount(0);
+
+  // 꺼내면 그 칸이 생기고 포커스가 간다. 꺼낸 칸은 목록에서 빠진다
+  await add.selectOption({ label: "농장" });
+  const farm = page.getByPlaceholder("Finca El Paraiso");
+  await expect(farm).toBeFocused();
+  await expect(add.locator("option", { hasText: "농장" })).toHaveCount(0);
+
+  // 값이 있으면 닫기 단추가 없고, 지우는 중에도 칸이 사라지지 않는다
+  await farm.fill("La Cabaña");
+  await expect(page.getByRole("button", { name: "농장 칸 닫기" })).toHaveCount(0);
+  await farm.fill("");
+  await expect(farm).toBeVisible();
+  await page.getByRole("button", { name: "농장 칸 닫기" }).click();
+  await expect(farm).toHaveCount(0);
+  await expect(add.locator("option", { hasText: "농장" })).toHaveCount(1);
+});
+
 test("랩: 세션이 만료되면 안내와 함께 로그인 화면으로 돌아간다", async ({ page }) => {
   await page.goto("/lab/");
   await page.getByPlaceholder("ABCD").fill("TEST");
