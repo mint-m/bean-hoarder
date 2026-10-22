@@ -1105,8 +1105,10 @@ overflow-wrap: break-word; /* 단, 한 덩어리가 줄보다 길면(긴 URL 등
 밀어내기 때문이다. 반대로 <strong>일부러 잘게 끊어야 하는 곳</strong>(URL 표시, 복구키)은 그 자리에서
 <code>word-break: break-all</code>로 되돌린다 — 거기서는 읽는 리듬보다 넘치지 않는 것이 중요하다.</p>
 <p><strong>의미가 한 덩어리인 것은 붙여 둔다.</strong> 라벨과 값(<code>ALTITUDE 2100m</code>)이 서로 다른 줄로 갈리면
-둘의 관계가 끊긴다 — 쌍을 <code>white-space: nowrap</code>으로 묶고, 줄바꿈은 항목과 항목 사이에서만
-일어나게 한다(조회 카드의 <code>.spec-pair</code>).</p>
+둘의 관계가 끊긴다 — 조회 카드의 부가 스펙은 그래서 <strong>라벨/값 목록</strong>(<code>dl.spec-list</code>)이다: 라벨과 값이
+같은 행의 두 칸이라 갈릴 수 없고, 긴 값은 값 칸 안에서만 접힌다(#77). 한 줄 텍스트로 이어 붙이던
+<code>.spec-pair</code>(<code>white-space: nowrap</code> 쌍)는 항목이 넷만 돼도 세 줄로 흘러넘쳐 걷어냈다 — 여러 줄 값
+(블렌드 구성)이 들어오면 <code>nowrap</code> 쌍은 430px 컨테이너를 터뜨린다.</p>
 <h2 id="design-5-여백-레이아웃"><a class="anchor" href="#design-5-여백-레이아웃" aria-hidden="true">#</a>5. 여백 · 레이아웃</h2>
 <ul>
 <li><strong>여백 스케일</strong>(theme.css <code>--sp-1</code>…<code>--sp-7</code> = 4·8·12·16·24·32·48px, 신설). 컴포넌트 간격은 이 스케일에서
@@ -1139,7 +1141,12 @@ overflow-wrap: break-word; /* 단, 한 덩어리가 줄보다 길면(긴 URL 등
 <li><strong>보딩패스 카드(<code>.pass</code>)</strong> — 상세·조회의 핵심 컴포넌트. 항공권의 3단 구조를 그대로 쓴다:
 ① <strong>아이덴티티 밴드</strong>(<code>.pass-band</code>) — 향미 그라데이션 배경 + 산지 스와치 + 로스터리 + 헤드라인 + 서브라인,
 ② <strong>본문</strong> — 노트 칩 + <strong>티켓 정보 행</strong>(<code>.ticket-row</code>: RSTD/ROAST를 mono 컬럼으로 — 게이트/좌석
-자리) + 부가 스펙 한 줄(<code>.specline</code>), ③ 절취선(<code>.perf</code>) → <strong>스텁</strong> — KEY(티켓 번호)·<code>D+N</code>·원본 링크·메모.
+자리) + <strong>부가 스펙 목록</strong>(<code>dl.spec-list</code> — 가공·세부 프로세싱·품종·고도·
+수확·세부 지역·랏·가공소·프로젝트) + 블렌드 구성(<code>.memo.blend</code>, 여러 줄 그대로), ③ 절취선(<code>.perf</code>) → <strong>스텁</strong> — KEY(티켓 번호)·<code>D+N</code>·원본 링크·메모.
+부가 스펙 목록은 티켓 행과 같은 두 칸 구조라 <strong>두 번째 티켓 행처럼 보이면 안 된다</strong> — 테두리 없음, 12.5px,
+라벨은 <code>--sub</code> 마이크로 캡스(작은 자간), 값은 굵기 없는 <code>--sub</code> 본문체로 층을 가른다(티켓 행은 15px 굵은 mono +
+위 테두리). 농장은 스펙이 아니라 정체성이라 서브라인(지역 · 농장 · 생산자)에 둔다. 무엇이 어느 층에 가는지는
+<a href="apps/web/src/lib/spec-list.ts">apps/web/src/lib/spec-list.ts</a>가 정한다.
 브랜드는 카드 밖 페이지 푸터가 맡는다. 렌더는 <a href="apps/web/src/viewer.ts">apps/web/src/viewer.ts</a>.</li>
 <li><strong>월렛 카드(덱)</strong> — <strong>피크 밴드</strong>(<code>.w-band</code>)가 1급 설계 단위: 카드 높이를 고정하고 스택시 보이는 상단
 띠에 향미 그라데이션 + 산지 닷 + 헤드라인 + 경과일 + 로스터리·KEY를 모두 싣는다. 본문(노트·날짜)은

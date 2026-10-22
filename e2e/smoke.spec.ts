@@ -244,6 +244,37 @@ test("랩: 상세 칸은 '+ 항목 추가'로 꺼내고, 빈 채로 꺼낸 칸�
   await expect(add.locator("option", { hasText: "농장" })).toHaveCount(1);
 });
 
+// 블렌드 구성은 여러 줄이 정상이다(#77) — 랩 입력 → 저장 → 조회 카드까지 줄이 살아 있어야 한다.
+test("랩: 블렌드 원두를 끝까지 등록하면 조회 카드에 구성이 줄 그대로 뜬다", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+
+  await page.getByPlaceholder("SEY", { exact: true }).fill("E2E BLEND");
+  await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("블렌드"); // 가공·품종이 블렌드로 따라온다
+  await page.getByRole("button", { name: /상세 \(선택\)/ }).click();
+  // 블렌드면 구성 칸이 기본으로 꺼내져 있다
+  await page
+    .getByRole("textbox", { name: /블렌드 구성/ })
+    .fill("Ethiopia West Arsi 50%\nEthiopia Karamo 50%");
+  await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  await expect(page.locator(".qr-card")).toContainText("확정 KEY", { timeout: 15_000 });
+  const key = (await page.locator(".qr-card").textContent())?.match(/TEST\d{2}-\d{3}/)?.[0];
+  expect(key).toBeTruthy();
+
+  await page.goto(`/${key}`);
+  const blend = page.locator("#f-blend");
+  await expect(blend).toBeVisible();
+  expect(await page.locator("#f-blend-body").textContent()).toBe(
+    "Ethiopia West Arsi 50%\nEthiopia Karamo 50%",
+  );
+  // 구성은 스펙 목록에 섞이지 않는다
+  await expect(page.locator("#f-specs")).not.toContainText("Karamo");
+});
+
 test("랩: 세션이 만료되면 안내와 함께 로그인 화면으로 돌아간다", async ({ page }) => {
   await page.goto("/lab/");
   await page.getByPlaceholder("ABCD").fill("TEST");
