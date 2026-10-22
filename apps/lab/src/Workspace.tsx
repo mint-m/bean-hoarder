@@ -186,28 +186,38 @@ export default function Workspace({
   const roasteryUpper = form.ROASTERY.trim().toUpperCase();
 
   const row = useMemo(
-    () => ({
-      KEY: currentKey,
-      ROASTERY: roasteryUpper,
-      ORIGIN: form.ORIGIN.trim(),
-      COFFEE_NAME: form.COFFEE_NAME.trim(),
-      REGION: form.REGION.trim(),
-      PRODUCER: form.PRODUCER.trim(),
-      LOT: form.LOT.trim(),
-      WASHING_STATION: form.WASHING_STATION.trim(),
-      VARIETY: form.VARIETY.trim(),
-      PROCESS: form.PROCESS.trim(),
-      ALTITUDE: withUnit(form.ALTITUDE, "m"),
-      HARVEST: form.HARVEST.trim(),
-      ROAST_DATE: isoToDot(form.ROAST_DATE),
-      // 퇴역(#112) — 원두 폼에서 편집하지 않으므로 옛 원두에서 불러온 원문을 그대로 통과시킨다.
-      PACKAGE_DATE: form.PACKAGE_DATE.trim(),
-      NET_WEIGHT: form.NET_WEIGHT.trim(),
-      AGTRON: form.AGTRON.trim(),
-      TASTING_NOTE: form.TASTING_NOTE.trim(),
-      MEMO: form.MEMO.trim(),
-      SOURCE_URL: form.SOURCE_URL.trim(),
-    }),
+    () =>
+      ({
+        KEY: currentKey,
+        ROASTERY: roasteryUpper,
+        ORIGIN: form.ORIGIN.trim(),
+        COFFEE_NAME: form.COFFEE_NAME.trim(),
+        REGION: form.REGION.trim(),
+        PRODUCER: form.PRODUCER.trim(),
+        LOT: form.LOT.trim(),
+        WASHING_STATION: form.WASHING_STATION.trim(),
+        VARIETY: form.VARIETY.trim(),
+        PROCESS: form.PROCESS.trim(),
+        ALTITUDE: withUnit(form.ALTITUDE, "m"),
+        HARVEST: form.HARVEST.trim(),
+        ROAST_DATE: isoToDot(form.ROAST_DATE),
+        // 퇴역(#112) — 원두 폼에서 편집하지 않으므로 옛 원두에서 불러온 원문을 그대로 통과시킨다.
+        PACKAGE_DATE: form.PACKAGE_DATE.trim(),
+        NET_WEIGHT: form.NET_WEIGHT.trim(),
+        AGTRON: form.AGTRON.trim(),
+        TASTING_NOTE: form.TASTING_NOTE.trim(),
+        MEMO: form.MEMO.trim(),
+        SOURCE_URL: form.SOURCE_URL.trim(),
+        FARM: form.FARM.trim(),
+        DISTRICT: form.DISTRICT.trim(),
+        PROCESS_DETAIL: form.PROCESS_DETAIL.trim(),
+        PROJECT: form.PROJECT.trim(),
+        // 줄바꿈이 곧 구성의 경계라 줄은 살리고, 줄마다 앞뒤 공백과 빈 줄만 걷는다(#77)
+        BLEND_RATIO: form.BLEND_RATIO.split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .join("\n"),
+      }) satisfies Record<FormKey | "KEY", string>,
     [form, roasteryUpper, currentKey],
   );
 
@@ -537,6 +547,11 @@ export default function Workspace({
       TASTING_NOTE: notes,
       MEMO: g("MEMO"),
       SOURCE_URL: g("SOURCE_URL"),
+      FARM: g("FARM"),
+      DISTRICT: g("DISTRICT"),
+      PROCESS_DETAIL: g("PROCESS_DETAIL"),
+      PROJECT: g("PROJECT"),
+      BLEND_RATIO: g("BLEND_RATIO"),
     };
     setForm(next);
     setLogo((cur) => (cur.source === "manual" ? { dataUrl: null, source: null } : cur)); // 저장된 로고 우선
