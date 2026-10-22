@@ -53,6 +53,17 @@ export const BEAN_FIELDS = [
   // 조합을 대체한다(./headline buildHeadline). 선택 항목이라 required 없음. CSV 하위호환을 위해
   // 배열 맨 끝에 둔다(기존 백업엔 이 열이 없어도 import가 이름 기준 매핑으로 빈 값 처리).
   { column: "coffee_name", csv: "COFFEE_NAME" },
+  // 상세 정보 확장(#77) — 원두마다 제공 정보의 결이 달라 메모로 밀려나던 것들. 전부 선택 항목이고,
+  // CSV 하위호환을 위해 맨 끝에 붙인다(COFFEE_NAME과 같은 이유). 랩은 값이 있거나 사용자가 꺼낸 칸만 그린다.
+  // 농장·에스테이트 — 생산자(PRODUCER, 사람)·가공소(WASHING_STATION, 시설)와 다른 층
+  { column: "farm", csv: "FARM" },
+  // 세부 지역(District/Village) — REGION(zone)보다 아래 층
+  { column: "district", csv: "DISTRICT" },
+  // 세부 프로세싱 — "Triple Fermented Washed"의 괄호 안 서술. PROCESS는 핵심 명칭만 짧게 남긴다
+  { column: "process_detail", csv: "PROCESS_DETAIL" },
+  { column: "project", csv: "PROJECT" },
+  // 블렌드 구성 — **여러 줄** 텍스트, 한 줄에 구성 하나("Ethiopia West Arsi … 50%")
+  { column: "blend_ratio", csv: "BLEND_RATIO" },
 ] as const satisfies readonly BeanFieldDef[];
 
 export type BeanColumn = (typeof BEAN_FIELDS)[number]["column"];

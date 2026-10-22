@@ -202,6 +202,29 @@ test("등록: 필수 항목 누락 400 (메시지에 누락 라벨), 성공 시 
   expect(((await noPackImp.json()) as { updated: number }).updated).toBe(1);
 });
 
+// 상세 정보 확장(#77) — 새 다섯 열이 등록·조회·CSV 백업 왕복을 모두 지난다. 블렌드 구성은 여러 줄이 정상이라
+// 줄바꿈이 어디서도 깎이지 않아야 한다(CSV는 따옴표 셀로 개행을 싣는다).
+test("상세 정보 5열: 등록·조회·CSV 왕복, 블렌드 구성의 줄바꿈 보존", async () => {
+  const user = await signupUser();
+  const detail = {
+    FARM: "Finca El Paraiso",
+    DISTRICT: "Piendamó",
+    PROCESS_DETAIL: "Thermal shock, 96h anaerobic",
+    PROJECT: "Lychee Project",
+    BLEND_RATIO: "Ethiopia West Arsi 50%\nEthiopia Karamo 50%",
+  };
+  const { data } = await addBean(user.auth, detail);
+  const got = (await (await api(`/bean/${data.key}`)).json()) as { bean: Record<string, string> };
+  expect(got.bean).toMatchObject(detail);
+
+  const backup = await (await api("/export.csv", { headers: user.auth })).text();
+  await api(`/bean/${data.key}`, { method: "DELETE", headers: user.auth });
+  const res = await api("/import", { method: "POST", body: backup, headers: user.auth });
+  expect(((await res.json()) as { added: number }).added).toBe(1);
+  const restored = (await (await api(`/bean/${data.key}`)).json()) as { bean: Record<string, string> };
+  expect(restored.bean).toMatchObject(detail);
+});
+
 test("공개 조회: 인증 없이 GET, KEY 형식 오류 400, 미등록 404, 빈 필드 포함 전체 형태", async () => {
   const user = await signupUser();
   const { data } = await addBean(user.auth);
@@ -391,7 +414,9 @@ test("export/import: 보관(archived) 상태가 백업을 통과한다", async (
 
   await setArchived(true);
   const backup = await (await api("/export.csv", { headers: user.auth })).text();
-  expect(backup).toContain("COFFEE_NAME,ARCHIVED"); // 고정 후미 열
+  // 고정 후미 열. 계약 문서 수정(#77): 상세 정보 5열(FARM…BLEND_RATIO)이 COFFEE_NAME 뒤에 붙어 ARCHIVED 바로 앞이
+  // BLEND_RATIO가 됐다 — 열 추가는 백업 계약이 허용한 방향(추가만, 위치는 끝)이라 옛 백업 복원은 그대로다.
+  expect(backup).toContain("COFFEE_NAME,FARM,DISTRICT,PROCESS_DETAIL,PROJECT,BLEND_RATIO,ARCHIVED");
   expect(backup).toContain(`${data.key},`);
   expect(backup.trimEnd().endsWith(",1")).toBe(true); // boolean이 아니라 0/1 (엑셀 왕복 대비)
 
