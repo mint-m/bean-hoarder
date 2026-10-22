@@ -31,10 +31,10 @@ export const AI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/mod
 export const AI_MAX_CHARS = 30000;
 
 /**
- * 출력 토큰 상한 — 필드 14개짜리 JSON은 1,000토큰 안팎이지만, 생각(thinking)을 켠 모델은 생각한 토큰도 이 상한에서
+ * 출력 토큰 상한 — 필드 19개짜리 JSON은 1,000토큰 안팎이지만, 생각(thinking)을 켠 모델은 생각한 토큰도 이 상한에서
  * 함께 쓴다. 2만 자 페이지를 읽다 생각이 길어지면 JSON을 쓰기도 전에 상한에 닿아(`MAX_TOKENS`) 인식이 통째로 실패하고,
  * `temperature: 0`이라 다시 해도 같다. 그래서 생각 몫까지 넉넉히 둔다. 범용 생성기 악용은 이 상한이 아니라
- * 응답 스키마·허용 키·값 길이 상한(AI_VALUE_MAX)이 막는다 — 길게 써도 폼에 남는 건 필드 14개 × 1,000자다.
+ * 응답 스키마·허용 키·값 길이 상한(AI_VALUE_MAX)이 막는다 — 길게 써도 폼에 남는 건 필드 19개 × 1,000자다.
  * (`thinkingConfig`로 생각을 끄는 쪽은 모델마다 받는 값이 달라, 맞지 않으면 400 — 후보를 넘기지 않는 오류 — 으로
  * 기능 전체가 죽는다. 실제 키로 재기 전에는 넣지 않는다.)
  */
@@ -67,6 +67,12 @@ export const AI_FIELD_KEYS = [
   "AGTRON",
   "TASTING_NOTE",
   "MEMO",
+  // 상세 정보 확장(#77) — 여기 없으면 parseAiResponse가 조용히 버린다
+  "FARM",
+  "DISTRICT",
+  "PROCESS_DETAIL",
+  "PROJECT",
+  "BLEND_RATIO",
 ];
 
 /**
@@ -122,7 +128,7 @@ export const AI_PROMPT = `너는 커피 원두 상품 페이지에서 원두 정
   본 상품은 보통 페이지 제목과 가격 근처에 있다.
 - 페이지에 근거가 있는 값만 쓴다. 찾지 못한 키는 생략한다. 일반 상식으로 짐작해 채우지 않는다
   (예: 예가체프라고 고도를 짐작하지 않는다).
-- 모든 값은 한 줄 문자열이다.
+- 모든 값은 한 줄 문자열이다 (BLEND_RATIO만 구성마다 줄을 바꾼다).
 
 필드 규칙:
 - ROASTERY: 로스터리(판매 브랜드) 이름만, 페이지에 적힌 그대로 줄이거나 덧붙이지 않는다. 영문 표기가 있으면 영문으로
@@ -130,13 +136,22 @@ export const AI_PROMPT = `너는 커피 원두 상품 페이지에서 원두 정
 - ORIGIN: 생산 국가명, 영문 대문자 (예: "ETHIOPIA"). 블렌드면 "블렌드".
 - COFFEE_NAME: 로스터가 붙인 고유 제품명·시그니쳐/블렌드 네이밍이 있을 때만 (예: "푸루티 봉봉").
   단순히 국가+지역을 나열한 이름은 넣지 않는다.
-- REGION: 국가 아래 세부 지역 계층을 영문으로, 콤마로 이어 한 줄로 (예: "Yirgacheffe, Gedeb").
-- PRODUCER: 농장주·농장·협동조합 이름만 (예: "Tesfaye Bekele", "Finca La Esmeralda"). 수입사·로스터리는 넣지 않는다.
+- REGION: 국가 아래 지역(주·zone) 계층을 영문으로, 콤마로 이어 한 줄로 (예: "Yirgacheffe, Gedeb", "Huila").
+- DISTRICT: REGION보다 아래 층의 세부 지역·마을(District/Village/Woreda/Kebele)이 따로 적혀 있을 때만 (예: "Bruselas").
+- PRODUCER, FARM, WASHING_STATION은 사람·장소·시설을 가른다 — 같은 값을 두 키에 넣지 않는다.
+- PRODUCER: 생산자 사람 또는 협동조합·생산자 단체 이름만 (예: "William Ortiz", "Barichu Cooperative"). 수입사·로스터리는 넣지 않는다.
+- FARM: 농장·에스테이트·피카 장소 이름만 (예: "Finca El Paraiso", "La Cabaña").
+- WASHING_STATION: 체리를 모아 가공하는 시설(워싱 스테이션·팩토리·웻밀) 이름만 (예: "Banko Gotiti").
 - LOT: 랏 번호나 이름이 따로 표기될 때만 (예: "Lot 7").
-- WASHING_STATION: 워싱 스테이션·가공소 이름만 (예: "Banko Gotiti").
+- PROJECT: 로스터나 수입사가 붙인 프로젝트·프로그램 이름이 있을 때만 (예: "Lychee Project").
 - VARIETY: 품종명만 짧게 (예: "Chiroso", "Gesha"). 재배·선별 과정 설명은 넣지 않는다.
 - PROCESS: 가공방식 핵심 명칭만 짧게 (예: "Washed", "Natural", "Honey"). "PROCESSING" 같은 제목 아래 상세 공정
   문단(수확·발효·건조 과정)이 있어도 그 문단은 넣지 않는다 — 핵심 명칭만 PROCESS에, 상세 설명은 MEMO로.
+- PROCESS_DETAIL: 가공의 세부 서술을 한 줄로 — 명칭 옆 괄호나 짧은 구절 (예: "Triple Fermented Washed
+  (72h anaerobic, thermal shock)"이면 PROCESS="Washed", PROCESS_DETAIL="Triple fermented, 72h anaerobic,
+  thermal shock"). 문단형 서술은 여기가 아니라 MEMO로.
+- BLEND_RATIO: ORIGIN이 "블렌드"일 때만. 구성 하나를 한 줄로, 줄바꿈("\\n")으로 구분
+  (예: "Ethiopia West Arsi 50%\\nEthiopia Karamo 50%"). 단일 산지면 생략.
 - ALTITUDE: 미터 숫자 또는 범위만, 단위 없이 (예: "1900-2100"). 피트(ft)로 적혀 있으면 미터로 환산해
   정수로 반올림한다 (6,200ft → "1890").
 - HARVEST: 수확시기 (예: "25/26", "25.12-26.01").

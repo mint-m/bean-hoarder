@@ -54,12 +54,21 @@ const VARIETY_HINTS = [
 const LABEL_SYNONYMS = {
   ROASTERY: ["roastery", "roaster", "로스터리", "로스터"],
   ORIGIN: ["origin", "country", "산지", "원산지", "국가"],
-  REGION: ["region", "area", "zone", "woreda", "village", "지역", "세부지역", "마을"],
-  PRODUCER: ["producer", "farmer", "grower", "생산자", "농장"],
+  REGION: ["region", "area", "zone", "지역"],
+  // 지역 아래 층(#77) — woreda·kebele·village는 REGION(zone)이 아니라 여기다
+  DISTRICT: ["district", "woreda", "kebele", "village", "세부지역", "세부 지역", "마을"],
+  PRODUCER: ["producer", "farmer", "grower", "생산자"],
+  // ⚠️ PRODUCER **뒤에** 둔다 — findFieldForLabel은 부분 일치로 첫 항목을 잡으므로, 앞에 두면 "Farmer"가
+  // "farm"에 걸려 FARM이 이긴다. "농장"은 원래 PRODUCER가 물고 있었는데 FARM이 생기며 이리로 옮겼다(#77).
+  FARM: ["farm", "estate", "finca", "hacienda", "농장"],
+  PROJECT: ["project", "프로젝트"],
   LOT: ["lot name", "lot", "로트명", "랏"],
   WASHING_STATION: ["washing station", "wet mill", "워싱스테이션", "수세소"],
   VARIETY: ["variety", "varietal", "cultivar", "품종"],
+  // PROCESS **앞에** 둔다 — "process detail"은 부분 일치로 "process"에도 걸린다
+  PROCESS_DETAIL: ["process detail", "processing detail", "fermentation", "세부 가공", "발효"],
   PROCESS: ["process", "processing", "가공방식", "가공"],
+  BLEND_RATIO: ["blend ratio", "blend composition", "blend components", "블렌드 구성", "블렌드 비율"],
   ALTITUDE: ["altitude", "elevation", "고도"],
   HARVEST: ["harvest", "crop year", "수확시기", "수확"],
   TASTING_NOTE: [
@@ -105,7 +114,9 @@ function findFieldForLabelExact(raw) {
 // 품종·가공방식처럼 원래 짧아야 하는 필드에 두 번째로 매칭되는 값이 문장형 문단이면
 // (예: "PROCESS: Washed" 뒤에 별도로 "PROCESSING" 섹션의 상세 공정 설명이 또 있는 경우)
 // 그 필드를 덮어쓰는 대신 메모 후보로 돌린다 — 라벨 렌더링은 짧은 값을 전제로 한다.
-const SHORT_FIELDS = ["PROCESS", "VARIETY", "WASHING_STATION", "LOT"];
+// BLEND_RATIO는 넣지 않는다 — 여러 줄이 정상인데 isLongText가 \n을 긴 글로 보고 MEMO로 밀어낸다.
+// apps/lab/src/Workspace.tsx에 같은 배열이 있으니 함께 맞춘다.
+const SHORT_FIELDS = ["PROCESS", "VARIETY", "WASHING_STATION", "LOT", "FARM", "DISTRICT", "PROJECT"];
 const isLongText = (v) => v.length > 50 || /[.!?]\s+[A-Z]/.test(v) || v.includes("\n");
 
 const MONTHS = {
@@ -178,7 +189,8 @@ export function parseBeanText(text) {
   //    REGION만 예외: Region/Area/Village처럼 여러 줄이 같은 필드로 매핑될 수 있어 콤마로 이어붙인다
   //    (지역 계층을 별도 필드로 쪼개지 않고 한 줄 자유 텍스트로 유지하기로 한 결정에 따름).
   for (const line of lines) {
-    const m = /^([\w /·]{2,24})\s*[:：\-–]\s*(.+)$/.exec(line);
+    // 라벨 자리에 한글도 받는다 — 동의어에 한글이 있는데 \w만 받던 때는 "농장: …" 같은 한 줄이 통째로 무시됐다
+    const m = /^([\w가-힣 /·]{2,24})\s*[:：\-–]\s*(.+)$/.exec(line);
     if (!m) continue;
     const field = findFieldForLabel(m[1]);
     if (!field) continue;
@@ -225,6 +237,18 @@ export function parseBeanText(text) {
       if (parts.length) {
         out.MEMO = (out.MEMO ? `${out.MEMO} ` : "") + parts.join(" ").trim();
         i = j - 1; // 소비한 줄들을 다시 라벨 후보로 재검사하지 않도록 건너뛴다
+      }
+    } else if (field === "BLEND_RATIO") {
+      // 블렌드 구성은 한 줄에 구성 하나 — 다음 라벨 줄 전까지 줄바꿈을 살려 모은다(#77)
+      const parts = [];
+      let j = i + 1;
+      for (; j < lines.length && parts.length < 8; j++) {
+        if (findFieldForLabelExact(lines[j])) break;
+        parts.push(lines[j]);
+      }
+      if (parts.length) {
+        out.BLEND_RATIO = parts.join("\n");
+        i = j - 1;
       }
     } else {
       const next = lines[i + 1];
@@ -339,16 +363,22 @@ export function parseBeanText(text) {
 export const FIELD_LABELS_KO = {
   ROASTERY: "로스터리",
   ORIGIN: "국가(산지)",
-  REGION: "세부 지역",
+  COFFEE_NAME: "커피 이름",
+  REGION: "지역",
+  DISTRICT: "세부 지역",
   PRODUCER: "생산자",
+  FARM: "농장",
   LOT: "랏",
   WASHING_STATION: "워싱스테이션",
   VARIETY: "품종",
   PROCESS: "가공방식",
+  PROCESS_DETAIL: "세부 프로세싱",
   ALTITUDE: "고도",
   HARVEST: "수확시기",
   AGTRON: "로스팅 포인트",
   TASTING_NOTE: "플레이버 노트",
   SOURCE_URL: "원본 URL",
   MEMO: "기타 정보",
+  PROJECT: "프로젝트",
+  BLEND_RATIO: "블렌드 구성",
 };
