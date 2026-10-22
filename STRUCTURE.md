@@ -35,6 +35,7 @@
 
 | 경로 | 역할 |
 |---|---|
+| `db/migrate_bean_detail.sql` | 비파괴 마이그레이션(#77): 원두 상세 정보 5열 추가 — 농장·세부 지역·세부 프로세싱·프로젝트·블렌드 구성. |
 | `db/schema.sql` | D1 스키마의 단일 소스 — 새 환경은 이 파일 하나로 만든다. |
 | `db/seed.sql` | 로컬·e2e 픽스처 — e2e 계정 하나와 조회 테스트용 원두 한 건. |
 
@@ -87,7 +88,7 @@
 | 테이블 | 컬럼 |
 |---|---|
 | `users` | `usercode`, `pass_hash`, `recovery_hash`, `created_at` |
-| `beans` | `key`, `usercode`, `roastery`, `origin`, `region`, `producer`, `lot`, `washing_station`, `variety`, `process`, `altitude`, `harvest`, `roast_date`, `package_date`, `net_weight`, `agtron`, `tasting_note`, `memo`, `source_url`, `coffee_name`, `archived`, `created_at` |
+| `beans` | `key`, `usercode`, `roastery`, `origin`, `region`, `producer`, `lot`, `washing_station`, `variety`, `process`, `altitude`, `harvest`, `roast_date`, `package_date`, `net_weight`, `agtron`, `tasting_note`, `memo`, `source_url`, `coffee_name`, `farm`, `district`, `process_detail`, `project`, `blend_ratio`, `archived`, `created_at` |
 | `logos` | `usercode`, `roastery`, `data_url`, `content_type`, `updated_at` |
 | `sessions` | `token_hash`, `usercode`, `created_at`, `expires_at` |
 | `auth_attempts` | `bucket`, `count`, `reset_at` |
