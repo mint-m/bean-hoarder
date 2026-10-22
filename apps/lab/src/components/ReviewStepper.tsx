@@ -19,16 +19,14 @@ import {
   optionLabel,
   optionValue,
   PROCESS_OPTIONS,
-  packageDateChips,
   ROASTPOINT_OPTIONS,
   VARIETY_OPTIONS,
-  WEIGHT_OPTIONS,
 } from "../lib/suggest";
 import type { FormKey, FormState } from "../types";
 import FlavorPicker from "./FlavorPicker";
 import { DateStepper, Field, SuggestChips } from "./FormBits";
 
-type StepId = "identity" | "spec" | "dates" | "flavor" | "pack" | "detail";
+type StepId = "identity" | "spec" | "dates" | "flavor" | "roast" | "detail";
 
 interface StepDef {
   id: StepId;
@@ -47,14 +45,10 @@ const STEPS: StepDef[] = [
     required: ["ROASTERY", "ORIGIN"],
   },
   { id: "spec", title: "가공 · 품종", keys: ["PROCESS", "VARIETY"], required: ["PROCESS", "VARIETY"] },
-  {
-    id: "dates",
-    title: "로스팅일 · 소분일",
-    keys: ["ROAST_DATE", "PACKAGE_DATE"],
-    required: ["ROAST_DATE", "PACKAGE_DATE"],
-  },
+  // 소분일·용량은 여기 없다 — 퇴역(#112). 서비스는 소분을 다루지 않는다(원두 하나 = KEY 하나 = 라벨 하나).
+  { id: "dates", title: "로스팅일", keys: ["ROAST_DATE"], required: ["ROAST_DATE"] },
   { id: "flavor", title: "플레이버 · 커피 이름", keys: ["TASTING_NOTE", "COFFEE_NAME"], required: [] },
-  { id: "pack", title: "용량 · 로스팅 레벨", keys: ["NET_WEIGHT", "AGTRON"], required: [] },
+  { id: "roast", title: "로스팅 레벨", keys: ["AGTRON"], required: [] },
   {
     id: "detail",
     title: "상세 (선택)",
@@ -125,7 +119,7 @@ export default function ReviewStepper(p: Props) {
   const sections = useRef(new Map<StepId, HTMLElement | null>());
 
   // 등록이 막히면 호출부가 첫 미충족 필드를 보낸다 — 그 스텝을 열고 화면까지 데려간다.
-  // 지금까지는 "필수 항목을 입력하세요: 품종, 소분일" 문구만 뜨고 그 칸을 사용자가 직접 찾아야 했다.
+  // 지금까지는 "필수 항목을 입력하세요: 품종, 로스팅일" 문구만 뜨고 그 칸을 사용자가 직접 찾아야 했다.
   const focusSeq = p.focusField?.seq;
   const focusKey = p.focusField?.key;
   useEffect(() => {
@@ -304,18 +298,6 @@ export default function ReviewStepper(p: Props) {
             {/* 로스팅일은 절대 날짜보다 "며칠 전"으로 떠올리는 값이라 빼기 버튼을 겹쳐 누르게 한다.
                 위의 aux 라벨(D+N)이 누를 때마다 갱신돼 지금 어디까지 왔는지 보여준다. */}
             <DateStepper ariaLabel="로스팅일 계산" value={p.form.ROAST_DATE} onChange={pick("ROAST_DATE")} />
-            <Field label="소분일" required invalid={iv("PACKAGE_DATE")} fromAi={ai("PACKAGE_DATE")}>
-              <input type="date" {...bind("PACKAGE_DATE")} />
-            </Field>
-            {/* 이 필드는 "로스터가 포장한 날"로 오해하기 쉽다(실제로 그렇게 읽은 적이 있다).
-                저장 키는 PACKAGE_DATE 그대로이고 바뀐 것은 부르는 이름뿐이라, 뜻을 여기서 못 박는다. */}
-            <p className="hint">원두를 받아 소분해 담은 날 — 로스터가 포장한 날이 아닙니다.</p>
-            <SuggestChips
-              ariaLabel="소분일 추천"
-              options={packageDateChips()}
-              value={p.form.PACKAGE_DATE}
-              onPick={pick("PACKAGE_DATE")}
-            />
           </>
         );
 
@@ -354,22 +336,9 @@ export default function ReviewStepper(p: Props) {
           </>
         );
 
-      case "pack":
+      case "roast":
         return (
           <>
-            <Field label="용량" fromAi={ai("NET_WEIGHT")}>
-              <span className="unit-wrap">
-                <input type="text" inputMode="decimal" placeholder="20" {...bind("NET_WEIGHT")} />
-                <span className="unit">g</span>
-              </span>
-            </Field>
-            <SuggestChips
-              ariaLabel="용량 추천"
-              limit={CHIP_LIMIT}
-              options={WEIGHT_OPTIONS}
-              value={p.form.NET_WEIGHT}
-              onPick={pick("NET_WEIGHT")}
-            />
             {/* 부르는 이름은 "로스팅 레벨" — 애그트론 숫자는 로스터의 계측값이고 읽는 맥락은
                 "얼마나 볶았나"다. 저장값(#120 (울트라라이트))과 컬럼은 그대로다. */}
             <Field label="로스팅 레벨" fromAi={ai("AGTRON")}>

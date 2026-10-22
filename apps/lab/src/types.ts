@@ -1,5 +1,7 @@
 // 폼 상태 — API/CSV 키(UPPER_SNAKE)로 키잉하되 값은 입력 원문을 담는다.
-// ALTITUDE·NET_WEIGHT는 단위 없이(저장 시 m/g 자동 부착), ROAST_DATE·PACKAGE_DATE는 ISO(yyyy-mm-dd).
+// ALTITUDE는 단위 없이(저장 시 m 자동 부착), ROAST_DATE는 ISO(yyyy-mm-dd).
+// PACKAGE_DATE·NET_WEIGHT는 퇴역(#112) — 화면에 칸이 없고, 편집 때 불러온 값을 저장 원문 그대로(점 표기·단위 포함)
+// 들고 있다가 되돌려 보낼 뿐이다. 수정(PUT)이 전 필드를 덮어쓰므로 여기서 빼면 옛 원두의 값이 지워진다.
 import { isoOffset } from "./lib/format";
 
 export interface FormState {
@@ -39,7 +41,8 @@ export function emptyForm(): FormState {
     ALTITUDE: "",
     HARVEST: "",
     ROAST_DATE: isoOffset(-10),
-    PACKAGE_DATE: isoOffset(0),
+    // 새 원두는 비운다 — 칸이 없으니 "오늘"을 두면 사용자가 본 적 없는 소분일이 저장된다
+    PACKAGE_DATE: "",
     NET_WEIGHT: "",
     AGTRON: "",
     TASTING_NOTE: "",

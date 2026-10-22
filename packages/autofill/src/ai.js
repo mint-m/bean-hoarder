@@ -30,7 +30,10 @@ export const AI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/mod
 /** 한 번에 보낼 최대 글자 수. /api/fetch가 이미 20,000자로 자르므로 사실상의 상한이다. */
 export const AI_MAX_CHARS = 30000;
 
-/** AI가 채울 수 있는 필드 — 로스팅일·소분일은 페이지에 없는 정보라 제외한다. */
+/**
+ * AI가 채울 수 있는 필드 — 로스팅일은 페이지에 없는 정보라 제외한다. 소분일·용량은 퇴역했다(#112) —
+ * 로스터의 봉지 용량은 원두 정보가 아니고 서비스는 소분을 다루지 않는다. 여기 없는 키는 parseAiResponse가 버린다.
+ */
 export const AI_FIELD_KEYS = [
   "ROASTERY",
   "ORIGIN",
@@ -43,7 +46,6 @@ export const AI_FIELD_KEYS = [
   "PROCESS",
   "ALTITUDE",
   "HARVEST",
-  "NET_WEIGHT",
   "AGTRON",
   "TASTING_NOTE",
   "MEMO",
@@ -62,7 +64,6 @@ export const AI_PROMPT = `다음 텍스트는 커피 원두 상품 페이지에�
   같은 제목으로 별도의 상세 공정 설명 문단(예: "Hand-picked... Fermented... Dried...")이 있어도
   그 문단 전체를 넣지 말 것 — 핵심 명칭만 PROCESS에, 상세 설명은 MEMO로 돌린다.
 - ALTITUDE: 미터 숫자 또는 범위만, 단위 없이 (예: "1900-2100").
-- NET_WEIGHT: 그램 숫자만 (예: "200").
 - HARVEST: 수확시기 (예: "25/26", "25.12-26.01").
 - AGTRON: 로스팅 포인트. 라이트~다크 표현(Light/Medium/City/Full City/Vienna/French roast 등)이나 숫자
   (Agtron/아그트론 값)가 있으면 다음 6단계 중 가장 가까운 것으로 **아래 표기 그대로** 옮긴다
@@ -74,7 +75,7 @@ export const AI_PROMPT = `다음 텍스트는 커피 원두 상품 페이지에�
   라벨 인쇄와 기존 데이터가 영문 표기를 전제한다.
 - MEMO: 산지·농장의 배경 스토리, 또는 PROCESS·VARIETY 등 다른 필드에 넣기엔 너무 긴 상세 설명
   (발효 시간, 건조 방식, 컵핑 히스토리 등 문단형 서술)이 있으면 2~3문장으로 한국어 요약, 없으면 생략.
-- ROAST_DATE, PACKAGE_DATE는 추출하지 않는다.
+- ROAST_DATE, PACKAGE_DATE, NET_WEIGHT(용량)는 추출하지 않는다.
 허용 키: ${AI_FIELD_KEYS.join(", ")}
 JSON 객체만 출력하라.`;
 

@@ -31,8 +31,8 @@ export function walletCardHTML(b: HeadlineRow, { notes: notesEnabled, menu }: Wa
     .filter(Boolean)
     .join(" · ");
   const foot = [
+    // 용량(NET)은 싣지 않는다 — 퇴역(#112). 옛 원두에 값이 남아 있어도 화면에 나오지 않는다.
     g("ROAST_DATE") && `RSTD ${g("ROAST_DATE")}`,
-    g("NET_WEIGHT") && `NET ${g("NET_WEIGHT")}`,
     g("AGTRON").split(/\s+/)[0],
   ]
     .filter(Boolean)

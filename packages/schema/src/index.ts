@@ -41,9 +41,11 @@ export const BEAN_FIELDS = [
   { column: "altitude", csv: "ALTITUDE" },
   { column: "harvest", csv: "HARVEST" },
   { column: "roast_date", csv: "ROAST_DATE", label: "로스팅일", required: "always" },
-  // 라벨은 "소분일" — 내가 원두를 받아 나눠 담은 날이지 로스터가 포장한 날이 아니다.
-  // 키(PACKAGE_DATE)는 CSV 헤더·D1 컬럼·인쇄된 라벨의 PKGD와 묶여 있어 바꾸지 않는다.
-  { column: "package_date", csv: "PACKAGE_DATE", label: "소분일", required: "always" },
+  // 퇴역(#112) — 소분일(PACKAGE_DATE)·용량(NET_WEIGHT)은 원두 정보가 아니라 사용자의 소분 기록이라
+  // 서비스가 다루지 않는다(원두 하나 = KEY 하나 = 라벨 하나). UI에서 걷어 냈고 필수도 아니다.
+  // 열과 컬럼은 **값 보존용으로만** 남는다 — 지우면 CSV 백업 왕복과 API 응답 형태가 깨지고, 빈 TEXT
+  // 컬럼은 비용이 0이다. 수정(PUT)은 전 필드를 덮어쓰므로 랩은 화면 없이 불러온 값을 그대로 실어 보낸다.
+  { column: "package_date", csv: "PACKAGE_DATE" },
   { column: "net_weight", csv: "NET_WEIGHT" },
   { column: "agtron", csv: "AGTRON" },
   { column: "tasting_note", csv: "TASTING_NOTE" },

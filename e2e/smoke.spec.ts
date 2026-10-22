@@ -70,6 +70,10 @@ test("랩: 로그인 → 순차 검증 입력 → 등록 → QR 발급 → 덱�
   // 스텝 3(날짜) — 로스팅일은 빼기 버튼을 겹쳐 누르는 계산기다. 누적되지 않으면 "한 달 전에서
   // 며칠 더" 같은 실제 사용이 성립하지 않으므로, 두 번 눌러 합이 맞는지 확인한다.
   await page.getByRole("button", { name: /확인하고 다음/ }).click();
+  // 소분일·용량은 퇴역했다(#112) — 날짜 칸은 로스팅일 하나뿐이고 용량 칸은 어디에도 없다
+  await expect(page.locator('input[type="date"]')).toHaveCount(1);
+  await expect(page.getByText("소분일")).toHaveCount(0);
+  await expect(page.getByText("용량", { exact: true })).toHaveCount(0);
   const roast = page.locator('input[type="date"]').first();
   const before = await roast.inputValue();
   await page.getByRole("button", { name: "일주일 전" }).click();

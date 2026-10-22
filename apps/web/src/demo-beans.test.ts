@@ -51,3 +51,12 @@ test("등록 폼과 같은 필수 항목 규칙을 지킨다", () => {
     expect(missing, `${b.KEY}: 필수 항목 누락`).toEqual([]);
   }
 });
+
+// 퇴역한 필드(#112)는 데모에 값을 두지 않는다 — 화면이 그리지 않는 값이 콘텐츠에 남으면
+// "봉지마다 KEY가 따로"라는 옛 모델을 데모가 계속 설명하게 된다.
+test("퇴역한 소분일·용량에 값이 없다", () => {
+  for (const b of beans) {
+    expect(b.PACKAGE_DATE ?? "", `${b.KEY}: PACKAGE_DATE`).toBe("");
+    expect(b.NET_WEIGHT ?? "", `${b.KEY}: NET_WEIGHT`).toBe("");
+  }
+});

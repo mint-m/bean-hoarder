@@ -164,20 +164,48 @@ test("등록: 필수 항목 누락 400 (메시지에 누락 라벨), 성공 시 
     "필수 항목 누락: 국가(산지), 품종, 로스팅일",
   );
 
-  // 라벨은 스키마(BEAN_FIELDS)에서 파생되므로 오류 문구가 곧 계약이다. PACKAGE_DATE의 표시 이름을
-  // "패키징일"에서 "소분일"로 바꾼 것은 의도된 변경이라(로스터가 포장한 날이 아니라 내가 나눠 담은
-  // 날), 그 사실을 여기 남긴다 — 저장 키는 PACKAGE_DATE 그대로다.
-  const noPack = await api("/beans", {
-    ...jsonBody({ ROASTERY: "R", ORIGIN: "KENYA", VARIETY: "SL28", PROCESS: "P", ROAST_DATE: "26.07.01" }),
-    headers: user.auth,
-  });
-  expect(noPack.status).toBe(400);
-  expect(((await noPack.json()) as { error: string }).error).toBe("필수 항목 누락: 소분일");
-
   const first = await addBean(user.auth);
   expect(first.data.key).toBe(`${user.usercode}${YY}-001`);
   const second = await addBean(user.auth, { ORIGIN: "COLOMBIA" });
   expect(second.data.key).toBe(`${user.usercode}${YY}-002`);
+});
+
+// 계약 변경(#112): 소분일(PACKAGE_DATE)은 퇴역해 필수가 아니다 — 예전엔 400 "필수 항목 누락: 소분일"이었다.
+// 400→200 완화 방향이라 라이브 프론트는 깨지지 않는다. 열과 값은 남는다(보낸 값은 그대로 저장·응답된다).
+test("소분일 없이도 등록·수정·CSV 복원이 된다 — 보낸 소분일·용량은 그대로 보존", async () => {
+  const user = await signupUser();
+  const noPack = { ROASTERY: "R", ORIGIN: "KENYA", VARIETY: "SL28", PROCESS: "P", ROAST_DATE: "26.07.01" };
+
+  const created = await api("/beans", { ...jsonBody(noPack), headers: user.auth });
+  expect(created.status).toBe(200);
+  const { key } = (await created.json()) as { key: string };
+  const fresh = (await (await api(`/bean/${key}`)).json()) as { bean: Record<string, string> };
+  expect(fresh.bean.PACKAGE_DATE).toBe("");
+  expect(fresh.bean.NET_WEIGHT).toBe("");
+
+  const edited = await api(`/bean/${key}`, {
+    method: "PUT",
+    body: JSON.stringify({ ...noPack, ORIGIN: "ETHIOPIA" }),
+    headers: user.auth,
+  });
+  expect(edited.status).toBe(200);
+
+  const csv = `KEY,ROASTERY,ORIGIN,VARIETY,PROCESS,ROAST_DATE\r\n${key},R,RWANDA,Bourbon,Natural,26.07.01`;
+  const imported = await api("/import", { method: "POST", body: csv, headers: user.auth });
+  expect(imported.status).toBe(200);
+  expect((await imported.json()) as { updated: number; skippedTotal: number }).toMatchObject({
+    updated: 1,
+    skippedTotal: 0,
+  });
+
+  // 옛 원두가 가진 값은 보내면 그대로 남는다 — 랩은 화면 없이 불러온 값을 실어 보낸다
+  await api(`/bean/${key}`, {
+    method: "PUT",
+    body: JSON.stringify({ ...noPack, PACKAGE_DATE: "26.07.03", NET_WEIGHT: "20g" }),
+    headers: user.auth,
+  });
+  const kept = (await (await api(`/bean/${key}`)).json()) as { bean: Record<string, string> };
+  expect([kept.bean.PACKAGE_DATE, kept.bean.NET_WEIGHT]).toEqual(["26.07.03", "20g"]);
 });
 
 test("공개 조회: 인증 없이 GET, KEY 형식 오류 400, 미등록 404, 빈 필드 포함 전체 형태", async () => {

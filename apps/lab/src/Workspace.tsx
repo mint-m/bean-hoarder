@@ -5,7 +5,7 @@
 // 도착하는 상세 페이지"라서 이 순서다.
 import { FIELD_LABELS_KO, parseBeanText } from "@bnhd/autofill";
 import { buildLabelSVG, buildQrSVG, type LabelDesign, SPEC_POOL, SUB_POOL, verifyQr } from "@bnhd/label";
-import { canonicalizeNotes, parseNotes, serializeNotes } from "@bnhd/schema/flavor";
+import { canonicalizeNotes } from "@bnhd/schema/flavor";
 import { canonicalRoast } from "@bnhd/schema/roast";
 import type { Account } from "@bnhd/session";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -16,29 +16,14 @@ import LabelPanel from "./components/LabelPanel";
 import QrCard from "./components/QrCard";
 import ReviewStepper from "./components/ReviewStepper";
 import { api } from "./lib/api";
+import { beanToForm, formToRow, normalizeFieldValue } from "./lib/bean-form";
 import { insertByPriority, loadDesign, saveDesign } from "./lib/design";
-import { capitalizeNoteSegments, dotToIso, download, isoToDot, withUnit } from "./lib/format";
+import { capitalizeNoteSegments, download } from "./lib/format";
 import { geminiExtract } from "./lib/gemini";
 import { collectMyNotes } from "./lib/suggest";
 import { type BeanPublicRow, emptyForm, type FormKey, type FormState, type StatusLine } from "./types";
 
 const SITE = "https://bnhd.pages.dev";
-
-/**
- * 폼에 들어오는 값의 표기를 저장될 모습으로 미리 맞춘다.
- *
- * 폼이 원문을 들고 화면만 다르게 보이면, 접힌 요약·라벨 미리보기·저장값이 서로 다른 말을 한다
- * (로스터리 칸은 BIGSUR COFFEE인데 그 위 요약은 "BigSur Coffee · ETHIOPIA"로 뜬다). 값을 넣는
- * 길이 셋이라(직접 입력·칩·자동 채우기) 화면 쪽에서 막을 수 없어, 들어오는 길목 하나로 모은다.
- *
- * ROASTERY는 서버가 대문자로 정규화해 저장한다(@bnhd/schema normalizeRoastery) — 여기가 그 규칙의
- * 사본이라는 뜻이므로, 서버 쪽이 바뀌면 함께 바뀌어야 한다. AGTRON의 # 자동 부착도 같은 성격이다.
- */
-function normalizeFieldValue(key: FormKey, value: string): string {
-  if (key === "ROASTERY") return value.toUpperCase();
-  if (key === "AGTRON" && /^\d/.test(value)) return `#${value}`; // 숫자로 시작하면 # 자동 부착
-  return value;
-}
 
 /**
  * "같은 원두"를 가르는 필드 — 이 전부가 같을 때만 중복으로 본다.
@@ -174,34 +159,10 @@ export default function Workspace({
   /**
    * 로스터리는 **저장될 때 대문자로 올라간다**(@bnhd/schema normalizeRoastery, 서버가 진짜 기준).
    * 라벨 미리보기와 로고 R2 키가 그 값을 그대로 써야 미리 본 것과 저장된 것이 같다 —
-   * 라벨 렌더러는 더 이상 스스로 대문자로 바꾸지 않으므로 여기서 안 올리면 미리보기만 원문이 된다.
+   * 라벨 렌더러는 더 이상 스스로 대문자로 바꾸지 않으므로 formToRow가 올린다.
    */
-  const roasteryUpper = form.ROASTERY.trim().toUpperCase();
-
-  const row = useMemo(
-    () => ({
-      KEY: currentKey,
-      ROASTERY: roasteryUpper,
-      ORIGIN: form.ORIGIN.trim(),
-      COFFEE_NAME: form.COFFEE_NAME.trim(),
-      REGION: form.REGION.trim(),
-      PRODUCER: form.PRODUCER.trim(),
-      LOT: form.LOT.trim(),
-      WASHING_STATION: form.WASHING_STATION.trim(),
-      VARIETY: form.VARIETY.trim(),
-      PROCESS: form.PROCESS.trim(),
-      ALTITUDE: withUnit(form.ALTITUDE, "m"),
-      HARVEST: form.HARVEST.trim(),
-      ROAST_DATE: isoToDot(form.ROAST_DATE),
-      PACKAGE_DATE: isoToDot(form.PACKAGE_DATE),
-      NET_WEIGHT: withUnit(form.NET_WEIGHT, "g"),
-      AGTRON: form.AGTRON.trim(),
-      TASTING_NOTE: form.TASTING_NOTE.trim(),
-      MEMO: form.MEMO.trim(),
-      SOURCE_URL: form.SOURCE_URL.trim(),
-    }),
-    [form, roasteryUpper, currentKey],
-  );
+  const row = useMemo(() => ({ KEY: currentKey, ...formToRow(form) }), [form, currentKey]);
+  const roasteryUpper = row.ROASTERY;
 
   const label = useMemo(() => buildLabelSVG(row, design, logo.dataUrl), [row, design, logo.dataUrl]);
 
@@ -386,7 +347,6 @@ export default function Workspace({
     need(row.VARIETY, "VARIETY", "품종");
     need(row.PROCESS, "PROCESS", "가공방식");
     need(row.ROAST_DATE, "ROAST_DATE", "로스팅일");
-    need(row.PACKAGE_DATE, "PACKAGE_DATE", "소분일");
     if (missing.length) {
       setStatus({ msg: `필수 항목을 입력하세요: ${missing.join(", ")}`, cls: "error" });
       // 문구만 띄우면 그 칸을 사용자가 직접 찾아야 한다 — 첫 미충족 칸이 있는 스텝으로 데려간다.
@@ -406,10 +366,15 @@ export default function Workspace({
         !confirm(
           `이미 같은 원두가 등록돼 있습니다 — ${dup.KEY}\n` +
             `산지·지역·생산자·랏·품종·가공방식·로스팅일이 모두 같습니다.\n\n` +
-            `소분해서 라벨을 더 만드는 경우라면 그대로 진행하세요. 새로 등록할까요?`,
+            `같은 원두는 새 KEY를 받지 말고 기존 KEY의 라벨을 다시 뽑으세요 — 원두 하나에 라벨 하나, ` +
+            `몇 장 뽑을지는 정하기 나름입니다.\n\n` +
+            `그래도 새로 등록할까요? (취소하면 기존 원두의 QR 화면을 엽니다)`,
         )
       ) {
-        setStatus({ msg: `등록을 취소했습니다 — 기존 ${dup.KEY}를 목록에서 확인해 보세요.`, cls: "" });
+        // 소분은 서비스가 다루지 않는다(#112) — 같은 원두의 라벨이 더 필요하면 그 KEY의 QR을 다시 뽑는다
+        loadBeanForEdit(dup.KEY);
+        goStage("qr");
+        setStatus({ msg: `기존 ${dup.KEY}를 열었습니다 — 같은 라벨을 필요한 만큼 인쇄하세요.`, cls: "ok" });
         return;
       }
     }
@@ -466,35 +431,7 @@ export default function Workspace({
   function loadBeanForEdit(key: string) {
     const b = beans?.find((x) => x.KEY === key);
     if (!b) return;
-    const g = (k: string) => String(b[k] || "");
-    // 저장된 노트에 한글 표기가 섞여 있을 수 있다 — 자동 채우기가 "파인애플"을 넣던 시절에 등록된
-    // 원두다. 폼으로 들어오는 모든 길이 같은 규칙을 지나게 한다(fillParsed와 같은 이유).
-    // 여기서는 아무것도 저장하지 않는다. 바뀐 표기는 노트 칩으로 눈에 보이고, 반영은 저장할 때다.
-    const notes = canonicalizeNotes(g("TASTING_NOTE"));
-    // 공백·중복만 다듬은 형태와 견줘, 표기가 실제로 바뀐 경우에만 알린다
-    const retyped = notes !== serializeNotes(parseNotes(g("TASTING_NOTE")));
-    const next: FormState = {
-      // 소급 마이그레이션을 두지 않았으므로 옛 원두는 원문으로 저장돼 있다 — 폼에 들이면서
-      // 저장될 표기로 맞춘다. 안 그러면 칸은 대문자로 보이는데(input.upper) 접힌 요약만 원문이다.
-      ROASTERY: normalizeFieldValue("ROASTERY", g("ROASTERY")),
-      ORIGIN: g("ORIGIN"),
-      COFFEE_NAME: g("COFFEE_NAME"),
-      REGION: g("REGION"),
-      PRODUCER: g("PRODUCER"),
-      LOT: g("LOT"),
-      WASHING_STATION: g("WASHING_STATION"),
-      VARIETY: g("VARIETY"),
-      PROCESS: g("PROCESS"),
-      ALTITUDE: g("ALTITUDE").replace(/m$/, ""),
-      HARVEST: g("HARVEST"),
-      ROAST_DATE: dotToIso(g("ROAST_DATE")),
-      PACKAGE_DATE: dotToIso(g("PACKAGE_DATE")),
-      NET_WEIGHT: g("NET_WEIGHT").replace(/g$/, ""),
-      AGTRON: canonicalRoast(g("AGTRON")),
-      TASTING_NOTE: notes,
-      MEMO: g("MEMO"),
-      SOURCE_URL: g("SOURCE_URL"),
-    };
+    const { form: next, retyped } = beanToForm(b);
     setForm(next);
     setLogo((cur) => (cur.source === "manual" ? { dataUrl: null, source: null } : cur)); // 저장된 로고 우선
     setMode("edit");
@@ -602,7 +539,7 @@ export default function Workspace({
         if (!memoOverflow) memoOverflow = v;
         continue;
       }
-      // 파서는 단위 없는 값을 주므로 원문 그대로 폼에 (ALTITUDE·NET_WEIGHT 포함)
+      // 파서는 단위 없는 값을 주므로 원문 그대로 폼에 (ALTITUDE 포함)
       // 노트는 영문 표기로 되돌린 뒤 담는다 — AI가 "파인애플"을 주는 일이 있었고, 그대로 저장되면
       // 라벨에 한글이 찍히고 같은 향미가 카드마다 달라진다. 어휘 밖의 말은 그대로 둔다.
       next[key] = normalizeFieldValue(

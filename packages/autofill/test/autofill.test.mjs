@@ -24,11 +24,11 @@ test("라벨: 값 형식 스펙시트 인식", () => {
   assert.equal(out.PROCESS, "Washed");
   assert.equal(out.ALTITUDE, "1900-2250"); // 단위 제거 (폼이 자동 부착)
   assert.equal(out.HARVEST, "25/26");
-  assert.equal(out.NET_WEIGHT, "200");
+  assert.equal(out.NET_WEIGHT, undefined); // 용량은 퇴역(#112) — 봉지 용량은 원두 정보가 아니다
   assert.equal(out.TASTING_NOTE, "Jasmine, bergamot, white peach");
 });
 
-test("자유 텍스트: 국가·가공(가장 긴 매치)·JARC 품종·kg 환산", () => {
+test("자유 텍스트: 국가·가공(가장 긴 매치)·JARC 품종, 무게는 채우지 않음", () => {
   const out = parseBeanText(
     "This washed coffee from Colombia. Washed (36 hours wet fermentation, 21 days drying) lot. " +
       "Variety 74110 grown at 2100 masl. 1kg bag. https://shop.example/bean",
@@ -37,18 +37,13 @@ test("자유 텍스트: 국가·가공(가장 긴 매치)·JARC 품종·kg 환�
   assert.ok(out.PROCESS.startsWith("Washed (36 hours")); // 짧은 매치 대신 괄호 포함 긴 매치
   assert.equal(out.VARIETY, "74110");
   assert.equal(out.ALTITUDE, "2100");
-  assert.equal(out.NET_WEIGHT, "1000");
+  assert.equal(out.NET_WEIGHT, undefined);
   assert.equal(out.SOURCE_URL, "https://shop.example/bean");
 });
 
 test("수확시기: 월 범위 → 점 표기 정규화", () => {
   const out = parseBeanText("Harvest: December 2025 – January 2026");
   assert.equal(out.HARVEST, "25.12-26.01");
-});
-
-test("5kg 초과 무게는 오탐으로 무시", () => {
-  const out = parseBeanText("Our roastery processes 600kg per day.");
-  assert.equal(out.NET_WEIGHT, undefined);
 });
 
 test("빈 텍스트는 빈 결과", () => {
@@ -130,4 +125,12 @@ test("같은 줄(label: value) 패턴에서도 짧은 필드에 뒤늦게 붙는
     out.MEMO,
     "Hand-picked at peak ripeness. Floated and fermented underwater for six days before drying.",
   );
+});
+
+test("AI 응답: 퇴역한 용량·소분일은 모델이 넣어도 버린다 (#112)", async () => {
+  const { parseAiResponse } = await import("@bnhd/autofill/ai");
+  const text = JSON.stringify({ ORIGIN: "KENYA", NET_WEIGHT: "200", PACKAGE_DATE: "26.07.01" });
+  assert.deepEqual(parseAiResponse({ candidates: [{ content: { parts: [{ text }] } }] }), {
+    ORIGIN: "KENYA",
+  });
 });
