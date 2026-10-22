@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import {
+  bufToHex,
   hashPassword,
   normalizeRecoveryKey,
   randomRecoveryKey,
@@ -9,6 +10,12 @@ import {
   sha256hex,
   verifyPassword,
 } from "./crypto";
+
+test("bufToHex: ArrayBuffer·Uint8Array 모두 두 자리 소문자 hex", () => {
+  assert.equal(bufToHex(new Uint8Array([0, 1, 0xab, 0xff])), "0001abff");
+  assert.equal(bufToHex(new Uint8Array([0x0f, 0xa0]).buffer), "0fa0");
+  assert.equal(bufToHex(new Uint8Array()), "");
+});
 
 test("hashPassword/verifyPassword: PBKDF2 왕복 + 오답 거부", async () => {
   const h = await hashPassword("ABCD", "1234");
