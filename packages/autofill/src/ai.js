@@ -50,6 +50,12 @@ export const AI_FIELD_KEYS = [
   "TASTING_NOTE",
   "MEMO",
   "SOURCE_URL",
+  // 상세 정보 확장(#77) — 여기 없으면 parseAiResponse가 조용히 버린다
+  "FARM",
+  "DISTRICT",
+  "PROCESS_DETAIL",
+  "PROJECT",
+  "BLEND_RATIO",
 ];
 
 export const AI_PROMPT = `다음 텍스트는 커피 원두 상품 페이지에서 추출한 것이다. 원두 정보를 JSON 객체로 추출하라.
@@ -58,11 +64,23 @@ export const AI_PROMPT = `다음 텍스트는 커피 원두 상품 페이지에�
 - ORIGIN: 생산 국가명, 영문 대문자 (예: "ETHIOPIA"). 블렌드면 "블렌드".
 - COFFEE_NAME: 로스터가 붙인 고유 제품명·시그니쳐/블렌드 네이밍이 있을 때만 (예: "푸루티 봉봉").
   단순히 국가+지역을 나열한 이름은 넣지 않는다. 없으면 생략.
-- REGION: 국가 아래 세부 지역 계층을 콤마로 이어 한 줄로 (예: "Yirgacheffe, Gedeb").
+- REGION: 국가 아래 지역(주·zone) 계층을 콤마로 이어 한 줄로 (예: "Yirgacheffe, Gedeb", "Huila").
+- DISTRICT: REGION보다 아래 층의 세부 지역·마을(District/Village/Woreda/Kebele)이 따로 적혀 있을 때만.
+- 사람·장소·시설을 가른다 — 같은 값을 두 키에 넣지 않는다:
+  · PRODUCER: 생산자 **사람** 또는 협동조합·생산자 단체 이름 (예: "William Ortiz", "Barichu Cooperative").
+  · FARM: 농장·에스테이트·피카 **장소** 이름 (예: "Finca El Paraiso", "La Cabaña").
+  · WASHING_STATION: 체리를 모아 가공하는 **시설**(워싱스테이션·팩토리·웻밀) 이름 (예: "Gedeb CWS").
+- LOT: 랏 이름·번호.
+- PROJECT: 로스터나 수입사가 붙인 프로젝트·프로그램 이름이 있을 때만 (예: "Lychee Project").
 - VARIETY: 품종명만 짧게 (예: "Chiroso", "Gesha"). 재배·선별 과정 설명은 넣지 않는다.
 - PROCESS: 가공방식 핵심 명칭만 짧게 (예: "Washed", "Natural", "Honey"). 페이지에 "PROCESSING"
   같은 제목으로 별도의 상세 공정 설명 문단(예: "Hand-picked... Fermented... Dried...")이 있어도
-  그 문단 전체를 넣지 말 것 — 핵심 명칭만 PROCESS에, 상세 설명은 MEMO로 돌린다.
+  그 문단 전체를 넣지 말 것 — 핵심 명칭만 PROCESS에 둔다.
+- PROCESS_DETAIL: 가공의 세부 서술을 한 줄로 — 명칭 옆 괄호나 짧은 구절 (예: "Triple Fermented Washed
+  (72h anaerobic, thermal shock)"이면 PROCESS="Washed", PROCESS_DETAIL="Triple fermented, 72h anaerobic,
+  thermal shock"). 문단형 서술은 여기가 아니라 MEMO로.
+- BLEND_RATIO: ORIGIN이 "블렌드"일 때만. 구성 하나를 한 줄로, 줄바꿈("\n")으로 구분
+  (예: "Ethiopia West Arsi 50%\nEthiopia Karamo 50%"). 단일 산지면 생략.
 - ALTITUDE: 미터 숫자 또는 범위만, 단위 없이 (예: "1900-2100").
 - HARVEST: 수확시기 (예: "25/26", "25.12-26.01").
 - AGTRON: 로스팅 포인트. 라이트~다크 표현(Light/Medium/City/Full City/Vienna/French roast 등)이나 숫자

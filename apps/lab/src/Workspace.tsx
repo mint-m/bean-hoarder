@@ -55,7 +55,8 @@ const SUB_KEYS = SUB_POOL.map(([k]) => k) as FormKey[];
 const SPEC_KEYS = SPEC_POOL.map(([k]) => k) as FormKey[];
 
 // 품종·가공방식처럼 원래 짧아야 하는 필드에 문장형 문단이 들어오면 메모 후보로 돌린다
-const SHORT_FIELDS = ["PROCESS", "VARIETY", "WASHING_STATION", "LOT"];
+// (@bnhd/autofill autofill.js의 SHORT_FIELDS와 같은 목록 — BLEND_RATIO는 여러 줄이 정상이라 넣지 않는다)
+const SHORT_FIELDS = ["PROCESS", "VARIETY", "WASHING_STATION", "LOT", "FARM", "DISTRICT", "PROJECT"];
 const isParagraphLike = (v: string) => v.length > 50 || /[.!?]\s+[A-Z]/.test(v) || v.includes("\n");
 
 export interface LogoState {

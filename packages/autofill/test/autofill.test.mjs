@@ -134,3 +134,60 @@ test("AI 응답: 퇴역한 용량·소분일은 모델이 넣어도 버린다 (#
     ORIGIN: "KENYA",
   });
 });
+
+// #77 — 사람(생산자)·장소(농장)·시설(워싱스테이션)을 가른다. findFieldForLabel은 부분 일치로 첫 항목을 잡으므로
+// FARM이 PRODUCER보다 앞에 오면 "Farmer"가 "farm"에 걸린다 — 그 순서 회귀를 잠근다.
+test("Farm·Producer·Farmer가 한 입력에 있어도 각자 제 필드로", () => {
+  const out = parseBeanText(
+    ["Farm: Finca El Paraiso", "Producer: Diego Bermudez", "Washing Station: Gatomboya"].join("\n"),
+  );
+  assert.equal(out.FARM, "Finca El Paraiso");
+  assert.equal(out.PRODUCER, "Diego Bermudez");
+  assert.equal(out.WASHING_STATION, "Gatomboya");
+  assert.equal(parseBeanText("Farmer: Diego Bermudez").PRODUCER, "Diego Bermudez");
+  assert.equal(parseBeanText("Farmer: Diego Bermudez").FARM, undefined);
+});
+
+test("농장: → FARM (예전엔 PRODUCER가 물고 있었다)", () => {
+  const out = parseBeanText("농장: 라 카바냐\n생산자: 윌리엄 오르티스");
+  assert.equal(out.FARM, "라 카바냐");
+  assert.equal(out.PRODUCER, "윌리엄 오르티스");
+});
+
+test("세부 지역·세부 가공·프로젝트는 각자 제 필드로 — Process Detail이 PROCESS에 먹히지 않는다", () => {
+  const out = parseBeanText(
+    [
+      "Region: Cauca",
+      "District: Piendamó",
+      "Process: Washed",
+      "Process Detail: Thermal shock, 96h anaerobic",
+      "Project: Lychee Project",
+    ].join("\n"),
+  );
+  assert.equal(out.REGION, "Cauca");
+  assert.equal(out.DISTRICT, "Piendamó");
+  assert.equal(out.PROCESS, "Washed");
+  assert.equal(out.PROCESS_DETAIL, "Thermal shock, 96h anaerobic");
+  assert.equal(out.PROJECT, "Lychee Project");
+});
+
+test("블렌드 구성: 표제 다음 여러 줄을 줄바꿈 그대로 모으고 다음 라벨 줄에서 멈춘다", () => {
+  const out = parseBeanText(
+    ["Blend Composition", "Ethiopia West Arsi 50%", "Ethiopia Karamo 50%", "Process", "Natural"].join("\n"),
+  );
+  assert.equal(out.BLEND_RATIO, "Ethiopia West Arsi 50%\nEthiopia Karamo 50%");
+  assert.equal(out.PROCESS, "Natural");
+});
+
+test("AI 응답: 상세 5열을 받아들인다 (#77) — 허용 키에 없으면 조용히 버려진다", async () => {
+  const { parseAiResponse } = await import("@bnhd/autofill/ai");
+  const fields = {
+    FARM: "La Cabaña",
+    DISTRICT: "Bruselas",
+    PROCESS_DETAIL: "72h anaerobic",
+    PROJECT: "End of Season",
+    BLEND_RATIO: "A 50%\nB 50%",
+  };
+  const text = JSON.stringify(fields);
+  assert.deepEqual(parseAiResponse({ candidates: [{ content: { parts: [{ text }] } }] }), fields);
+});
