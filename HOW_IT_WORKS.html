@@ -285,7 +285,7 @@ merge-base가 옛날에 묶인 채 굳고, 다음 승격 PR이 <strong>내용 �
 </li>
 <li><p><strong>가입 모드</strong>: 관리 화면에서 <strong>초대코드 / 누구나 / 받지 않음</strong> 셋 중 하나 — D1 <code>settings</code> 테이블의 <code>signup_mode</code>. 초대코드 값 자체는 여전히 위 secret이고, 여기서 바꾸는 것은 &quot;지금 문이 열려 있는가&quot;뿐이다. 행이 없으면 초대코드(종전 동작).</p>
 </li>
-<li><p><strong>향미 어휘 승격</strong>: 관리 화면 &quot;향미 승격 후보&quot;가 어휘(<code>packages/schema/src/flavor.ts</code>)에 없는데 등록된 노트를 사용자 수 순으로, 건수와 함께 보여 준다. 어휘와 한두 글자 다른 말에는 &quot;오타? →&quot;가 붙는다. <strong>승격은 PR로</strong> — 그 파일에 한 줄 + <code>apps/web/src/lib/coffee-color.ts</code>의 노트 색. 색 없이 노트만 더하면 <code>flavor-coverage.test.ts</code>가 막는다. 오타 후보(<code>Bergamott</code>)는 승격하지 않는다.</p>
+<li><p><strong>향미 어휘 승격</strong>: 관리 화면 &quot;향미 승격 후보&quot;가 어휘(<code>packages/schema/src/flavor.ts</code>)에 없는데 등록된 노트를 사용자 수 순으로, 건수와 함께 보여 준다. 어휘와 한두 글자 다른 말에는 &quot;오타? →&quot;가 붙는다. <strong>승격은 PR로</strong> — 그 파일에 한 줄 + <code>apps/web/src/lib/coffee-color.ts</code>의 노트 색. 색 없이 노트만 더하면 <code>flavor-coverage.test.ts</code>가 막는다. 오타 후보(<code>Bergamott</code>)는 승격하지 않는다 — 등록 폼의 향미 피커가 같은 판정으로 저장 전에 &quot;혹시 Bergamot인가요?&quot;를 먼저 제안한다(받지 않고 그대로 담을 수도 있다).</p>
 </li>
 <li><p><strong>AI 인식 키(선택)</strong>: <code>npx wrangler pages secret put GEMINI_API_KEY</code> — 키를 넣지 않으면 AI 대행이 503으로 응답하고 클라이언트가 규칙 기반 인식으로 내려가므로 서비스는 그대로 동작한다. 하루 한도는 계정별 10회·전역 100회(<code>packages/api/src/lib/ai-quota.ts</code>) — 무료 등급을 넘겨 조용히 죽는 대신 코드가 먼저 막는다.</p>
 </li>

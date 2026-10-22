@@ -6,6 +6,7 @@ import {
   canonicalizeNotes,
   canonicalNote,
   FLAVOR_NOTES,
+  nearestKnown,
   parseNotes,
   searchNotes,
   serializeNotes,
@@ -104,4 +105,13 @@ test("콤마 목록 전체를 되돌리고 중복을 지운다", () => {
     "Pineapple, Jasmine, 알수없는향",
   );
   assert.equal(canonicalizeNotes(""), "");
+});
+
+test("nearestKnown: 어휘와 한두 글자 다른 말은 가장 가까운 표기를, 먼 말은 null", () => {
+  assert.equal(nearestKnown("Bergamott"), "Bergamot");
+  assert.equal(nearestKnown("Yakult"), null);
+  assert.equal(nearestKnown("zz"), null); // 두 글자 이하는 한 글자 차이가 곧 다른 말이다
+  assert.equal(nearestKnown("자뭉"), "Grapefruit"); // 두 글자 한글 노트의 오타도 잡는다(자몽)
+  assert.equal(nearestKnown("제스민"), "Jasmine"); // 별칭(재스민)의 오타 — 한글 표기(자스민)와도 한 글자 차이
+  assert.equal(nearestKnown("계하"), "Osmanthus"); // 별칭(계화)에만 가까운 오타 — 한글 표기는 금목서
 });

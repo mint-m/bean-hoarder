@@ -6,7 +6,15 @@
 //
 // **저장값은 영문**이다(@bnhd/schema/flavor). 한글은 검색을 돕는 보조어일 뿐 — 이 값이 인쇄 라벨에
 // 그대로 찍히고 조회 카드의 색을 정한다. 목록에 없는 향미는 친 그대로 들어간다(막지 않는다).
-import { norm, parseNotes, searchNotes, serializeNotes } from "@bnhd/schema/flavor";
+// 다만 어휘와 한두 글자만 다르면 "혹시 …인가요?"를 먼저 보여 준다(#125) — 오타는 저장되기 전에 잡는다.
+import {
+  FLAVOR_NOTES,
+  nearestKnown,
+  norm,
+  parseNotes,
+  searchNotes,
+  serializeNotes,
+} from "@bnhd/schema/flavor";
 import { useId, useRef, useState } from "react";
 import { capitalizeNoteSegments } from "../lib/format";
 
@@ -19,7 +27,14 @@ interface Candidate {
   value: string;
   hint: string;
   mine?: boolean;
+  /** 오타 교정 제안 — "혹시 …인가요?" */
+  suggest?: boolean;
+  /** 친 값을 그대로 담는 탈출구 */
+  typed?: boolean;
 }
+
+/** 어휘 표기의 한글 — 제안 줄에 곁들인다(nearestKnown은 영문 표기를 돌려준다). */
+const koOf = (en: string): string => FLAVOR_NOTES.find((n) => n.en === en)?.ko ?? "";
 
 export default function FlavorPicker({
   value,
@@ -73,6 +88,22 @@ export default function FlavorPicker({
    * 실수 한 번으로 깨진다. 목록에 없을 때는 견줄 대상 자체가 없어 그 위험이 없다.
    */
   const showNew = open && !!typed && !results.length && !has(typed);
+  /**
+   * 오타 교정 제안 — 탈출구가 열릴 때(어휘 검색에 하나도 안 걸릴 때)만, 그 줄 **위에** 둔다.
+   *
+   * 판정은 관리 화면 승격 후보의 "오타?" 힌트와 같은 nearestKnown이다. 강조는 제안 쪽에 먼저 두지만
+   * 강제하지 않는다 — 어휘에 없는 진짜 새 말일 수 있으므로 "그대로 담기"는 바로 아래에 남는다.
+   */
+  const similar = showNew ? nearestKnown(typed) : null;
+  const suggestion = similar && !has(similar) ? similar : null;
+  /** 검색 결과 뒤에 붙는 동작 줄 — 제안(있으면)과 그대로 담기 */
+  const extras: Candidate[] = showNew
+    ? [
+        ...(suggestion ? [{ value: suggestion, hint: koOf(suggestion), suggest: true }] : []),
+        { value: typed, hint: "목록에 없음 — 그대로 담기", typed: true },
+      ]
+    : [];
+  const rows = [...results, ...extras];
 
   function add(v: string) {
     if (v && !has(v)) onChange(serializeNotes([...tokens, v]));
@@ -85,7 +116,7 @@ export default function FlavorPicker({
   }
   /** 지금 강조된 줄을 담는다. 후보가 없으면 친 값 그대로. */
   function commit() {
-    const picked = results[active];
+    const picked = rows[active];
     if (picked) add(picked.value);
     else if (typed) add(typed);
   }
@@ -95,7 +126,7 @@ export default function FlavorPicker({
     // keydown과 확정 뒤 keydown을 둘 다 보내, "자스민"+Enter 한 번에 Jasmine이 담기고 남은 "민"이나
     // 빈 검색어의 첫 후보(Floral)가 하나 더 담긴다. Safari는 isComposing 대신 keyCode 229로 알린다.
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    const rows = results.length + (showNew ? 1 : 0);
+    const count = rows.length;
     if (e.key === "Enter") {
       e.preventDefault(); // 폼 제출을 막는다 — 여기서 Enter는 "담기"다
       commit();
@@ -103,12 +134,12 @@ export default function FlavorPicker({
       // 콤마를 칠 필요는 없지만, 쳤다면 "이 항목 끝"이라는 뜻이다
       e.preventDefault();
       commit();
-    } else if (e.key === "ArrowDown" && rows) {
+    } else if (e.key === "ArrowDown" && count) {
       e.preventDefault();
-      setActive((i) => (i + 1) % rows);
-    } else if (e.key === "ArrowUp" && rows) {
+      setActive((i) => (i + 1) % count);
+    } else if (e.key === "ArrowUp" && count) {
       e.preventDefault();
-      setActive((i) => (i - 1 + rows) % rows);
+      setActive((i) => (i - 1 + count) % count);
     } else if (e.key === "Escape") {
       setOpen(false);
     } else if (e.key === "Backspace" && !query && tokens.length) {
@@ -153,37 +184,29 @@ export default function FlavorPicker({
           onBlur={() => setOpen(false)}
           onKeyDown={onKeyDown}
         />
-        {open && (results.length > 0 || showNew) && (
+        {open && rows.length > 0 && (
           <div className="notepick-menu" id={menuId} role="listbox">
-            {results.map((n, i) => (
+            {rows.map((n, i) => (
               <button
-                key={n.value}
+                key={`${n.typed ? "typed" : n.suggest ? "suggest" : "note"}:${n.value}`}
                 type="button"
                 role="option"
                 aria-selected={i === active}
-                className={`notepick-opt${i === active ? " on" : ""}`}
+                className={`notepick-opt${n.typed ? " notepick-new" : ""}${n.suggest ? " notepick-suggest" : ""}${i === active ? " on" : ""}`}
                 onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={() => setActive(i)}
                 onClick={() => add(n.value)}
               >
-                {n.value}
+                {n.suggest ? (
+                  <span>
+                    혹시 <b>{n.value}</b>인가요?
+                  </span>
+                ) : (
+                  n.value
+                )}
                 <span className={`notepick-ko${n.mine ? " mine" : ""}`}>{n.hint}</span>
               </button>
             ))}
-            {showNew && (
-              <button
-                type="button"
-                role="option"
-                aria-selected={active === results.length}
-                className={`notepick-opt notepick-new${active === results.length ? " on" : ""}`}
-                onMouseDown={(e) => e.preventDefault()}
-                onMouseEnter={() => setActive(results.length)}
-                onClick={() => add(typed)}
-              >
-                {typed}
-                <span className="notepick-ko">목록에 없음 — 그대로 담기</span>
-              </button>
-            )}
           </div>
         )}
       </div>

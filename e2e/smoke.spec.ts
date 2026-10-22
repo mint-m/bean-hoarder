@@ -159,6 +159,35 @@ test("랩: 향미 피커는 한글 조합 중의 Enter를 담기로 받지 않�
   await expect(search).toHaveValue("");
 });
 
+// 오타는 저장되기 전에 잡는다(#125) — 어휘와 한두 글자 다르면 "혹시 …인가요?"가 먼저 강조된다.
+// 강제는 아니다: 바로 아래 "그대로 담기"로 친 말을 그대로 담을 수 있어야 한다(어휘에 없는 진짜 새 말).
+test("랩: 향미 피커는 어휘와 한두 글자 다른 말에 어휘 표기를 제안한다", async ({ page }) => {
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  await page.getByRole("button", { name: /플레이버 · 커피 이름/ }).click();
+
+  const search = page.getByRole("combobox", { name: "향미 검색" });
+  await search.fill("Bergamott");
+  const suggest = page.getByRole("option", { name: /혹시 Bergamot인가요/ });
+  await expect(suggest).toBeVisible();
+  await expect(suggest).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("option", { name: /그대로 담기/ })).toBeVisible();
+
+  // 수락(Enter) → 어휘 표기로 담긴다
+  await search.press("Enter");
+  await expect(page.locator(".note-token")).toHaveText(["Bergamot×"]);
+
+  // 거절 — 아래 줄로 내려가 친 그대로 담는다
+  await search.fill("Yuzzu");
+  await expect(page.getByRole("option", { name: /혹시 Yuzu인가요/ })).toBeVisible();
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  await expect(page.locator(".note-token")).toHaveText(["Bergamot×", "Yuzzu×"]);
+});
+
 test("랩: 세션이 만료되면 안내와 함께 로그인 화면으로 돌아간다", async ({ page }) => {
   await page.goto("/lab/");
   await page.getByPlaceholder("ABCD").fill("TEST");

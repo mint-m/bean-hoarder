@@ -368,6 +368,10 @@ h2 {
   border: 1px dashed var(--line);
   border-radius: var(--radius-pill);
 }
+/* 오타 교정 제안(#125) — 어휘 표기만 굵게. 아래 "그대로 담기"와 점선으로 갈린다 */
+.notepick-suggest b {
+  font-weight: 600;
+}
 /* 목록에 없는 값을 그대로 담는 줄 — 값이 아니라 동작이라 .chip-more와 같은 결로 점선 */
 .notepick-new {
   border-top: 1px dashed var(--line);
