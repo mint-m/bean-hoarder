@@ -1,0 +1,809 @@
+// AI PR 리뷰의 순수 로직 — 라운드 판정·지적 배치·열린 지적 추적·커밋 status 계산·프롬프트·렌더.
+//
+// 네트워크와 git을 모르는 함수만 둔다. 오케스트레이션(ai-review.mjs)은 이것들을 엮어 GitHub·Gemini·git을
+// 부를 뿐이라, 리뷰 루프가 "어떤 상태에서 무엇을 하는가"는 전부 여기서 테스트된다
+// (ai-review.test.mjs). 예전에는 1천 줄짜리 스크립트 하나에 테스트가 없어, 루프가 조용히 멈춰도
+// 아무것도 잡지 못했다.
+
+import { createHash } from "node:crypto";
+
+// ── 표식 ─────────────────────────────────────────────────────────
+// 봇이 남기는 상태는 전부 코멘트 본문의 HTML 주석에 숨긴다. 별도 저장소 없이 PR 자체가 루프의
+// 상태가 된다 — 다음 라운드는 PR을 읽기만 하면 어디까지 했는지 안다.
+
+export const BOT_SIGNATURE = "<!-- ai-pr-review-bot -->";
+/** 지적 하나의 지문과 심각도 — 이미 올린 것을 다시 올리지 않고, status 계산에 심각도를 쓴다 */
+export const FINDING_TAG = (sig, sev) => `<!-- ai-finding:${sig}${sev ? ` sev=${sev}` : ""} -->`;
+// sev는 선택 — 이 표식을 도입하기 전의 코멘트(`<!-- ai-finding:abc… -->`)도 같은 정규식으로 읽힌다
+export const FINDING_TAG_RE = /<!-- ai-finding:([0-9a-f]{12})(?: sev=([a-z]+))? -->/g;
+/** 라운드가 검토를 마친 커밋 — 다음 push는 여기서부터의 증분만 본다 */
+export const REVIEWED_TAG = (sha) => `<!-- ai-reviewed:${sha} -->`;
+const REVIEWED_TAG_RE = /<!-- ai-reviewed:([0-9a-f]{40}) -->/;
+/** 봇이 "고쳐졌다"고 확인한 답글 — resolve API가 거절돼도 이 답글로 닫힌 것으로 센다 */
+export const FIXED_TAG = (sha) => `<!-- ai-fixed:${sha} -->`;
+const FIXED_TAG_RE = /<!-- ai-fixed:[0-9a-f]{7,40} -->/;
+
+/** 커밋 status의 context — 사람과 에이전트가 "리뷰 루프가 수렴했는가"를 여기서 읽는다 */
+export const STATUS_CONTEXT = "AI Review";
+
+// ── 심각도 ───────────────────────────────────────────────────────
+
+export const SEV_ORDER = ["critical", "high", "medium", "low", "nit"];
+export const SEV_LABEL = {
+  critical: "🔴 CRITICAL",
+  high: "🟠 HIGH",
+  medium: "🟡 MEDIUM",
+  low: "🔵 LOW",
+  nit: "⚪ NIT",
+  unknown: "⚫ 미분류",
+};
+// responseSchema를 무시하는 모델이 "blocker"·"Warning" 같은 값을 준다. 대소문자는 흡수하고, 모르는
+// 값은 짐작해 등급을 매기지 않고 "미분류"로 드러낸다 — 집계에서 통째로 빠지지 않게(#73).
+export const sevKey = (s) => {
+  const k = String(s || "").toLowerCase();
+  return SEV_ORDER.includes(k) ? k : "unknown";
+};
+/** 심각도 순위 — 작을수록 심각하다. 미분류는 medium과 같게 본다(모른다고 가볍게 치지 않는다). */
+const sevRank = (s) => {
+  const k = sevKey(s);
+  return k === "unknown" ? SEV_ORDER.indexOf("medium") : SEV_ORDER.indexOf(k);
+};
+
+/**
+ * 지적의 동일성 판단 기준 — 파일·줄·분류.
+ *
+ * 설명 문구는 넣지 않는다. 같은 문제라도 실행할 때마다 표현이 조금씩 달라지는데, 문구까지 지문에
+ * 넣으면 같은 지적이 매번 새것으로 잡혀 걸러지지 않는다. 줄이 움직인 같은 지적은 지문이 달라지므로
+ * 열린 지적과의 근접 비교(isNearDuplicate)가 한 번 더 거른다.
+ */
+export function fingerprint(f) {
+  return createHash("sha1")
+    .update(`${f.file || ""}|${f.line ?? ""}|${f.category || ""}`)
+    .digest("hex")
+    .slice(0, 12);
+}
+
+/** 같은 파일·같은 분류에서 몇 줄 안쪽이면 같은 지적으로 본다 — 앞에 줄이 끼어 밀린 경우 */
+export function isNearDuplicate(f, open, slack = 3) {
+  return open.some(
+    (o) =>
+      o.path === f.file &&
+      (o.category || "") === (f.category || "") &&
+      o.line != null &&
+      f.line != null &&
+      Math.abs(Number(o.line) - Number(f.line)) <= slack,
+  );
+}
+
+// ── diff ─────────────────────────────────────────────────────────
+
+/**
+ * diff에서 **오른쪽(변경 후) 파일의 몇 번째 줄이 코멘트를 받을 수 있는지** 뽑는다.
+ *
+ * 인라인 코멘트는 PR diff에 실제로 등장하는 줄에만 달 수 있고, 리뷰 API는 **코멘트 하나가 틀리면
+ * 리뷰 전체를 거절한다.** 그래서 보내기 전에 여기서 거른다. 추가된 줄(+)만 담는다 — 이 PR이 바꾸지
+ * 않은 자리에 지적을 붙이면 무엇을 고치라는 말인지 흐려진다.
+ */
+export function diffLineMap(diff) {
+  const map = new Map();
+  let path = null;
+  let newLine = 0;
+  for (const raw of diff.split("\n")) {
+    if (raw.startsWith("diff --git ")) {
+      path = (raw.match(/ b\/(.+)$/) || [])[1] || null;
+      continue;
+    }
+    if (raw.startsWith("--- ")) continue;
+    if (raw.startsWith("+++ ")) {
+      const plus = raw.match(/^\+\+\+ b\/(.+)$/);
+      path = plus ? plus[1] : null; // +++ /dev/null — 삭제된 파일에는 달 줄이 없다
+      continue;
+    }
+    const hunk = raw.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunk) {
+      newLine = Number(hunk[1]);
+      continue;
+    }
+    if (!path) continue;
+    if (raw.startsWith("+")) {
+      if (!map.has(path)) map.set(path, new Set());
+      map.get(path).add(newLine);
+      newLine += 1;
+    } else if (raw.startsWith(" ")) {
+      newLine += 1;
+    }
+  }
+  return map;
+}
+
+/** diff가 건드린 파일 — 지운 파일도 포함한다(`diff --git a/x b/x` 줄 기준) */
+export function diffFiles(diff) {
+  return new Set([...diff.matchAll(/^diff --git a\/\S+ b\/(\S+)$/gm)].map((m) => m[1]));
+}
+
+/** lockfile·vendor처럼 읽어 봐야 지적이 나올 수 없는 파일 */
+const NOISE_FILE_RE = /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$|(^|\/)vendor\//;
+export const isNoiseFile = (path) => NOISE_FILE_RE.test(path);
+
+/**
+ * 모델에게 줄 diff를 파일 단위로 담는다. 중간에서 끊지 않는다 — 반쪽짜리 파일은 잘못된 판단을
+ * 부른다. 예전에는 이어 붙인 문자열을 통째로 잘라 큰 PR에서 **전체의 11%**만 남겼다.
+ */
+export function packDiff(diff, maxChars) {
+  const chunks = diff
+    .split(/^diff --git /m)
+    .filter(Boolean)
+    .map((chunk) => `diff --git ${chunk}`);
+  let text = "";
+  const skipped = [];
+  for (const chunk of chunks) {
+    const file = (chunk.match(/^diff --git a\/\S+ b\/(\S+)/) || [])[1] || "?";
+    if (isNoiseFile(file)) continue;
+    if (text.length + chunk.length > maxChars) skipped.push(file);
+    else text += chunk;
+  }
+  return { text, skipped };
+}
+
+/**
+ * 선언 한 줄에서 심볼 이름을 뽑는 패턴 — **export된 것만.** 지역 변수까지 세면 `cur`·`first` 같은
+ * 이름이 저장소 전체에서 엉뚱한 "호출부"를 끌고 온다.
+ */
+const DECL_PATTERNS = [
+  /^[+-]\s*export\s+(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/,
+  /^[+-]\s*export\s+(?:abstract\s+)?(?:const|let|var|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/,
+];
+const EXPORT_OPEN_RE = /^[+-]\s*export\s*\{(.*)$/;
+
+/** 이 diff가 선언을 건드린 export 심볼 — diff 밖 호출부를 찾는 데 쓴다 */
+export function changedSymbols(diff) {
+  const symbols = new Set();
+  const addNames = (segment) => {
+    for (const part of segment.split("}")[0].split(",")) {
+      const name = part
+        .trim()
+        .split(/\s+as\s+/)
+        .pop()
+        ?.trim();
+      if (name && /^[A-Za-z_$][\w$]*$/.test(name)) symbols.add(name);
+    }
+  };
+  // 재수출 목록은 여러 줄일 수 있다. 열림 상태를 들고 다음 줄로 이어 읽되 헌크가 바뀌면 버린다.
+  let openList = false;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("@@")) {
+      openList = false;
+      continue;
+    }
+    if (!/^[+-]/.test(line) || /^(\+\+\+|---)/.test(line)) continue;
+    if (openList) {
+      addNames(line.slice(1));
+      if (line.includes("}")) openList = false;
+      continue;
+    }
+    const open = line.match(EXPORT_OPEN_RE);
+    if (open) {
+      addNames(open[1]);
+      openList = !open[1].includes("}");
+      continue;
+    }
+    for (const re of DECL_PATTERNS) {
+      const m = line.match(re);
+      if (m) {
+        symbols.add(m[1]);
+        break;
+      }
+    }
+  }
+  return [...symbols].filter((s) => s.length >= 3).sort(); // id·fn 같은 이름은 노이즈만 만든다
+}
+
+/**
+ * `git grep -n` 결과(`path:line:content`)를 심볼별 블록으로 묶는다 — 변경된 파일은 빼고(모델이 이미
+ * 본다), 실제 호출처럼 보이는 줄을 주석보다 앞에 둔다. 이 저장소는 주석에 심볼 이름을 자주 적어,
+ * 그대로 자르면 여덟 줄이 전부 주석으로 찬다(normalizeRoastery에서 실제로 그랬다).
+ */
+export function callSiteBlock(sym, hits, changedFiles, { perSymbol = 8, tooCommon = 40 } = {}) {
+  if (hits.length > tooCommon) return ""; // 이 PR의 심볼이 아니라 그냥 흔한 이름이다
+  const outside = hits.filter((h) => !changedFiles.has(h.slice(0, h.indexOf(":"))));
+  if (!outside.length) return "";
+  const escaped = sym.replace(/\$/g, "\\$");
+  const USE_RE = new RegExp(`\\b${escaped}\\s*[(,;.)\\]]|\\b${escaped}\\s*=[^=]|^import\\b|\\bfrom\\s`);
+  const rank = (h) => {
+    const body = h.slice(h.indexOf(":", h.indexOf(":") + 1) + 1).trim();
+    if (/\.(md|css):/.test(h)) return 2; // 그 심볼을 부를 수 없는 파일 — 산문이거나 우연이다
+    if (/^(\*|\/\/|\/\*|#|<!--)/.test(body)) return 2;
+    return USE_RE.test(body) ? 0 : 1;
+  };
+  const shown = outside
+    .map((h, i) => [rank(h), i, h])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+    .slice(0, perSymbol)
+    .map(([, , h]) => h);
+  const more = outside.length > shown.length ? ` (외부 참조 ${outside.length}곳 중 ${shown.length}곳)` : "";
+  return `#### ${sym}${more}\n${shown.join("\n")}`;
+}
+
+/** 파일 전문에 줄 번호를 붙인다 — 검증·재확인이 정확한 줄을 짚을 수 있게 */
+export const numbered = (text) =>
+  text
+    .split("\n")
+    .map((l, i) => `${i + 1}\t${l}`)
+    .join("\n");
+
+// ── 라운드 ───────────────────────────────────────────────────────
+
+/**
+ * 이번 실행이 무엇을 할지 정한다.
+ *
+ *  - status: 스레드가 resolve/unresolve됐다 → 모델을 부르지 않고 status만 다시 계산한다.
+ *    사람이나 에이전트가 "이 지적은 틀렸다"며 스레드를 닫으면 그것만으로 루프가 수렴해야 한다.
+ *  - full: PR이 처음 열렸거나, 명령으로 불렀거나, 직전 라운드를 찾지 못했다 → PR 전체를 본다.
+ *  - incremental: push → 직전 라운드가 본 커밋 이후의 변경만 본다. 예전에는 push마다 전체 diff를
+ *    다시 읽는 낭비 때문에 push 트리거를 아예 꺼 버렸고, 그래서 고친 뒤 아무도 다시 보지 않았다.
+ */
+export function decideMode({ eventName, action, lastReviewedSha, headSha }) {
+  if (eventName === "pull_request_review_thread") return "status";
+  if (eventName === "issue_comment") return "full";
+  if (action === "synchronize" && lastReviewedSha && lastReviewedSha !== headSha) return "incremental";
+  if (action === "synchronize" && lastReviewedSha === headSha) return "status"; // 같은 커밋 재실행
+  return "full";
+}
+
+/** 봇 리뷰 본문들에서 가장 최근 라운드가 검토한 커밋과 지금까지의 라운드 수 */
+export function roundHistory(reviews) {
+  let last = null;
+  let rounds = 0;
+  for (const r of reviews) {
+    const m = String(r.body || "").match(REVIEWED_TAG_RE);
+    if (!m) continue;
+    rounds += 1;
+    last = m[1]; // reviews API는 오래된 것부터 준다
+  }
+  return { lastReviewedSha: last, rounds };
+}
+
+const BADGE_RE = /\*\*(?:🔴|🟠|🟡|🔵|⚪|⚫) (CRITICAL|HIGH|MEDIUM|LOW|NIT)\*\*/;
+
+/**
+ * GraphQL reviewThreads 노드에서 **봇이 올린 지적 스레드**만 골라 루프가 쓸 모양으로 바꾼다.
+ *
+ * 닫힘 판정은 둘 중 하나다: 스레드가 resolve됐거나, 봇이 "고쳐졌다"는 답글을 달았거나.
+ * 뒤쪽이 있는 이유 — resolve 뮤테이션은 토큰 권한에 따라 거절될 수 있는데, 그때도 루프가 같은
+ * 지적에 영원히 묶이면 안 된다.
+ */
+export function botThreads(nodes) {
+  const out = [];
+  for (const n of nodes || []) {
+    const comments = n.comments?.nodes || [];
+    const head = comments[0];
+    if (!head) continue;
+    const m = [...String(head.body || "").matchAll(FINDING_TAG_RE)][0];
+    if (!m) continue;
+    const badge = String(head.body).match(BADGE_RE);
+    const cat = String(head.body).match(/^\*\*[^*]+\*\* · _([^_]+)_/m);
+    out.push({
+      threadId: n.id,
+      commentId: head.databaseId,
+      path: n.path,
+      line: n.line ?? n.originalLine ?? null,
+      sig: m[1],
+      severity: m[2] || (badge ? badge[1].toLowerCase() : "unknown"),
+      category: cat ? cat[1] : "",
+      text: stripTags(head.body),
+      closed: Boolean(n.isResolved) || comments.slice(1).some((c) => FIXED_TAG_RE.test(String(c.body || ""))),
+    });
+  }
+  return out;
+}
+
+const stripTags = (s) =>
+  String(s || "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .trim();
+
+/** 리뷰 본문에 남은 지적 지문 — 줄에 붙이지 못해 본문에만 실렸던 지적도 다시 올리지 않게 */
+export function bodyFingerprints(bodies) {
+  const seen = new Set();
+  for (const b of bodies) for (const m of String(b || "").matchAll(FINDING_TAG_RE)) seen.add(m[1]);
+  return seen;
+}
+
+/**
+ * 지적을 어디에 달지 정한다.
+ *  - inline: PR diff에서 추가된 줄 → 그 줄에 스레드
+ *  - file:   PR이 건드린 파일이지만 줄을 못 짚음 → 파일 단위 스레드(subject_type=file)
+ *  - body:   PR 밖의 파일 → 리뷰 본문에 참고로만
+ *
+ * 파일 단위 스레드를 쓰는 이유: 본문에 실린 지적은 resolve할 수 없어 루프가 닫을 방법이 없다.
+ * 스레드로 만들어 두면 고쳐졌을 때 봇이, 틀렸을 때 사람이 닫을 수 있다.
+ */
+export function placeFindings(findings, lineMap, prFiles) {
+  const inline = [];
+  const file = [];
+  const body = [];
+  for (const f of findings) {
+    if (f.line != null && lineMap.get(f.file)?.has(Number(f.line))) inline.push(f);
+    else if (prFiles.has(f.file)) file.push(f);
+    else body.push(f);
+  }
+  return { inline, file, body };
+}
+
+/**
+ * 커밋 status — 루프의 수렴 신호.
+ *
+ * 열린 지적 중 `failOn` 이상이 하나라도 있으면 failure. 그 아래 등급은 남아 있어도 success로 두고
+ * 설명에만 센다 — nit까지 막으면 에이전트가 사소한 지적을 고치고, 그 수정에서 다시 nit이 나오는
+ * 식으로 루프가 끝나지 않는다. `none`이면 언제나 success(알림만).
+ */
+export function computeStatus(threads, failOn = "high") {
+  const open = threads.filter((t) => !t.closed);
+  const limit = failOn === "none" ? -1 : sevRank(failOn);
+  const blocking = open.filter((t) => sevRank(t.severity) <= limit);
+  if (blocking.length) {
+    return {
+      state: "failure",
+      description: `열린 지적 ${open.length}건 — ${failOn.toUpperCase()} 이상 ${blocking.length}건. 고치고 push하거나, 틀린 지적이면 스레드를 resolve`,
+    };
+  }
+  return {
+    state: "success",
+    description: open.length ? `열린 지적 ${open.length}건 (차단 수준 아님)` : "열린 지적 없음",
+  };
+}
+
+// ── 모델 선택 ────────────────────────────────────────────────────
+
+/**
+ * ListModels가 준 이름들을 좋은 순서로 세운다 — 손으로 적은 목록은 곧 상한이 되므로 이름에서
+ * 세대 번호를 뽑아 정렬한다. 계열 순서는 flash → pro → flash-lite: pro는 이 키로 매번 429라 앞에
+ * 두면 왕복만 버리고, flash-lite는 리뷰 품질이 눈에 띄게 떨어진다.
+ */
+export function rankModels(available) {
+  const NOT_FOR_REVIEW =
+    /image|vision|tts|transcribe|omni|robotics|computer-use|embedding|customtools|native-audio|live/;
+  const TIERS = [
+    (n) => n.includes("flash") && !n.includes("flash-lite"),
+    (n) => n.includes("pro"),
+    (n) => n.includes("flash-lite"),
+  ];
+  return available
+    .filter((n) => n.startsWith("gemini-") && !NOT_FOR_REVIEW.test(n))
+    .map((n) => {
+      const tier = TIERS.findIndex((t) => t(n));
+      const gen = n.match(/^gemini-(\d+(?:\.\d+)?)-/);
+      return {
+        name: n,
+        tier: tier < 0 ? TIERS.length : tier,
+        gen: gen ? Number(gen[1]) : -1, // 별칭(gemini-flash-latest)은 계열 안에서 맨 뒤
+        preview: n.includes("preview") ? 1 : 0,
+      };
+    })
+    .sort((a, b) => a.tier - b.tier || b.gen - a.gen || a.preview - b.preview)
+    .map((m) => m.name);
+}
+
+/** ListModels를 부르지 못했을 때만 쓰는 목록 — 낡으므로 정상 경로에서는 쓰지 않는다 */
+export const FALLBACK_MODELS = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-flash-lite-latest"];
+
+/** 오류 본문에서 구글이 알려 준 재시도 대기(RetryInfo)를 꺼낸다 */
+export function retryDelayMs(errText) {
+  const m = errText.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/);
+  return m ? Math.ceil(Number(m[1]) * 1000) : null;
+}
+
+/** 오류 본문에서 사람이 읽을 한 줄만 — 재시도가 길어지면 JSON 전문이 로그를 덮는다 */
+export function errorLine(errText) {
+  try {
+    return (JSON.parse(errText)?.error?.message || errText).slice(0, 140);
+  } catch (_e) {
+    return errText.slice(0, 140);
+  }
+}
+
+// ── 스키마 ───────────────────────────────────────────────────────
+
+const CHECK_STATUS = ["PASS", "FAIL", "NA", "UNKNOWN"];
+const CHECK_LABEL = { FAIL: "❌ 위반", UNKNOWN: "❓ 확인 불가", PASS: "✅", NA: "—" };
+
+/**
+ * 항목별 판정을 강제하는 채점표 — 이 저장소가 **실제로 깨졌던 방식**만 적는다. "확인해 봤더니 해당
+ * 없음"(NA)과 "못 봤음"(UNKNOWN)을 가른다. 전체 리뷰에서만 묻는다 — 증분 라운드의 diff는 몇 줄이라
+ * 열두 항목이 대부분 NA인데, 그걸 매번 채우는 데 출력이 쓰인다.
+ */
+export const CHECKLIST = [
+  "404.html을 만들거나 Pages의 index.html 폴백을 무력화하지 않았는가",
+  "KEY 체계({유저코드4}{연도2}-{순번3})와 bnhd.pages.dev 도메인을 건드리지 않았는가",
+  "기존 API의 요청/응답 형태·상태 코드·메시지를 바꾸지 않았는가 (app.test.ts가 계약 문서)",
+  "@bnhd/schema를 조회·덱 경로에서 인덱스로 import해 zod를 번들에 끌어들이지 않았는가",
+  "setState(updater) 안에서 값을 채우고 호출 직후 그 값을 읽는 패턴이 없는가",
+  "innerHTML·insertAdjacentHTML에 들어가는 값이 전부 escapeHtml을 지나는가",
+  "D1 스키마를 바꿨다면 새 migrate_*.sql과 db/schema.sql에 함께 반영했는가",
+  "데모(/demo·DEMO 접두 KEY)가 demo-beans.json 밖으로 나가 D1을 타지 않는가",
+  "덱 카드를 고쳤다면 wallet-card.ts(마크업)와 deck.css(스타일)가 함께 맞는가",
+  "필드를 추가했다면 packages/schema의 BEAN_FIELDS 단일 소스를 지났는가",
+  "헤드라인 대문자화를 건드렸다면 덱 CSS·조회 CSS·라벨 SVG 세 곳이 함께 맞는가",
+  "rate limit을 건다면 reserveAttempt(판정+기록 한 문장)로 검증 전에 예약하는가",
+  "관리 라우트를 더했다면 adminRequired 뒤에 adminUnlocked도 거는가",
+  "diff 밖 호출부(아래 목록)가 이 변경을 견디는가 — 시그니처·반환형·정규화 시점 변화",
+];
+
+const FINDING_ITEM = {
+  type: "object",
+  properties: {
+    file: { type: "string" },
+    line: { type: "integer", nullable: true },
+    severity: { type: "string", enum: SEV_ORDER },
+    category: { type: "string" },
+    description: { type: "string" },
+    suggestion: { type: "string", nullable: true },
+  },
+  required: ["file", "severity", "category", "description"],
+  propertyOrdering: ["file", "line", "severity", "category", "description", "suggestion"],
+};
+
+/**
+ * 1차 리뷰 출력. "잘된 점" 칸은 없앴다 — 있던 시절 리뷰 대부분이 지적 0건에 칭찬 세 줄이었다.
+ * 칭찬을 채울 자리가 있으면 모델은 그 자리를 채우고, 사람은 그걸 읽고 안심한다.
+ *
+ * ⚠️ propertyOrdering이 곧 생성 순서다. findings를 verdict보다 앞에 둬야 "무엇을 찾았는가 → 그래서
+ * 어떤 판정인가" 순으로 쓴다(거꾸로면 먼저 쓴 APPROVE에 findings가 눌린다).
+ */
+export const REVIEW_SCHEMA = {
+  type: "object",
+  properties: {
+    summary: { type: "string" },
+    checklist: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          item: { type: "string" },
+          status: { type: "string", enum: CHECK_STATUS },
+          note: { type: "string", nullable: true },
+        },
+        required: ["item", "status"],
+        propertyOrdering: ["item", "status", "note"],
+      },
+    },
+    findings: { type: "array", items: FINDING_ITEM },
+    verdict: { type: "string", enum: ["APPROVE", "COMMENT", "REQUEST_CHANGES"] },
+  },
+  required: ["summary", "findings", "verdict"],
+  propertyOrdering: ["summary", "checklist", "findings", "verdict"],
+};
+
+/** 검증 패스 — 1차 findings를 인덱스로 되받아 판정한다(본문을 다시 쓰게 하면 지문이 흔들린다) */
+export const VERIFY_SCHEMA = {
+  type: "object",
+  properties: {
+    checks: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          index: { type: "integer" },
+          reason: { type: "string" },
+          verdict: { type: "string", enum: ["CONFIRMED", "PLAUSIBLE", "REFUTED"] },
+          line: { type: "integer", nullable: true },
+          severity: { type: "string", enum: SEV_ORDER, nullable: true },
+        },
+        required: ["index", "verdict", "reason"],
+        propertyOrdering: ["index", "reason", "verdict", "line", "severity"],
+      },
+    },
+  },
+  required: ["checks"],
+};
+
+/** 재확인 패스 — 열린 지적이 지금 코드에서 고쳐졌는가 */
+export const RECHECK_SCHEMA = {
+  type: "object",
+  properties: {
+    checks: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          index: { type: "integer" },
+          reason: { type: "string" },
+          status: { type: "string", enum: ["FIXED", "OPEN"] },
+        },
+        required: ["index", "status", "reason"],
+        propertyOrdering: ["index", "reason", "status"],
+      },
+    },
+  },
+  required: ["checks"],
+};
+
+// ── 결과 병합 ────────────────────────────────────────────────────
+
+/**
+ * 검증 판정을 1차 findings에 반영한다. REFUTED는 버리고, 판정이 빠진 지적은 남긴다 — 침묵은
+ * 반박이 아니다. 줄·심각도는 검증이 고쳐 줬으면 그쪽을 쓴다.
+ */
+export function applyVerification(findings, checks) {
+  const byIndex = new Map((checks || []).map((c) => [Number(c.index), c]));
+  const kept = [];
+  let refuted = 0;
+  for (const [i, f] of findings.entries()) {
+    const c = byIndex.get(i);
+    if (!c) {
+      kept.push(f);
+      continue;
+    }
+    if (c.verdict === "REFUTED") {
+      refuted += 1;
+      continue;
+    }
+    kept.push({
+      ...f,
+      line: c.line != null ? c.line : f.line,
+      severity: c.severity || f.severity,
+      verifiedAs: c.verdict,
+      verifiedWhy: c.reason,
+    });
+  }
+  return { kept, refuted };
+}
+
+/** 재확인 판정에서 고쳐진 스레드만 — 판정이 없거나 OPEN이면 열린 채로 둔다 */
+export function fixedFromRecheck(targets, checks) {
+  const byIndex = new Map((checks || []).map((c) => [Number(c.index), c]));
+  return targets
+    .map((t, i) => ({ t, c: byIndex.get(i) }))
+    .filter(({ c }) => c?.status === "FIXED")
+    .map(({ t, c }) => ({ ...t, reason: c.reason }));
+}
+
+// ── 프롬프트 ─────────────────────────────────────────────────────
+
+const OUTPUT_LANGUAGE = `## 출력 언어
+분석과 추론은 영어로 해도 좋다. 다만 **출력 JSON의 모든 문자열은 한국어로 쓴다** — 그대로 PR 코멘트가
+되어 사람이 읽는다. 코드 식별자·파일 경로·API 이름·원문 에러 메시지는 번역하지 않는다.`;
+
+/**
+ * 1차 리뷰 프롬프트.
+ *
+ * 전체 라운드는 PR diff 전부를, 증분 라운드는 직전 라운드 이후의 diff와 그 파일들의 현재 전문을
+ * 싣는다. 증분 diff는 작아서 전문을 함께 실을 여유가 있고, 훅만 보던 때 리뷰가 얕았던 가장 큰
+ * 이유가 문맥 부족이었다.
+ */
+export function reviewPrompt({ rules, pr, mode, diff, skipped, callSites, fileBodies, openFindings, range }) {
+  const incremental = mode === "incremental";
+  const parts = [
+    `당신은 Bean-Hoarder 저장소의 시니어 코드 리뷰어입니다. **버그를 찾는 것이 일입니다** — 요약이나 칭찬이 아닙니다.`,
+    `## 프로젝트 규칙 (CLAUDE.md 원문 — 금지 사항과 함정이 전부 여기 있다)\n${rules}`,
+    `## PR\n- #${pr.number} ${pr.title}\n- 설명 (작성자의 주장일 뿐 — 코드로 확인되지 않으면 믿지 않는다):\n${pr.body || "(설명 없음)"}`,
+  ];
+  if (incremental) {
+    parts.push(
+      `## 이번 라운드: 증분 리뷰 (${range})\n직전 라운드가 검토한 커밋 이후 바뀐 부분만 아래 diff에 있다. **이 diff가 새로 만든 문제만** 지적한다 — 앞 라운드에서 본 코드는 다시 평하지 않는다. 대개 앞 라운드 지적을 고친 커밋이므로, **그 수정이 새 버그를 만들지 않았는지**(경계값, 다른 호출부, 테스트가 실제로 불변식을 잡는지)를 특히 본다.`,
+    );
+  }
+  parts.push(`## Git Diff\n\`\`\`diff\n${diff}\n\`\`\``);
+  if (skipped?.length) {
+    parts.push(
+      `(토큰 한도로 diff에서 제외된 파일 — 검토하지 못했다고 summary에 밝힐 것: ${skipped.join(", ")})`,
+    );
+  }
+  if (fileBodies) {
+    parts.push(`## 이 diff가 건드린 파일의 현재 전문 (줄 번호 포함)\n${fileBodies}`);
+  }
+  if (callSites) {
+    parts.push(
+      `## diff 밖에서 이 PR의 심볼을 참조하는 곳 (파일:줄:내용)\n변경되지 않은 파일에서 이름으로 검색한 결과다. 시그니처·반환형·정규화 시점이 바뀐 심볼은 여기 나온 호출부가 그 변화를 견디는지 반드시 따진다. 목록에 없다고 호출부가 없는 것은 아니다.\n\n${callSites}`,
+    );
+  }
+  if (openFindings?.length) {
+    parts.push(
+      `## 이미 열려 있는 지적 (다시 적지 말 것)\n${openFindings
+        .map((o) => `- ${o.path}:${o.line ?? "?"} [${o.severity}/${o.category || "?"}] ${firstLine(o.text)}`)
+        .join("\n")}`,
+    );
+  }
+  parts.push(`## 출력 (JSON 스키마로 강제됨)
+- summary: ${incremental ? "이번 증분이 바꾼 것 1~2문장" : "PR이 해결하는 문제와 변경 핵심 1~3문장"}
+${
+  incremental
+    ? "- checklist: 증분 라운드에서는 빈 배열로 둔다."
+    : `- checklist: **아래 항목을 하나도 빼지 말고 순서대로** 판정한다. item은 문구 그대로, status는
+  PASS(확인했고 문제없음) / FAIL(위반) / NA(이 PR과 무관) / UNKNOWN(주어진 정보로 확인 불가),
+  note는 FAIL·UNKNOWN일 때 이유 한 줄. 무관한 것(NA)과 못 본 것(UNKNOWN)을 구별한다.
+${CHECKLIST.map((c, i) => `    ${i + 1}. ${c}`).join("\n")}`
+}
+- findings: 버그·보안 취약점·규칙 위반·놓친 엣지 케이스. 없으면 빈 배열. 각 항목:
+    - file: diff에 나온 경로 그대로 / line: 변경 후 파일의 줄 번호(모르면 null)
+    - severity: critical(데이터 손실·보안 사고·인쇄된 QR 파손) / high(사용자가 겪는 오동작) /
+      medium(특정 조건의 오동작·계약 위반 가능성) / low(견고성) / nit(취향 — ${incremental ? "**증분 라운드에서는 쓰지 않는다**" : "꼭 필요할 때만"})
+    - category: correctness, security, contract, ssot, bundle-size, xss, routing, concurrency, test 등
+    - description: **어떤 입력·상태에서 무엇이 잘못되는지** 재현 경로로 쓴다. "~할 수 있습니다" 같은
+      막연한 우려는 지적이 아니다.
+    - suggestion: 구체적 수정 (없으면 null)
+- verdict: APPROVE(문제 없음) / COMMENT(참고 의견) / REQUEST_CHANGES(보완 필요)
+
+## 리뷰 태도
+- **의심스러우면 적는다.** 뒤이어 검증 단계가 지적을 파일 전문과 대조해 성립하지 않는 것을 버린다.
+  확신이 없어서 안 적는 선택은 하지 않는다. 다만 재현 경로를 함께 적어 지어낸 것이 스스로 걸러지게 한다.
+- 이런 것을 찾는다: 경계값(빈 값·0·최대·중복), 동시 요청, 실패 경로의 정리 누락, 바뀐 함수의 다른
+  호출부, 응답 상태 코드·메시지 변화, escape 누락, 테스트가 불변식이 아니라 구현을 그대로 베낀 경우.
+- **diff에 실제로 있는 코드만 근거로 삼는다.** 칭찬은 쓰지 않는다.
+- checklist와 findings를 채운 뒤 verdict를 정한다. FAIL·UNKNOWN이 있거나 high 이상 지적이 있으면
+  APPROVE를 쓰지 않는다.
+
+${OUTPUT_LANGUAGE}`);
+  return parts.join("\n\n");
+}
+
+export function verifyPrompt({ rules, findings, fileBodies }) {
+  return `당신은 코드 리뷰의 **검증자**입니다. 아래 지적들이 실제로 성립하는지 파일 전문과 대조해 판정하세요.
+
+## 프로젝트 규칙 (CLAUDE.md 원문)
+${rules}
+
+## 검증할 지적
+${findings
+  .map(
+    (f, i) =>
+      `[${i}] ${f.file}:${f.line ?? "?"} (${f.severity || "?"}/${f.category || "?"})\n${f.description || ""}`,
+  )
+  .join("\n\n")}
+
+## 지적이 가리킨 파일의 현재 전문 (줄 번호 포함)
+${fileBodies}
+
+## 판정 방법
+- 각 지적을 index로 되받는다. **지적 본문을 다시 쓰지 않는다.**
+  - CONFIRMED: 파일 전문에서 그 문제가 실제로 성립함을 확인했다
+  - PLAUSIBLE: 성립할 수 있으나 이 파일만으로는 단정할 수 없다
+  - REFUTED: 성립하지 않는다 (이미 처리하는 코드가 있다 / 그런 코드가 없다 / 전제가 틀렸다)
+- reason: 판정 근거 한 줄 — **파일의 어느 줄이 근거인지** 짚는다.
+- line: 지적이 가리켜야 할 정확한 줄(1차 판단이 틀렸을 수 있다). 그대로면 null.
+- severity: 전문을 보고 조정해야 하면 적는다. 그대로면 null.
+- 근거 없이 CONFIRMED를 주면 사람이 헛수고를 하고, 겁내서 전부 REFUTED로 버리면 리뷰가 빈손이 된다.
+- index를 하나도 빠뜨리지 않는다.
+
+${OUTPUT_LANGUAGE}`;
+}
+
+export function recheckPrompt({ targets, fileBodies, range }) {
+  return `당신은 코드 리뷰 루프의 **재확인자**입니다. 앞 라운드에서 남긴 지적들이 지금 코드(${range})에서 고쳐졌는지 판정하세요.
+
+## 열린 지적
+${targets.map((t, i) => `[${i}] ${t.path}:${t.line ?? "?"} (${t.severity}/${t.category || "?"})\n${t.text}`).join("\n\n")}
+
+## 해당 파일의 현재 전문 (줄 번호 포함)
+${fileBodies}
+
+## 판정 방법
+- FIXED: 지적이 말한 재현 경로가 지금 코드에서 더는 성립하지 않는다(고쳐졌거나 그 코드가 사라졌다).
+- OPEN: 여전히 성립하거나, 고쳐졌는지 이 파일만으로는 단정할 수 없다.
+- **확실할 때만 FIXED.** 잘못 닫으면 버그가 조용히 남고, 잘못 남기면 사람이 한 번 더 볼 뿐이다.
+- reason: 근거 한 줄 — 어느 줄이 그렇게 말하는지.
+- index를 하나도 빠뜨리지 않는다.
+
+${OUTPUT_LANGUAGE}`;
+}
+
+const firstLine = (s) =>
+  String(s || "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("**"))[0]
+    ?.slice(0, 200) || "";
+
+// ── 렌더 ─────────────────────────────────────────────────────────
+
+const VERDICT_LABEL = { APPROVE: "✅ 승인 권고", COMMENT: "💬 참고 의견", REQUEST_CHANGES: "🛑 보완 요청" };
+const VERIFY_LABEL = { CONFIRMED: "🔎 확인됨", PLAUSIBLE: "🤔 가능성" };
+
+/** 스레드 첫 코멘트 — 심각도 배지 + 설명 + 제안 + 검증 근거. 끝에 지문과 심각도를 숨긴다. */
+export function renderFinding(f) {
+  const badge = VERIFY_LABEL[f.verifiedAs];
+  const out = [
+    `**${SEV_LABEL[sevKey(f.severity)]}** · _${f.category || "review"}_${badge ? ` · ${badge}` : ""}`,
+  ];
+  out.push(f.description || "");
+  if (f.suggestion) out.push(`\n> 제안: ${f.suggestion}`);
+  // 검증 근거는 읽는 사람이 판단을 뒤집을 수 있게 남긴다 — 봇의 판정을 믿으라는 게 아니다.
+  if (f.verifiedWhy) out.push(`\n> 검증: ${f.verifiedWhy}`);
+  out.push(
+    "\n<sub>고쳤으면 push — 다음 라운드가 확인하고 닫습니다. 틀린 지적이면 이 스레드를 resolve하세요.</sub>",
+  );
+  out.push(`\n${FINDING_TAG(fingerprint(f), sevKey(f.severity))}`);
+  return out.join("\n");
+}
+
+export function renderFixedReply(sha, reason) {
+  return `✅ \`${sha.slice(0, 7)}\`에서 해결된 것으로 확인했습니다 — ${reason}\n\n${FIXED_TAG(sha)}`;
+}
+
+/**
+ * 라운드 리뷰 본문. 지적은 스레드로 가므로 본문은 "이번 라운드에 무엇이 일어났는가"의 기록이다 —
+ * 새 지적·해결 확인·남은 지적·수렴 여부. 루프를 돌리는 쪽(사람이든 에이전트든)이 이 한 장만 보고
+ * 다음에 할 일을 안다.
+ */
+export function renderBody({
+  review,
+  mode,
+  round,
+  range,
+  placed,
+  dupCount,
+  refutedCount,
+  fixed,
+  status,
+  skippedFiles,
+  model,
+  degraded,
+  intendedModel,
+  headSha,
+  now,
+}) {
+  const findings = [...placed.inline, ...placed.file, ...placed.body];
+  const out = [
+    BOT_SIGNATURE,
+    `### 🤖 AI 리뷰 · 라운드 ${round} — ${mode === "incremental" ? `증분 \`${range}\`` : "전체"}`,
+    "",
+    `**판정: ${VERDICT_LABEL[review.verdict] || review.verdict || "—"}**`,
+  ];
+  const tally = [...SEV_ORDER, "unknown"]
+    .map((sev) => {
+      const n = findings.filter((f) => sevKey(f.severity) === sev).length;
+      return n ? `${SEV_LABEL[sev]} ${n}` : null;
+    })
+    .filter(Boolean);
+  if (tally.length) out.push(tally.join(" · "));
+  if (review.summary) out.push(`\n> ${review.summary}`);
+
+  // 채점표는 걸린 것만 싣되, 몇 항목을 봤는지는 남긴다 — 안 본 것과 통과한 것은 다르다.
+  const checks = Array.isArray(review.checklist) ? review.checklist : [];
+  if (checks.length) {
+    const flagged = checks.filter((c) => c.status === "FAIL" || c.status === "UNKNOWN");
+    const passed = checks.filter((c) => c.status === "PASS").length;
+    const na = checks.filter((c) => c.status === "NA").length;
+    out.push(
+      `\n#### 규칙 점검 — ${checks.length}항목 (통과 ${passed} · 해당없음 ${na} · 걸림 ${flagged.length})`,
+    );
+    for (const c of flagged) out.push(`- ${CHECK_LABEL[c.status]} ${c.item}${c.note ? `\n  ${c.note}` : ""}`);
+  }
+
+  out.push("\n#### 이번 라운드");
+  const posted = placed.inline.length + placed.file.length;
+  const line = [];
+  line.push(posted ? `새 지적 **${posted}건**을 스레드로 달았습니다` : "새 지적 없음");
+  if (dupCount) line.push(`이미 올린 ${dupCount}건 생략`);
+  // 검증에서 버린 수도 센다 — 지적이 적은 것이 "안 봤다"가 아니라 "걸렀다"로 읽히게
+  if (refutedCount) line.push(`검증에서 성립하지 않은 ${refutedCount}건 폐기`);
+  out.push(`- ${line.join(" · ")}`);
+  if (fixed.length) {
+    out.push(`- 해결 확인 **${fixed.length}건** (스레드를 닫았습니다):`);
+    for (const t of fixed) out.push(`  - \`${t.path}${t.line != null ? `:${t.line}` : ""}\` — ${t.reason}`);
+  }
+  out.push(`- 상태: **${status.state === "failure" ? "❌ 미수렴" : "✅ 수렴"}** — ${status.description}`);
+
+  if (placed.body.length) {
+    out.push("\n#### 이 PR 밖의 파일에 대한 참고 (스레드 없음 — status에 세지 않습니다)");
+    for (const f of placed.body) {
+      const loc = f.line != null ? `\`${f.file}:${f.line}\`` : `\`${f.file || "?"}\``;
+      out.push(
+        `\n**${SEV_LABEL[sevKey(f.severity)]}** ${loc} · _${f.category || "review"}_\n${f.description || ""}`,
+      );
+      if (f.suggestion) out.push(`> 제안: ${f.suggestion}`);
+      out.push(FINDING_TAG(fingerprint(f), sevKey(f.severity)));
+    }
+  }
+  if (skippedFiles?.length) out.push(`\n> ⚠️ 토큰 한도로 **검토하지 못한 파일**: ${skippedFiles.join(", ")}`);
+
+  out.push(
+    "\n---",
+    `*\`${model}\` · ${now.toISOString().replace("T", " ").slice(0, 16)} UTC · 대상 커밋 \`${headSha.slice(0, 7)}\` · 다시 전체 리뷰: \`/gemini review\`*`,
+  );
+  if (degraded) {
+    out.push(`> ⚠️ 1순위 \`${intendedModel}\`이 끝내 열리지 않아 아래 세대가 검토했습니다.`);
+  }
+  out.push(REVIEWED_TAG(headSha));
+  return out.join("\n");
+}

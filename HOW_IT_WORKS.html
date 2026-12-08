@@ -280,6 +280,8 @@ merge-base가 옛날에 묶인 채 굳고, 다음 승격 PR이 <strong>내용 �
 </li>
 <li><p><strong>의존성 갱신</strong>: <code>.github/dependabot.yml</code>이 매주 월요일 <code>main</code>으로 PR을 연다(액션은 월 1회). 자동 병합은 켜지 않는다 — <code>main</code> 푸시가 프리뷰 배포를 트리거하므로 사람이 검사 결과를 보고 병합한다. Cloudflare 툴체인(<code>wrangler</code>·<code>miniflare</code>·<code>@cloudflare/*</code>)은 한 PR로 묶여 오고, <code>hono</code>·<code>drizzle-orm</code>·<code>zod</code> 같은 런타임 의존성은 API 계약에 닿으므로 개별 PR로 온다.</p>
 </li>
+<li><p><strong>AI 리뷰 루프</strong>: <code>.github/workflows/ai-review.yml</code>이 PR마다 Gemini(무료 티어)로 리뷰한다. 열릴 때는 전체를, push마다 직전 라운드 이후의 증분을 보고, 앞 라운드 지적이 고쳐졌으면 답글을 달고 스레드를 닫는다. 수렴 여부는 커밋 status **<code>AI Review</code>**로 나온다 — 열린 지적 중 <code>high</code> 이상이 있으면 failure(기준은 Actions 변수 <code>AI_REVIEW_FAIL_ON</code>, <code>none</code>이면 알림만). 틀린 지적은 스레드를 resolve하면 status가 다시 계산된다. 필수 검사가 아니라 병합을 막지는 않는다. 전체를 다시 보려면 PR에 <code>/gemini review</code> 코멘트. Dependabot PR은 자동으로 돌지 않는다(그 실행에는 secret이 없다) — 필요하면 같은 코멘트로 부른다.</p>
+</li>
 <li><p><strong>배포(수동/로컬)</strong>: <code>npx wrangler pages deploy public</code> — 긴급 핫픽스나 로컬 검증용, 정상 경로는 위 자동 배포.</p>
 </li>
 <li><p><strong>초대코드</strong>: Cloudflare <strong>secret</strong>으로 관리 — <code>npx wrangler pages secret put INVITE_CODE</code> (교체도 동일, 저장소에 커밋하지 않는다)</p>

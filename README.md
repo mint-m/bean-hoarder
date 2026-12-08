@@ -94,6 +94,7 @@ Cloudflare Pages 프로젝트 하나에 D1(`bnhd-v2`)과 R2(`bnhd-logos`)가 붙
   - 승인 수는 0이다. 1인 저장소라 올릴 수 없다 — GitHub은 자기 PR 자가승인을 허용하지 않아
     1로 두면 승격 자체가 불가능해진다.
 - **의존성 갱신**: `.github/dependabot.yml`이 매주 월요일 `main`으로 PR을 연다(액션은 월 1회). 자동 병합은 켜지 않는다 — `main` 푸시가 프리뷰 배포를 트리거하므로 사람이 검사 결과를 보고 병합한다. Cloudflare 툴체인(`wrangler`·`miniflare`·`@cloudflare/*`)은 한 PR로 묶여 오고, `hono`·`drizzle-orm`·`zod` 같은 런타임 의존성은 API 계약에 닿으므로 개별 PR로 온다.
+- **AI 리뷰 루프**: `.github/workflows/ai-review.yml`이 PR마다 Gemini(무료 티어)로 리뷰한다. 열릴 때는 전체를, push마다 직전 라운드 이후의 증분을 보고, 앞 라운드 지적이 고쳐졌으면 답글을 달고 스레드를 닫는다. 수렴 여부는 커밋 status **`AI Review`**로 나온다 — 열린 지적 중 `high` 이상이 있으면 failure(기준은 Actions 변수 `AI_REVIEW_FAIL_ON`, `none`이면 알림만). 틀린 지적은 스레드를 resolve하면 status가 다시 계산된다. 필수 검사가 아니라 병합을 막지는 않는다. 전체를 다시 보려면 PR에 `/gemini review` 코멘트. Dependabot PR은 자동으로 돌지 않는다(그 실행에는 secret이 없다) — 필요하면 같은 코멘트로 부른다.
 - **배포(수동/로컬)**: `npx wrangler pages deploy public` — 긴급 핫픽스나 로컬 검증용, 정상 경로는 위 자동 배포.
 - **초대코드**: Cloudflare **secret**으로 관리 — `npx wrangler pages secret put INVITE_CODE` (교체도 동일, 저장소에 커밋하지 않는다)
 - **관리자**: `npx wrangler pages secret put ADMIN_USERCODES` — 관리자로 쓸 **본인 계정의 유저코드**를 콤마로 나열한다(예: `ABCD,EFGH`). DB에는 특별한 계정이 없다 — 관리자도 일반 계정으로 로그인하고, 서버가 요청마다 이 목록과 대조할 뿐이다. 목록에 있으면 랩 계정 칩과 메인 랜딩(로그인된 브라우저)에 **관리**가 뜨고(`/api/me`), 관리 화면의 주소는 **`/lab/#admin`**이다(북마크·새로고침 가능. 경로가 아니라 해시인 이유는 경로를 QR 폴백이 가져가기 때문). 아니면 `/api/admin/*`은 전부 404다(존재를 알리지 않는다). secret이 비어 있으면 관리자가 없다.
