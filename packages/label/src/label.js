@@ -9,7 +9,7 @@ import jsQR from "jsqr";
 import qrcode from "qrcode-generator";
 //
 // 사이즈 3종을 지원한다. 40×20·50×30은 가로형 보딩패스, 50×60은 세로 카드형 레이아웃.
-// QR은 3사이즈 모두 동일한 물리 크기(약 9.4mm, 도트 격자 스냅)로 고정한다 — 스캔에
+// QR은 3사이즈 모두 동일한 물리 크기(203dpi 약 9.4mm, 300dpi 인쇄용 약 8.5mm — 인쇄 대상 dpi의 도트 격자에 스냅)로 고정한다 — 스캔에
 // 필요한 크기는 라벨이 커진다고 늘어나지 않으므로, 커진 여백은 QR 확대가 아니라
 // 정보 표시량 차이(부제목·스펙 항목 수)로 반영한다. 사용자 조절 대상이 아니다.
 
@@ -23,6 +23,27 @@ const _QUIET = 1.3;
 // 0.125mm(8px/mm) 격자로 스냅하면 검증·다운로드 PNG에서 QR 모듈 경계가 픽셀에 정확히 떨어진다.
 // (실제 도트와 0.1% 차이 — 물리 인쇄에는 무의미)
 const DOT = 0.125;
+
+/**
+ * 인쇄 대상 dpi의 도트 피치(mm). 203dpi만 0.125mm(8px/mm)로 근사한다 — 기존 미리보기·PNG·verifyQr가
+ * 이 격자를 기준으로 맞춰져 있어 바꾸면 출력이 달라진다. 그 밖의 dpi(B1 Pro 300dpi 등)는 근사하면
+ * 라벨 전체가 늘어나 인쇄되므로(300dpi를 12px/mm로 두면 1.6%) 정확한 25.4/dpi를 쓴다.
+ * @param {number} dpi
+ */
+export function dotPitch(dpi = 203) {
+  return dpi === 203 ? DOT : 25.4 / dpi;
+}
+
+/**
+ * 사이즈별 QR 모듈당 도트 수. SIZE_SPECS.qrDots는 203dpi 기준(3도트 = 0.375mm)이고,
+ * 다른 dpi에서는 같은 물리 크기에 가장 가까운 정수 도트를 고른다 — 300dpi면 4도트(0.339mm, QR 약 8.5mm).
+ * 정수여야 모듈 경계가 인쇄 도트에 떨어진다.
+ */
+export function qrDotsFor(size, dpi = 203) {
+  const S = SIZE_SPECS[size] || SIZE_SPECS["40x20"];
+  if (dpi === 203) return S.qrDots;
+  return Math.max(1, Math.round((S.qrDots * DOT) / dotPitch(dpi)));
+}
 
 // 2도 감열 인쇄(블랙+레드)용 레드 채널. QR·본문은 블랙만 사용.
 const RED = "#e8341c";
@@ -317,7 +338,12 @@ function layoutSpecRows(list, specValueSize, S, fullMaxW) {
   return { rows, totalLines };
 }
 
-export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null) {
+/**
+ * @param {{dpi?: number}} [opts] dpi = 인쇄 대상 해상도. QR을 그 dpi의 도트 격자에 스냅한다(기본 203).
+ */
+export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, opts = {}) {
+  const dpi = opts.dpi || 203;
+  const PITCH = dotPitch(dpi);
   const S = SIZE_SPECS[design.size] || SIZE_SPECS["40x20"];
   const { W, H } = S;
   const headlineSize = design.headlineSize || S.headline.def;
@@ -331,15 +357,15 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null) 
   qr.addData(content, "Alphanumeric");
   qr.make();
   const n = qr.getModuleCount();
-  const module = S.qrDots * DOT;
+  const module = qrDotsFor(design.size, dpi) * PITCH;
   const QR_SIZE = module * n;
   const portrait = S.orient === "portrait";
   // 세로형(카드형)은 QR을 우측에 붙이고, 로스팅일·소분일을 좌측에 두 줄로 쌓아 배치한다
   // (보딩패스 스텁의 바코드 옆 항공편 정보 컨셉 — buildLabelSVG 하단 참고).
   const QR_X = portrait
-    ? Math.round((W - S.margin - QR_SIZE) / DOT) * DOT
-    : Math.round((W - S.qrRightGap - QR_SIZE) / DOT) * DOT;
-  const QR_Y = Math.round(S.qrY / DOT) * DOT;
+    ? Math.round((W - S.margin - QR_SIZE) / PITCH) * PITCH
+    : Math.round((W - S.qrRightGap - QR_SIZE) / PITCH) * PITCH;
+  const QR_Y = Math.round(S.qrY / PITCH) * PITCH;
   const FULL_MAX = W - S.margin * 2;
   // 가로형은 우측 QR 옆 폭, 세로형은 하단 QR 위까지 전폭
   const TEXT_MAX = portrait ? FULL_MAX : QR_X - S.quiet - S.margin;
@@ -638,11 +664,27 @@ function svgDims(svg) {
   return m ? { W: parseFloat(m[1]), H: parseFloat(m[2]) } : { W: 40, H: 20 };
 }
 
+/**
+ * 렌더 캔버스의 픽셀 크기와 mm당 픽셀 배율.
+ * 300dpi(인쇄 격자)는 mm→px 반올림을 배율에 섞지 않는다 — 40mm가 472.44px라 반올림한 폭에 맞춰
+ * 늘리면 배율이 11.8px/mm로 틀어져 QR 모듈이 픽셀 경계에서 미끄러진다. 정확한 배율로 그리고
+ * 마지막 1px 미만은 잘라낸다(라벨 가장자리 여백이라 인쇄에 영향 없음).
+ * 그 밖의 dpi는 기존 그대로 반올림 크기에 맞춰 늘린다(203dpi는 8px/mm라 두 방식이 같은 값).
+ */
+export function canvasGeometry(svg, dpi) {
+  const { W, H } = svgDims(svg);
+  if (dpi === 300) {
+    const scale = 1 / dotPitch(dpi);
+    return { pxW: Math.round(W * scale), pxH: Math.round(H * scale), drawW: W * scale, drawH: H * scale };
+  }
+  const pxW = Math.round((W / 25.4) * dpi);
+  const pxH = Math.round((H / 25.4) * dpi);
+  return { pxW, pxH, drawW: pxW, drawH: pxH };
+}
+
 export function renderCanvas(svg, dpi) {
   return new Promise((resolve, reject) => {
-    const { W, H } = svgDims(svg);
-    const pxW = Math.round((W / 25.4) * dpi);
-    const pxH = Math.round((H / 25.4) * dpi);
+    const { pxW, pxH, drawW, drawH } = canvasGeometry(svg, dpi);
     const canvas = document.createElement("canvas");
     canvas.width = pxW;
     canvas.height = pxH;
@@ -651,7 +693,7 @@ export function renderCanvas(svg, dpi) {
     img.onload = () => {
       ctx.fillStyle = "#fff";
       ctx.fillRect(0, 0, pxW, pxH);
-      ctx.drawImage(img, 0, 0, pxW, pxH);
+      ctx.drawImage(img, 0, 0, drawW, drawH);
       resolve({ canvas, ctx, pxW, pxH });
     };
     img.onerror = reject;
@@ -667,7 +709,15 @@ export async function renderPngBlob(svg, dpi) {
 // 203dpi(감열 프린터 인쇄 해상도)로 래스터화한 뒤 jsQR로 실제 디코드 — 인쇄 전 자동 검증.
 export async function verifyQr(svg, expectedContent, dpi = 203) {
   const { ctx, pxW, pxH } = await renderCanvas(svg, dpi);
-  const imageData = ctx.getImageData(0, 0, pxW, pxH);
-  const result = jsQR(imageData.data, pxW, pxH);
+  return verifyQrPixels(ctx.getImageData(0, 0, pxW, pxH), expectedContent);
+}
+
+/**
+ * 이미 래스터화된 비트맵(ImageData 형태)을 jsQR로 디코드한다 — 인쇄 경로가 프린터로 보낼 바로 그
+ * 1비트 비트맵을 검증할 때 쓴다(다시 렌더하면 검증한 것과 보낸 것이 갈라질 수 있다).
+ * @param {{data: Uint8ClampedArray, width: number, height: number}} image
+ */
+export function verifyQrPixels(image, expectedContent) {
+  const result = jsQR(image.data, image.width, image.height);
   return { ok: !!result && result.data === expectedContent, decoded: result ? result.data : null };
 }

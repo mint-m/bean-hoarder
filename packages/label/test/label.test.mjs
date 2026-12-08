@@ -3,12 +3,16 @@
 // (renderCanvas/verifyQr는 브라우저 전용 — 라이브에서 렌더링 때마다 자동 실행됨).
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   BASE_URL,
   buildLabelSVG,
   buildQrSVG,
+  canvasGeometry,
   DEFAULT_DESIGN,
+  dotPitch,
   QR_DOT_OPTIONS,
+  qrDotsFor,
   qrSizeMM,
   SIZE_SPECS,
   SPEC_POOL,
@@ -394,4 +398,98 @@ test("QR 단독: 도트 옵션이 커질수록 인쇄 크기가 커진다 (선�
     assert.ok(sizes[i] > sizes[i - 1], `${sizes[i]} > ${sizes[i - 1]}`);
   }
   assert.ok(sizes[0] > 8 && sizes[0] < 11, `기본 3도트는 스캔 안정 크기대(약 9.4mm) — 실제 ${sizes[0]}`);
+});
+
+// ── 인쇄 대상 dpi 스냅 (#140) ───────────────────────────────
+// B1 Pro(300dpi)로 직접 인쇄할 때는 QR을 300dpi 도트 격자에 스냅한다. 기본(203)은 기존 출력 그대로.
+const sha = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);
+
+/** QR 모듈 rect(정사각형, 같은 변)만 골라 낸다 — 배경·스트립 rect는 제외. */
+function qrRects(svg) {
+  return [
+    ...svg.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="\3" fill="#000"\/>/g),
+  ].map((m) => ({ x: +m[1], y: +m[2], s: +m[3] }));
+}
+
+test("203dpi 기본 경로: 출력이 dpi 도입 전과 바이트 단위로 같다 (스냅샷)", () => {
+  // dpi 인자 도입 전(main 4df55c1)에 같은 입력으로 뽑은 SVG 해시.
+  const expected = {
+    "40x20 mono": "85f012eae0785724",
+    "40x20 color": "b4a8df145a4405c4",
+    "50x30 mono": "7717041ceb90f4f9",
+    "50x30 color": "2d6eb436da78176b",
+    "50x60 mono": "5c149a573b7d145e",
+    "50x60 color": "3d58ce106ebac48c",
+  };
+  for (const [k, hash] of Object.entries(expected)) {
+    const [size, colorMode] = k.split(" ");
+    const d = { ...designFor(size), colorMode };
+    assert.equal(sha(buildLabelSVG(ROW, d).svg), hash, `${k} 기본값`);
+    assert.equal(sha(buildLabelSVG(ROW, d, null, { dpi: 203 }).svg), hash, `${k} dpi:203 명시`);
+  }
+});
+
+test("dotPitch·qrDotsFor: 203은 0.125mm·3도트 그대로, 300은 정확한 피치에 4도트", () => {
+  assert.equal(dotPitch(), 0.125);
+  assert.equal(dotPitch(203), 0.125);
+  assert.equal(dotPitch(300), 25.4 / 300);
+  for (const size of Object.keys(SIZE_SPECS)) {
+    assert.equal(qrDotsFor(size), SIZE_SPECS[size].qrDots);
+    assert.equal(qrDotsFor(size, 300), 4);
+  }
+});
+
+for (const size of Object.keys(SIZE_SPECS)) {
+  test(`${size} @300dpi: QR 모듈 경계가 렌더 캔버스의 픽셀 경계에 떨어진다`, () => {
+    const { svg, moduleCount } = buildLabelSVG(ROW, designFor(size), null, { dpi: 300 });
+    const { pxW, pxH, drawW, drawH } = canvasGeometry(svg, 300);
+    const S = SIZE_SPECS[size];
+    // 캔버스 배율이 정확히 300dpi여야 픽셀 = 인쇄 도트다 (반올림 폭에 맞춰 늘리지 않는다).
+    assert.ok(Math.abs(drawW / S.W - 300 / 25.4) < 1e-9, `가로 배율 ${drawW / S.W}`);
+    assert.ok(Math.abs(drawH / S.H - 300 / 25.4) < 1e-9, `세로 배율 ${drawH / S.H}`);
+    assert.ok(Math.abs(pxW - drawW) < 1 && Math.abs(pxH - drawH) < 1);
+
+    const pxPerMM = drawW / S.W;
+    const rects = qrRects(svg);
+    assert.ok(rects.length > 100, `QR 다크 모듈 수 ${rects.length}`);
+    for (const r of rects) {
+      for (const [name, mm] of [
+        ["x", r.x],
+        ["y", r.y],
+        ["x+w", r.x + r.s],
+        ["y+h", r.y + r.s],
+      ]) {
+        const px = mm * pxPerMM;
+        // SVG 좌표는 소수 4자리(0.00005mm ≈ 0.0006px) — 0.01px 안이면 경계에 정확히 떨어진 것
+        assert.ok(Math.abs(px - Math.round(px)) < 0.01, `${name}=${mm}mm → ${px}px`);
+      }
+      assert.equal(Math.round(r.s * pxPerMM), 4, "모듈 = 4픽셀(도트)");
+    }
+    // QR 전체가 라벨 안에 있다
+    const maxX = Math.max(...rects.map((r) => r.x + r.s));
+    const maxY = Math.max(...rects.map((r) => r.y + r.s));
+    assert.ok(maxX <= S.W && maxY <= S.H, `QR 끝 ${maxX},${maxY}`);
+    assert.equal(moduleCount, 25);
+  });
+
+  test(`${size} @300dpi: 요소가 라벨 영역을 벗어나지 않음`, () => {
+    const { svg } = buildLabelSVG(ROW, designFor(size), null, { dpi: 300 });
+    const S = SIZE_SPECS[size];
+    for (const m of svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)"/g)) {
+      assert.ok(+m[1] >= 0 && +m[1] <= S.W, `text x=${m[1]}`);
+      assert.ok(+m[2] >= 0 && +m[2] <= S.H, `text y=${m[2]}`);
+    }
+  });
+}
+
+test("canvasGeometry: 203dpi는 기존 반올림 크기 그대로 (미리보기·PNG·verifyQr 불변)", () => {
+  for (const size of Object.keys(SIZE_SPECS)) {
+    const S = SIZE_SPECS[size];
+    const { svg } = buildLabelSVG(ROW, designFor(size));
+    const g = canvasGeometry(svg, 203);
+    assert.equal(g.pxW, Math.round((S.W / 25.4) * 203));
+    assert.equal(g.pxH, Math.round((S.H / 25.4) * 203));
+    assert.equal(g.drawW, g.pxW);
+    assert.equal(g.drawH, g.pxH);
+  }
 });
