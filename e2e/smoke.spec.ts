@@ -110,9 +110,40 @@ test("랩: 로그인 → 순차 검증 입력 → 등록 → QR 발급 → 덱�
   // 확정 KEY로 만든 인쇄용 QR이 203dpi 실디코드 검증을 통과해야 한다 (서비스의 산출물)
   await expect(page.locator(".verify")).toContainText("인쇄해도 스캔됩니다", { timeout: 20_000 });
 
+  // 등록 직후 가장 흔한 다음 행동은 바로 인쇄다 — 라벨 화면을 거치지 않게 QR 화면 맨 위에 둔다.
+  // (기기 연결 API가 없는 브라우저에선 비활성 버튼과 이유가 뜬다 — 어느 쪽이든 버튼은 있어야 한다)
+  await expect(
+    page
+      .locator(".qr-card")
+      .getByRole("button", { name: /라벨 인쇄|Niimbot으로 인쇄/ })
+      .first(),
+  ).toBeVisible();
+
   // 같은 오리진 세션으로 덱에서 카드가 보인다
   await page.goto("/deck");
   await expect(page.locator(".wcard").first()).toBeVisible();
+});
+
+// 재인쇄가 목록에서 가장 흔한 일이다 — 수정 폼을 거치지 않고 라벨 화면으로 바로 가고,
+// 거기선 인쇄가 미리보기 바로 아래 주 버튼이라 다운로드보다 먼저 보인다.
+test("랩: 목록의 인쇄는 수정 화면을 건너뛰고 라벨 화면으로 바로 간다", async ({ page }) => {
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await page.getByRole("button", { name: "내 원두 목록 →" }).click();
+
+  const row = page.locator(".bean-row", { hasText: "TEST26-001" });
+  await row.getByRole("button", { name: "인쇄", exact: true }).click();
+
+  const stage = page.locator(".label-stage");
+  await expect(stage.locator("svg").first()).toBeVisible();
+  await expect(page.locator(".register-bar")).toHaveCount(0); // 수정 폼을 거치지 않았다
+  const print = stage.getByRole("button", { name: /라벨 인쇄|Niimbot으로 인쇄/ }).first();
+  const png = stage.getByRole("button", { name: "PNG 내려받기" });
+  await expect(print).toBeVisible();
+  const [pb, nb] = [await print.boundingBox(), await png.boundingBox()];
+  expect(pb && nb && pb.y < nb.y, "인쇄가 다운로드보다 위").toBeTruthy();
 });
 
 // 필수 항목의 강제 지점은 두 곳이다. "확인하고 다음"은 이 스텝을 봤다는 선언이라 빈 채로 통과하면
@@ -386,7 +417,7 @@ test("랩: 퇴역한 용량·소분일은 새 원두엔 비어 있고, 옛 원�
   expect(created.bean.NET_WEIGHT).toBe("");
 
   // ①-b 라벨 도안 화면: 소분일(PKGD)은 오늘 자동 지정, 소분 용량(NET)은 필수 입력(DB에는 저장되지 않음)
-  await page.getByRole("button", { name: /라벨 도안까지 만들기/ }).click();
+  await page.getByRole("button", { name: /라벨 도안 보기·바꾸기/ }).click();
   const dlBtn = page.getByRole("button", { name: "PNG 내려받기" });
   await expect(dlBtn).toBeDisabled();
   await expect(page.getByText("라벨을 출력하려면 소분 용량(g)을 입력하세요.")).toBeVisible();
@@ -434,7 +465,7 @@ test("랩: 퇴역한 용량·소분일은 새 원두엔 비어 있고, 옛 원�
   expect(afterEdit.bean.NET_WEIGHT).toBe("150g");
 
   // ②-b 재인쇄: 옛 용량은 라벨 칸의 초깃값으로 들어오고(바로 출력 가능), 소분일은 옛 값이 아니라 오늘이다
-  await page.getByRole("button", { name: /라벨 도안까지 만들기/ }).click();
+  await page.getByRole("button", { name: /라벨 도안 보기·바꾸기/ }).click();
   await expect(page.locator('.label-split input[placeholder="20"]')).toHaveValue("150");
   await expect(page.locator('.label-split input[type="date"]')).toHaveValue(packDateVal);
   await expect(page.getByRole("button", { name: "PNG 내려받기" })).toBeEnabled();

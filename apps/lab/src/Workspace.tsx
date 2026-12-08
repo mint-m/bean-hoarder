@@ -493,9 +493,10 @@ export default function Workspace({
     goStage("input");
   }
 
-  function loadBeanForEdit(key: string) {
+  /** 저장된 원두를 폼에 들인다(수정·인쇄 공통). 성공하면 표기가 바뀌었는지를 돌려준다. */
+  function loadBean(key: string): { retyped: boolean } | null {
     const b = beans?.find((x) => x.KEY === key);
-    if (!b) return;
+    if (!b) return null;
     const g = (k: string) => String(b[k] || "");
     // 저장된 노트에 한글 표기가 섞여 있을 수 있다 — 자동 채우기가 "파인애플"을 넣던 시절에 등록된
     // 원두다. 폼으로 들어오는 모든 길이 같은 규칙을 지나게 한다(fillParsed와 같은 이유).
@@ -535,10 +536,6 @@ export default function Workspace({
     setLogo((cur) => (cur.source === "manual" ? { dataUrl: null, source: null } : cur)); // 저장된 로고 우선
     setMode("edit");
     setConfirmedKey(key);
-    setStatus({
-      msg: `${key} 를 수정 중입니다.${retyped ? " 플레이버 노트 표기를 영문으로 맞췄습니다 — 저장하면 반영됩니다." : ""}`,
-      cls: "ok",
-    });
     setAiFilled(new Set()); // 저장된 값이므로 "AI가 채운 미확인 값"이 아니다
     // 옛 원두에 남은 용량은 재인쇄 칸의 초깃값으로만 쓴다(바꿔 뽑을 수 있다). 소분일은 지금 나눠 담는
     // 날이므로 옛 값을 끌어오지 않고 오늘로 둔다. 둘 다 DB에는 다시 쓰지 않는다(#112).
@@ -547,7 +544,24 @@ export default function Workspace({
     setStarted(true); // 이미 값이 다 있으니 인테이크는 건너뛴다
     setFormSeq((s) => s + 1); // 전 스텝을 완료 상태로 다시 구성
     pruneSelections(next);
+    return { retyped };
+  }
+
+  function loadBeanForEdit(key: string) {
+    const r = loadBean(key);
+    if (!r) return;
+    setStatus({
+      msg: `${key} 를 수정 중입니다.${r.retyped ? " 플레이버 노트 표기를 영문으로 맞췄습니다 — 저장하면 반영됩니다." : ""}`,
+      cls: "ok",
+    });
     goStage("input");
+  }
+
+  /** 목록에서 바로 인쇄 — 수정 화면을 거치지 않고 라벨 화면(인쇄 버튼이 맨 위)으로 간다. */
+  function loadBeanForPrint(key: string) {
+    if (!loadBean(key)) return;
+    setStatus({ msg: "", cls: "" });
+    goStage("label");
   }
 
   async function deleteBean(key: string) {
@@ -893,13 +907,16 @@ export default function Workspace({
           onBackToInput={() => goStage("input")}
           onLabel={() => goStage("label")}
           onNew={startNew}
+          row={labelRow}
+          design={design}
+          logoDataUrl={logo.dataUrl}
         />
       )}
 
       {view === "label" && (
         <LabelPanel
           label={label}
-          row={row}
+          row={labelRow}
           logoDataUrl={logo.dataUrl}
           design={design}
           setDesign={setDesign}
@@ -933,6 +950,7 @@ export default function Workspace({
         <BeanListCard
           beans={beans}
           onEdit={loadBeanForEdit}
+          onPrint={loadBeanForPrint}
           onDelete={deleteBean}
           onRefresh={refreshList}
           onExport={exportCsv}
