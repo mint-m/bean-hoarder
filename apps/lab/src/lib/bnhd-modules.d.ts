@@ -48,6 +48,7 @@ declare module "@bnhd/label" {
   ): Promise<{ canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; pxW: number; pxH: number }>;
   export function renderPngBlob(svg: string, dpi: number): Promise<Blob>;
   export function verifyQr(svg: string, expectedContent: string, dpi?: number): Promise<{ ok: boolean }>;
+  export function refitTextToFonts(svg: string, measure: (text: string, font: string) => number): string;
   export function verifyQrPixels(
     image: { data: Uint8ClampedArray; width: number; height: number },
     expectedContent: string,

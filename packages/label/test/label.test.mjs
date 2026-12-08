@@ -14,6 +14,7 @@ import {
   QR_DOT_OPTIONS,
   qrDotsFor,
   qrSizeMM,
+  refitTextToFonts,
   SIZE_SPECS,
   SPEC_POOL,
   SUB_POOL,
@@ -492,4 +493,43 @@ test("canvasGeometry: 203dpi는 기존 반올림 크기 그대로 (미리보기�
     assert.equal(g.drawW, g.pxW);
     assert.equal(g.drawH, g.pxH);
   }
+});
+
+// ── 실제 글꼴 폭으로 다시 맞추기 (refitTextToFonts) ──────────
+// 추정 폭(textLength) 강제는 대체 글꼴이 넓은 기기에서 글자를 가로로 찌그러뜨린다(B1 Pro 실기기, 안드로이드).
+
+test("refitTextToFonts: 넓은 글꼴이면 찌그러뜨리지 않고 글자 크기를 비율대로 줄여 같은 폭에 맞춘다", () => {
+  const { svg } = buildLabelSVG(ROW, designFor("40x20"));
+  const before = [...svg.matchAll(/<text [^>]*textLength="([\d.]+)"[^>]*>([^<]*)</g)];
+  // 모든 글자를 1em 폭으로 재는 아주 넓은 가짜 글꼴
+  const wide = (text) => [...text].length * 100;
+  const out = refitTextToFonts(svg, wide);
+  assert.ok(!out.includes("textLength"), "강제 폭 제거");
+  assert.ok(!out.includes("lengthAdjust"));
+  const after = [...out.matchAll(/<text ([^>]*)>([^<]*)</g)];
+  assert.equal(after.length, before.length);
+  after.forEach((m, i) => {
+    const size = +/font-size="([\d.]+)"/.exec(m[1])[1];
+    const spacing = +(/letter-spacing="([\d.]+)"/.exec(m[1])?.[1] ?? 0);
+    const n = [...m[2].replace(/&amp;/g, "&")].length;
+    const width = n * size + spacing * n;
+    assert.ok(width <= +before[i][1] + 0.01, `"${m[2]}" 폭 ${width} ≤ 예산 ${before[i][1]}`);
+  });
+});
+
+test("refitTextToFonts: 좁은 글꼴이면 늘이지 않고 크기도 그대로 둔다", () => {
+  const { svg } = buildLabelSVG(ROW, designFor("50x30"));
+  const narrow = (text) => [...text].length * 10;
+  const out = refitTextToFonts(svg, narrow);
+  const sizes = (s) => [...s.matchAll(/<text [^>]*font-size="([\d.]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(sizes(out), sizes(svg));
+  assert.ok(!out.includes("textLength"));
+});
+
+test("refitTextToFonts: 폭을 잴 수 없으면(0) 원본 그대로", () => {
+  const { svg } = buildLabelSVG(ROW, designFor("50x60"));
+  assert.equal(
+    refitTextToFonts(svg, () => 0),
+    svg,
+  );
 });

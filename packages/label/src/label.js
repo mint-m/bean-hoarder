@@ -654,6 +654,54 @@ export function buildQrSVG(key, dots = 3) {
   return { svg, content, moduleCount: n, codeSize, size };
 }
 
+function unescapeXml(s) {
+  return s
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&");
+}
+
+/**
+ * 글자 폭을 **실제 글꼴로 재서** 다시 맞춘 SVG를 돌려준다 (#140 실기기에서 드러남).
+ *
+ * buildLabelSVG는 DOM 없이 돌아야 해서 폭을 글자 수 × 추정 계수로 잡고 textLength로 강제한다.
+ * 그 추정은 Arial 기준이라, Arial이 없는 기기(안드로이드 등)에서는 대체 글꼴이 더 넓으면
+ * spacingAndGlyphs가 글자를 가로로 눌러 찌그러뜨린다. 여기서는 강제 폭을 없애고:
+ *  - 실제 폭이 예산 안이면 그대로 둔다(늘이지 않는다),
+ *  - 넘치면 글자 크기를 비율 그대로 줄여 예산에 맞춘다(가로세로 비 유지).
+ * 배치 예산(textLength)은 그대로 지키므로 레이아웃은 깨지지 않는다.
+ *
+ * @param {string} svg buildLabelSVG 결과
+ * @param {(text: string, font: string) => number} measure CSS font 문자열(크기 100px)로 그린 폭(px) —
+ *   브라우저에서는 canvas measureText. 주입받는 이유는 이 모듈을 Node 테스트에서도 돌리기 위해서다.
+ */
+export function refitTextToFonts(svg, measure) {
+  return svg.replace(/<text ([^>]*)>([^<]*)<\/text>/g, (whole, attrs, body) => {
+    const num = (name) => {
+      const m = new RegExp(` ?${name}="([^"]*)"`).exec(` ${attrs}`);
+      return m ? m[1] : null;
+    };
+    const L = parseFloat(num("textLength") ?? "");
+    const size = parseFloat(num("font-size") ?? "");
+    if (!(L > 0) || !(size > 0)) return whole;
+    const text = unescapeXml(body);
+    const family = num("font-family") || "sans-serif";
+    const font = `${num("font-style") || "normal"} ${num("font-weight") || "normal"} 100px ${family}`;
+    const glyphs = (measure(text, font) / 100) * size; // 글리프 폭(user unit)
+    if (!(glyphs > 0)) return whole; // 잴 수 없으면 기존 강제 폭을 유지한다
+    const spacing = parseFloat(num("letter-spacing") ?? "0") || 0;
+    const n = [...text].length;
+    const natural = glyphs + spacing * n;
+    let next = attrs.replace(/ textLength="[^"]*"/, "").replace(/ lengthAdjust="[^"]*"/, "");
+    if (natural > L) {
+      const fitted = (size * Math.max(L - spacing * n, 0)) / glyphs;
+      next = next.replace(/font-size="[^"]*"/, `font-size="${fitted.toFixed(3)}"`);
+    }
+    return `<text ${next}>${body}</text>`;
+  });
+}
+
 function b64EncodeUnicode(str) {
   return btoa(encodeURIComponent(str).replace(/%([0-9A-F]{2})/g, (_, p1) => String.fromCharCode(`0x${p1}`)));
 }

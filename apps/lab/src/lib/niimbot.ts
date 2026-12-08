@@ -3,7 +3,7 @@
 // 렌더러는 하나뿐이다: buildLabelSVG(300dpi 스냅) → renderCanvas(300) → 1비트 흑백 → verifyQr → 전송.
 // 사용자가 만질 설정은 두지 않는다 — 흑백 강제, 용지(다이컷 WithGaps), 농도(기기 기본값)는 여기서 정한다.
 // niimbluelib은 버튼을 누를 때 dynamic import로 불러온다(랩 초기 번들에 넣지 않는다).
-import { buildLabelSVG, type LabelDesign, renderCanvas, verifyQrPixels } from "@bnhd/label";
+import { buildLabelSVG, type LabelDesign, refitTextToFonts, renderCanvas, verifyQrPixels } from "@bnhd/label";
 import type { NiimbotAbstractClient } from "@mmote/niimbluelib";
 
 export type Transport = "usb" | "bluetooth";
@@ -123,6 +123,15 @@ async function connect(transport: Transport): Promise<NiimbotAbstractClient> {
   return c;
 }
 
+let measureCtx: CanvasRenderingContext2D | null = null;
+/** SVG를 <img>로 그릴 때와 같은 시스템 글꼴 매칭으로 폭을 잰다. */
+function measureText(text: string, font: string): number {
+  measureCtx ??= document.createElement("canvas").getContext("2d");
+  if (!measureCtx) return 0;
+  measureCtx.font = font;
+  return measureCtx.measureText(text).width;
+}
+
 /** 300dpi 1비트 비트맵을 만들고 그 비트맵 그대로 QR을 디코드해 본다. 실패하면 던진다. */
 export async function rasterizeForPrint(
   row: Record<string, string>,
@@ -134,7 +143,8 @@ export async function rasterizeForPrint(
   const { svg, content } = buildLabelSVG(row, { ...design, colorMode: "mono" }, logoDataUrl, {
     dpi: PRINT_DPI,
   });
-  const { canvas, ctx, pxW, pxH } = await renderCanvas(svg, PRINT_DPI);
+  // 이 기기의 실제 글꼴 폭으로 다시 맞춘다 — 추정 폭(textLength) 강제는 대체 글꼴에서 글자를 찌그러뜨린다.
+  const { canvas, ctx, pxW, pxH } = await renderCanvas(refitTextToFonts(svg, measureText), PRINT_DPI);
   const image = ctx.getImageData(0, 0, pxW, pxH);
   toMonochrome(image);
   ctx.putImageData(image, 0, 0);
