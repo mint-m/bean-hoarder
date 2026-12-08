@@ -4,10 +4,13 @@
 // "어떤 라벨 소프트웨어에 얹어도 스캔되는 QR"과 그 QR이 도착하는 상세 페이지다.
 //
 // 등록(KEY 확정)은 입력 화면이 맡고, 여기는 확정된 KEY로 만든 결과물만 보여준다 — 한 화면에 한 맥락.
-import { QR_DOT_OPTIONS, qrSizeMM, renderPngBlob } from "@bnhd/label";
+// B1 Pro 직접 인쇄는 맨 위에 둔다 — 등록 직후 가장 흔한 다음 행동이 "바로 인쇄"라서, 라벨 도안 화면을
+// 거치지 않고 마지막으로 쓴 라벨 설정 그대로 찍는다(바꿀 때만 라벨 도안으로 들어간다).
+import { type LabelDesign, QR_DOT_OPTIONS, qrSizeMM, renderPngBlob } from "@bnhd/label";
 import { copyImage, copyText, download } from "../lib/format";
 import type { StatusLine } from "../types";
 import { CopyButton } from "./FormBits";
+import PrintButtons from "./PrintButtons";
 
 interface Props {
   qr: { svg: string; content: string; moduleCount: number; codeSize: number; size: number };
@@ -21,6 +24,10 @@ interface Props {
   onBackToInput: () => void;
   onLabel: () => void;
   onNew: () => void;
+  /** 직접 인쇄용 — 라벨 값·마지막 라벨 디자인·로고 */
+  row: Record<string, string>;
+  design: LabelDesign;
+  logoDataUrl: string | null;
 }
 
 export default function QrCard(p: Props) {
@@ -48,6 +55,11 @@ export default function QrCard(p: Props) {
       <h2>
         QR 발급 <span className="h2-aux">확정 KEY {p.confirmedKey}</span>
       </h2>
+
+      <div className="qr-field">
+        <span className="qr-label">바로 인쇄 — 마지막 라벨 설정 그대로</span>
+        <PrintButtons row={p.row} design={p.design} logoDataUrl={p.logoDataUrl} />
+      </div>
 
       <div className="qr-out">
         <div className="qr-visual">
@@ -115,7 +127,7 @@ export default function QrCard(p: Props) {
 
       <div className="stage-foot">
         <button type="button" onClick={p.onLabel}>
-          라벨 도안까지 만들기 →
+          라벨 도안 보기·바꾸기 →
         </button>
         <button type="button" className="primary" onClick={p.onNew}>
           새 원두 등록

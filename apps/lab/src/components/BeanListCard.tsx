@@ -1,10 +1,12 @@
-// 내 원두 목록 카드 — 수정/조회 페이지 열기/삭제 + CSV 백업·복원 + 덱 링크.
+// 내 원두 목록 카드 — 인쇄/수정/조회 페이지 열기/삭제 + CSV 백업·복원 + 덱 링크.
+// 인쇄가 맨 앞이다 — 다시 찍는 것이 목록에서 가장 흔한 일이라 수정 화면을 거치지 않게 한다.
 import { useRef } from "react";
 import type { BeanPublicRow } from "../types";
 
 interface Props {
   beans: BeanPublicRow[] | null;
   onEdit: (key: string) => void;
+  onPrint: (key: string) => void;
   onDelete: (key: string) => void;
   onRefresh: () => void;
   onExport: () => void;
@@ -41,6 +43,9 @@ export default function BeanListCard(p: Props) {
                   </span>
                 </div>
                 <div className="rowbtns">
+                  <button type="button" className="primary" onClick={() => p.onPrint(b.KEY)}>
+                    인쇄
+                  </button>
                   <button type="button" onClick={() => p.onEdit(b.KEY)}>
                     수정
                   </button>

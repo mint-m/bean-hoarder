@@ -2,13 +2,13 @@
 //
 // 라벨 레이아웃은 사람마다 원하는 바가 다르고 프린터 호환도 제각각이다. 그래서 서비스의 산출물은
 // QR이고, 라벨 도안은 "원하는 사람만" 들어오는 별도 화면으로 둔다. 기능은 그대로다 —
-// 사이즈 전환 · 미리보기 · PNG/SVG 다운로드 · B1 Pro 직접 인쇄, 세부 옵션은 children(DesignCard).
+// 사이즈 전환 · 미리보기 · B1 Pro 직접 인쇄(주 버튼) · PNG/SVG 다운로드, 세부 옵션은 children(DesignCard).
 import { type LabelDesign, renderPngBlob, SIZE_SPECS } from "@bnhd/label";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import { designForSize } from "../lib/design";
 import { download } from "../lib/format";
-import { connectedTransport, printLabel, printSupport, type Transport } from "../lib/niimbot";
 import type { FormState } from "../types";
+import PrintButtons from "./PrintButtons";
 
 interface Props {
   label: { svg: string; content: string };
@@ -23,79 +23,6 @@ interface Props {
   onBack: () => void;
   /** 라벨 옵션(DesignCard) */
   children?: ReactNode;
-}
-
-const TRANSPORT_KO: Record<Transport, string> = { usb: "USB", bluetooth: "블루투스" };
-
-/**
- * B1 Pro 직접 인쇄 — 설정 없이 한 번 누르면 끝나게 둔다(흑백·용지·농도는 lib/niimbot이 정한다).
- * 연결 전에는 USB/블루투스 중 하나를 고르는 버튼, 연결 뒤에는 그 연결로 인쇄하는 버튼 하나.
- */
-function PrintButtons({ row, design, logoDataUrl }: Pick<Props, "row" | "design" | "logoDataUrl">) {
-  const support = printSupport();
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<{ msg: string; cls: string }>({ msg: "", cls: "" });
-  const [, rerender] = useState(0);
-  const connected = connectedTransport();
-
-  async function run(t: Transport) {
-    setBusy(true);
-    setStatus({ msg: connected ? "인쇄 중…" : `${TRANSPORT_KO[t]}로 연결 중…`, cls: "" });
-    try {
-      await printLabel(t, row, design, logoDataUrl);
-      setStatus({ msg: "인쇄했습니다.", cls: "ok" });
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      // 기기 선택 창을 닫은 것은 오류가 아니다
-      const cancelled = /cancel|No port selected|User cancelled|NotFoundError/i.test(msg);
-      setStatus(cancelled ? { msg: "", cls: "" } : { msg: `인쇄 실패: ${msg}`, cls: "error" });
-    } finally {
-      setBusy(false);
-      rerender((n) => n + 1); // 연결 상태 반영
-    }
-  }
-
-  if (!support.usb && !support.bluetooth) {
-    return (
-      <>
-        <div className="btnrow">
-          <button type="button" disabled title={support.reason}>
-            B1 Pro로 인쇄
-          </button>
-        </div>
-        <div role="status" className="status-line">
-          {support.reason}
-        </div>
-      </>
-    );
-  }
-
-  return (
-    <>
-      <div className="btnrow">
-        {connected ? (
-          <button type="button" disabled={busy} onClick={() => run(connected)}>
-            B1 Pro로 인쇄 ({TRANSPORT_KO[connected]})
-          </button>
-        ) : (
-          (["usb", "bluetooth"] as const).map((t) => (
-            <button
-              key={t}
-              type="button"
-              disabled={busy || !support[t]}
-              title={support[t] ? undefined : "이 브라우저는 이 연결 방식을 지원하지 않습니다."}
-              onClick={() => run(t)}
-            >
-              B1 Pro로 인쇄 ({TRANSPORT_KO[t]})
-            </button>
-          ))
-        )}
-      </div>
-      <div role="status" className={`status-line ${status.cls}`}>
-        {status.msg}
-      </div>
-    </>
-  );
 }
 
 export default function LabelPanel(p: Props) {
@@ -136,6 +63,8 @@ export default function LabelPanel(p: Props) {
         <div dangerouslySetInnerHTML={{ __html: p.label.svg }} />
       </div>
 
+      <PrintButtons row={p.row} design={p.design} logoDataUrl={p.logoDataUrl} />
+
       <div className="btnrow">
         <button
           type="button"
@@ -165,8 +94,6 @@ export default function LabelPanel(p: Props) {
           SVG
         </button>
       </div>
-
-      <PrintButtons row={p.row} design={p.design} logoDataUrl={p.logoDataUrl} />
 
       {p.children}
     </div>
