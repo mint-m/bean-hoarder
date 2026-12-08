@@ -13,6 +13,7 @@
     "@bnhd/label": "*",
     "@bnhd/schema": "*",
     "@bnhd/session": "*",
+    "@mmote/niimbluelib": "0.50.0",
     "qrcode-generator": "^2.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

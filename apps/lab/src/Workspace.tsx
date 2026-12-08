@@ -899,6 +899,8 @@ export default function Workspace({
       {view === "label" && (
         <LabelPanel
           label={label}
+          row={row}
+          logoDataUrl={logo.dataUrl}
           design={design}
           setDesign={setDesign}
           form={labelForm}

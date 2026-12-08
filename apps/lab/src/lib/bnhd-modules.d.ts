@@ -32,16 +32,26 @@ declare module "@bnhd/label" {
     row: Record<string, string>,
     design?: LabelDesign,
     logoDataUrl?: string | null,
+    opts?: { dpi?: number },
   ): { svg: string; content: string; moduleCount: number; W: number; H: number };
+  export function dotPitch(dpi?: number): number;
+  export function qrDotsFor(size: string, dpi?: number): number;
   export const QR_DOT_OPTIONS: number[];
   export function qrSizeMM(dots: number, moduleCount: number): number;
   export function buildQrSVG(
     key: string,
     dots?: number,
   ): { svg: string; content: string; moduleCount: number; codeSize: number; size: number };
-  export function renderCanvas(svg: string, dpi: number): Promise<HTMLCanvasElement>;
+  export function renderCanvas(
+    svg: string,
+    dpi: number,
+  ): Promise<{ canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; pxW: number; pxH: number }>;
   export function renderPngBlob(svg: string, dpi: number): Promise<Blob>;
   export function verifyQr(svg: string, expectedContent: string, dpi?: number): Promise<{ ok: boolean }>;
+  export function verifyQrPixels(
+    image: { data: Uint8ClampedArray; width: number; height: number },
+    expectedContent: string,
+  ): { ok: boolean; decoded: string | null };
 }
 
 declare module "@bnhd/autofill" {
