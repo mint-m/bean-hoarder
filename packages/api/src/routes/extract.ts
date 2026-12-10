@@ -45,6 +45,8 @@ export async function extractWithAi(c: Context<AppEnv>): Promise<Response> {
   let text = "";
   try {
     const body = (await c.req.json()) as { text?: unknown };
+    // 문자열만 받는다 — String({})는 "[object Object]"가 되어 상위 호출과 하루 몫을 헛되이 쓴다
+    if (body?.text != null && typeof body.text !== "string") throw new Error("text must be a string");
     text = String(body?.text || "").slice(0, MAX_TEXT);
   } catch (_e) {
     return json({ ok: false, error: "잘못된 요청입니다." }, 400);

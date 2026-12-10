@@ -31,6 +31,20 @@ export const AI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/mod
 export const AI_MAX_CHARS = 30000;
 
 /**
+ * 출력 토큰 상한 — 필드 15개짜리 JSON은 1,000토큰 안팎이다. 본문에 "긴 글을 써라" 같은 지시를
+ * 심어 이 창구를 범용 생성기로 쓰려 해도 한 번에 나올 수 있는 양을 여기서 묶는다(비용 상한이기도 하다).
+ * 생각(thinking) 토큰을 함께 세는 모델이 있어 넉넉히 잡았다.
+ */
+export const AI_MAX_OUTPUT_TOKENS = 4096;
+
+/**
+ * 값 하나의 길이 상한 — 저장 상한(@bnhd/schema MAX_FIELD_LEN)과 같다. 어차피 저장되지 않을 길이를
+ * 응답으로 내주지 않는다. 스키마 인덱스를 import하면 zod가 딸려오므로 값을 옮겨 적고, 같은지는
+ * 테스트(ai.test.mjs)가 확인한다.
+ */
+export const AI_VALUE_MAX = 1000;
+
+/**
  * AI가 채울 수 있는 필드 — 로스팅일·소분일은 페이지에 없는 정보라 제외한다.
  * SOURCE_URL도 뺐다: 모델에는 본문 텍스트만 가고 주소는 가지 않으므로, 요구하면 본문 속 아무
  * 링크나 지어내게 된다. 상품 주소는 랩이 가져온 URL로 직접 채운다(IntakeCard).
@@ -167,12 +181,14 @@ export function aiRequestBody(text) {
       responseMimeType: "application/json",
       responseSchema: AI_RESPONSE_SCHEMA,
       temperature: 0,
+      maxOutputTokens: AI_MAX_OUTPUT_TOKENS,
     },
   };
 }
 
 /**
- * 응답 본문 → 필드 객체. 허용 키의 문자열 값만 남긴다(모델이 헛것을 넣어도 폼에 새 키가 생기지 않게).
+ * 응답 본문 → 필드 객체. 허용 키의 문자열 값만, 길이 상한까지 남긴다 — 본문에 심은 지시를 모델이
+ * 따르더라도 폼에 새 키가 생기거나 긴 글이 흘러나가지 않게. 이 출구가 마지막 방어선이다.
  * @throws 모델이 아무것도 돌려주지 않았거나 JSON이 아닐 때 — 호출부가 사용자에게 안내한다.
  */
 export function parseAiResponse(body) {
@@ -187,7 +203,7 @@ export function parseAiResponse(body) {
   const out = {};
   for (const k of AI_FIELD_KEYS) {
     const v = parsed?.[k];
-    if (typeof v === "string" && v.trim()) out[k] = v.trim();
+    if (typeof v === "string" && v.trim()) out[k] = v.trim().slice(0, AI_VALUE_MAX);
   }
   return out;
 }

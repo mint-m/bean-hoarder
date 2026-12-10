@@ -4,6 +4,8 @@ export declare const AI_MODELS: string[];
 export declare function shouldTryNextModel(status: number): boolean;
 export declare const AI_ENDPOINT: string;
 export declare const AI_MAX_CHARS: number;
+export declare const AI_MAX_OUTPUT_TOKENS: number;
+export declare const AI_VALUE_MAX: number;
 export declare const AI_FIELD_KEYS: string[];
 export declare const AI_RESPONSE_SCHEMA: {
   type: "object";
@@ -22,6 +24,7 @@ export declare function aiRequestBody(text: string): {
     responseMimeType: string;
     responseSchema: typeof AI_RESPONSE_SCHEMA;
     temperature: number;
+    maxOutputTokens: number;
   };
 };
 export declare function parseAiResponse(body: unknown): Record<string, string>;
