@@ -45,31 +45,130 @@ export function decodeBody(buf: ArrayBuffer, contentType: string): string {
   }
 }
 
-export function htmlToText(html: string): string {
-  const s = html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    // 표/정의목록의 키-값 셀을 "라벨: 값" 줄로 변환해 autofill 파서가 읽을 수 있게 한다
-    .replace(/<\/(th|dt|td)>/gi, ": ")
-    .replace(/<\/(tr|p|div|li|h[1-6]|dd|section|article|header|footer)>/gi, "\n")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<[^>]+>/g, " ")
+/** HTML 엔티티 해제 — 본문과 메타 값이 같은 규칙을 쓴다. */
+function decodeEntities(s: string): string {
+  return s
     .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/&quot;/gi, '"')
     .replace(/&#0?39;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
-  return s
-    .split("\n")
-    .map((l) =>
-      l
-        .replace(/[ \t]+/g, " ")
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(Number.parseInt(n, 16)))
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&amp;/gi, "&");
+}
+
+/**
+ * 원두 정보가 들어 있을 리 없는 블록 — 안의 글자까지 통째로 버린다. 쇼핑몰 페이지는 메뉴·푸터(사업자 정보·
+ * 약관)가 본문보다 긴 경우가 흔해, 태그만 지우면 그 글자가 AI 토큰과 2만 자 상한을 먼저 차지한다.
+ * `header`·`aside`·`form`·`select`는 남긴다 — 상품명이 `<header>` 안에, 용량 옵션(200g/500g)이
+ * `<select>` 안에 있는 페이지가 있어 버리면 정작 필요한 값이 사라진다.
+ */
+const NOISE_BLOCKS = ["script", "style", "noscript", "template", "svg", "iframe", "canvas", "nav", "footer"];
+const NOISE_RE = new RegExp(`<(${NOISE_BLOCKS.join("|")})\\b[\\s\\S]*?<\\/\\1\\s*>`, "gi");
+
+export function htmlToText(html: string): string {
+  const s = html
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(NOISE_RE, " ")
+    // 표/정의목록의 키-값 셀을 "라벨: 값" 줄로 변환해 autofill 파서가 읽을 수 있게 한다
+    .replace(/<\/(th|dt|td)>/gi, ": ")
+    .replace(/<\/(tr|p|div|li|h[1-6]|dd|section|article|header|footer)>/gi, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, " ");
+  return dedupeLines(decodeEntities(s));
+}
+
+/** 줄 단위 정리 — 공백을 접고, 빈 줄과 **이미 나온 줄**을 버린다(반복되는 카드·메뉴·옵션 문구). */
+function dedupeLines(s: string): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of s.split("\n")) {
+    const l = raw
+      .replace(/[ \t]+/g, " ")
+      .trim()
+      .replace(/[:：]$/, "");
+    if (!l || seen.has(l)) continue;
+    seen.add(l);
+    out.push(l);
+  }
+  return out.join("\n");
+}
+
+const META_DESC_MAX = 2000;
+
+/** `<meta property|name="key" content="…">`의 content — 속성 순서가 뒤바뀐 경우도 읽는다. */
+function metaContent(html: string, key: string): string {
+  for (const tag of html.match(/<meta\b[^>]*>/gi) ?? []) {
+    const name = /\b(?:property|name)\s*=\s*["']([^"']*)["']/i.exec(tag)?.[1];
+    if (name?.toLowerCase() !== key) continue;
+    const content = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
+    return decodeEntities(content?.[1] ?? content?.[2] ?? "").trim();
+  }
+  return "";
+}
+
+type LdNode = Record<string, unknown>;
+
+/** JSON-LD 트리에서 @type이 Product인 노드를 모두 찾는다(@graph·배열·중첩 포함). */
+function findProducts(node: unknown, out: LdNode[] = [], depth = 0): LdNode[] {
+  if (depth > 6 || !node || typeof node !== "object") return out;
+  if (Array.isArray(node)) {
+    for (const n of node) findProducts(n, out, depth + 1);
+    return out;
+  }
+  const obj = node as LdNode;
+  const type = obj["@type"];
+  if (type === "Product" || (Array.isArray(type) && type.includes("Product"))) out.push(obj);
+  for (const v of Object.values(obj)) if (v && typeof v === "object") findProducts(v, out, depth + 1);
+  return out;
+}
+
+const ldText = (v: unknown): string =>
+  typeof v === "string"
+    ? decodeEntities(v.replace(/<[^>]+>/g, " "))
+        .replace(/\s+/g, " ")
         .trim()
-        .replace(/[:：]$/, ""),
-    )
-    .filter(Boolean)
-    .join("\n");
+    : v && typeof v === "object" && typeof (v as LdNode).name === "string"
+      ? ldText((v as LdNode).name)
+      : "";
+
+/**
+ * 페이지 메타의 상품 정보 — JSON-LD Product(이름·브랜드·설명·추가 속성)와 og:title·og:description.
+ * 사이트가 기계용으로 정리해 둔 값이라 짧고 정확하다. 본문(htmlToText)은 `<script>`·`<meta>`를 버리므로
+ * 따로 뽑지 않으면 사라진다. 본문 앞에 붙어 2만 자 상한에 잘리지 않는다.
+ */
+export function pageMeta(html: string): string[] {
+  const lines: string[] = [];
+  for (const m of html.matchAll(
+    /<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi,
+  )) {
+    let data: unknown;
+    try {
+      data = JSON.parse(m[1] ?? "");
+    } catch (_e) {
+      continue; // 깨진 JSON-LD는 흔하다 — 본문으로 충분하므로 조용히 건너뛴다
+    }
+    for (const p of findProducts(data)) {
+      for (const v of [ldText(p.name), ldText(p.brand), ldText(p.description).slice(0, META_DESC_MAX)]) {
+        if (v) lines.push(v);
+      }
+      const props = Array.isArray(p.additionalProperty) ? p.additionalProperty : [];
+      for (const prop of props as LdNode[]) {
+        const k = ldText(prop?.name);
+        const v = ldText(prop?.value);
+        if (k && v) lines.push(`${k}: ${v}`);
+      }
+    }
+  }
+  for (const key of ["og:title", "og:description", "description"]) {
+    const v = metaContent(html, key).slice(0, META_DESC_MAX);
+    if (v) lines.push(v);
+  }
+  return lines;
+}
+
+/** /api/fetch가 돌려줄 텍스트 — 메타의 상품 정보를 앞에, 본문을 뒤에. 겹치는 줄은 한 번만 남는다. */
+export function pageToText(html: string): string {
+  return dedupeLines([...pageMeta(html), htmlToText(html)].join("\n"));
 }

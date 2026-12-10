@@ -1,7 +1,7 @@
-// SSRF 가드 단위 테스트 (tests/lib.test.mjs에서 이식)
+// SSRF 가드(tests/lib.test.mjs에서 이식)와 페이지 → 텍스트 변환 단위 테스트
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { hostBlocked, isPrivateIp } from "./net";
+import { hostBlocked, htmlToText, isPrivateIp, pageMeta, pageToText } from "./net";
 
 test("isPrivateIp: IPv4/IPv6 사설 대역", () => {
   for (const ip of [
@@ -41,4 +41,84 @@ test("hostBlocked: 내부 호스트명·IP 리터럴 차단", () => {
   for (const h of ["example.com", "roastery.co.kr", "shop.example"]) {
     assert.equal(hostBlocked(h), false, h);
   }
+});
+
+// ── 페이지 → 텍스트 — AI·규칙 파서에 넘길 본문. 줄일수록 토큰이 줄지만, 원두 값이 사는 곳은 지키면서 줄여야 한다.
+
+const SHOP = `<!doctype html><html><head>
+<meta property="og:title" content="에티오피아 게뎁 워시드 200g">
+<meta content="꽃향과 복숭아, 홍차 같은 여운" name="description">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList"},
+ {"@type":"Product","name":"에티오피아 게뎁 워시드 200g","brand":{"@type":"Brand","name":"FRITZ COFFEE COMPANY"},
+  "description":"<p>원산지: 에티오피아 &amp; 고도 1,900m</p>",
+  "additionalProperty":[{"@type":"PropertyValue","name":"가공방식","value":"Washed"}]}]}</script>
+<script type="application/ld+json">{ broken json </script>
+<style>.a{color:red}</style><script>var cart = "장바구니 스크립트";</script>
+</head><body>
+<nav><ul><li>원두</li><li>드립백</li><li>로그인</li></ul></nav>
+<header><h1>에티오피아 게뎁 워시드 200g</h1></header>
+<noscript>자바스크립트를 켜 주세요</noscript>
+<svg><title>장바구니 아이콘</title></svg>
+<select><option>200g</option><option>500g</option></select>
+<table><tr><th>품종</th><td>74158</td></tr></table>
+<div class="card">관련 상품</div><div class="card">관련 상품</div><div class="card">관련 상품</div>
+<footer>사업자등록번호 123-45-67890 · 이용약관</footer>
+<p>컵노트 &#xC7A5;미 &#51088;두</p>
+</body></html>`;
+
+test("htmlToText: 메뉴·푸터·스크립트·아이콘 같은 잡음 블록은 안의 글자까지 버린다", () => {
+  const t = htmlToText(SHOP);
+  for (const noise of ["드립백", "로그인", "사업자등록번호", "자바스크립트를", "장바구니", "color:red"]) {
+    assert.ok(!t.includes(noise), noise);
+  }
+});
+
+test("htmlToText: 원두 값이 사는 곳(header·select·표)은 지킨다", () => {
+  const t = htmlToText(SHOP);
+  assert.ok(t.includes("에티오피아 게뎁 워시드 200g"));
+  assert.ok(t.includes("200g") && t.includes("500g"));
+  assert.ok(t.split("\n").includes("품종: 74158"));
+});
+
+test("htmlToText: 같은 줄은 한 번만 남고, 16진·10진 엔티티를 푼다", () => {
+  const t = htmlToText(SHOP);
+  assert.equal(t.split("\n").filter((l) => l === "관련 상품").length, 1);
+  assert.ok(t.includes("컵노트 장미 자두"));
+});
+
+test("htmlToText: 비슷한 이름의 태그(navbar 등)는 블록으로 오인하지 않는다", () => {
+  assert.equal(htmlToText("<navbar>게뎁</navbar><footer-note>워시드</footer-note>"), "게뎁 워시드");
+});
+
+test("pageMeta: JSON-LD Product와 og·description을 뽑고, 깨진 JSON-LD는 건너뛴다", () => {
+  const m = pageMeta(SHOP);
+  assert.deepEqual(m, [
+    "에티오피아 게뎁 워시드 200g",
+    "FRITZ COFFEE COMPANY",
+    "원산지: 에티오피아 & 고도 1,900m",
+    "가공방식: Washed",
+    "에티오피아 게뎁 워시드 200g",
+    "꽃향과 복숭아, 홍차 같은 여운",
+  ]);
+});
+
+test("pageMeta: 메타가 없는 페이지는 빈 목록", () => {
+  assert.deepEqual(pageMeta("<html><body><p>원두</p></body></html>"), []);
+});
+
+test("pageToText: 메타를 앞에 두고 본문과 겹치는 줄은 한 번만", () => {
+  const t = pageToText(SHOP);
+  const lines = t.split("\n");
+  assert.equal(lines[0], "에티오피아 게뎁 워시드 200g");
+  assert.equal(lines[1], "FRITZ COFFEE COMPANY");
+  assert.equal(lines.filter((l) => l === "에티오피아 게뎁 워시드 200g").length, 1);
+  assert.ok(t.includes("품종: 74158"));
+});
+
+test("pageToText: 잡음이 대부분인 페이지는 크게 줄어든다", () => {
+  const menu = `<nav>${"<li>카테고리 메뉴 항목</li>".repeat(300)}</nav>`;
+  const foot = `<footer>${"<p>사업자 정보 · 약관 · 개인정보처리방침</p>".repeat(100)}</footer>`;
+  const cards = '<div class="card">함께 본 상품</div>'.repeat(200);
+  const html = `<body>${menu}<h1>케냐 AA</h1><p>컵노트: 자몽, 블랙커런트</p>${cards}${foot}</body>`;
+  assert.equal(pageToText(html), "케냐 AA\n컵노트: 자몽, 블랙커런트\n함께 본 상품");
 });
