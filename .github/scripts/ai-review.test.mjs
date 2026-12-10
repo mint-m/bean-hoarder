@@ -7,20 +7,26 @@
 import { describe, expect, it } from "vitest";
 import { run } from "./ai-review.mjs";
 import {
+  applyVerification,
   botThreads,
   computeStatus,
   decideMode,
   diffFiles,
   diffLineMap,
+  discussTarget,
   FINDING_TAG,
   fingerprint,
+  isHardQuota,
   isNearDuplicate,
   packDiff,
   placeFindings,
   REVIEWED_TAG,
   rankModels,
+  regradeFindingBody,
   renderFinding,
   roundHistory,
+  suggestionAnchor,
+  thinkingVariants,
 } from "./ai-review-lib.mjs";
 
 const SHA1 = "1".repeat(40);
@@ -133,7 +139,10 @@ describe("열린 지적과 status", () => {
   it("failOn 이상이 열려 있을 때만 failure — 낮은 등급은 남아도 수렴으로 본다", () => {
     const t = (severity, closed = false) => ({ severity, closed });
     expect(computeStatus([t("high")]).state).toBe("failure");
-    expect(computeStatus([t("high", true), t("medium")]).state).toBe("success");
+    // 기본 기준은 medium — 적극적 리뷰어는 특정 조건의 오동작도 고치거나 반박해야 수렴한다
+    expect(computeStatus([t("medium")]).state).toBe("failure");
+    expect(computeStatus([t("high", true), t("low")]).state).toBe("success");
+    expect(computeStatus([t("medium")], "high").state).toBe("success");
     expect(computeStatus([t("medium")], "medium").state).toBe("failure");
     expect(computeStatus([t("critical")], "none").state).toBe("success");
     // 모르는 심각도는 medium으로 — 가볍게 치지 않는다
@@ -205,6 +214,8 @@ function fakeGitHub({ headSha = SHA1 } = {}) {
     calls: [],
     failResolve: false,
     nextId: 100,
+    posted: [], // 리뷰 인라인 코멘트 페이로드 그대로
+    patched: [],
   };
   const json = (data, status = 200) => ({
     ok: status < 300,
@@ -223,7 +234,12 @@ function fakeGitHub({ headSha = SHA1 } = {}) {
         gh.threads.find((t) => t.id === body.variables.id).isResolved = true;
         return json({ data: { resolveReviewThread: { thread: { id: body.variables.id } } } });
       }
-      const nodes = gh.threads.map((t) => ({ ...t, comments: { nodes: t.comments } }));
+      const nodes = gh.threads.map((t) => ({
+        ...t,
+        comments: {
+          nodes: t.comments.map((c) => ({ author: { login: c.author || "github-actions" }, ...c })),
+        },
+      }));
       return json({
         data: {
           repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false }, nodes } } },
@@ -238,6 +254,7 @@ function fakeGitHub({ headSha = SHA1 } = {}) {
     if (path === "/pulls/7/reviews" && method === "POST") {
       gh.reviews.push({ body: body.body, commit_id: body.commit_id });
       for (const c of body.comments || []) {
+        gh.posted.push(c);
         gh.threads.push({
           id: `T${gh.nextId}`,
           isResolved: false,
@@ -265,6 +282,13 @@ function fakeGitHub({ headSha = SHA1 } = {}) {
         .comments.push({ databaseId: gh.nextId++, body: body.body });
       return json({ id: 3 }, 201);
     }
+    const patch = path.match(/^\/pulls\/comments\/(\d+)$/);
+    if (patch && method === "PATCH") {
+      const c = gh.threads.flatMap((t) => t.comments).find((x) => x.databaseId === Number(patch[1]));
+      c.body = body.body;
+      gh.patched.push(Number(patch[1]));
+      return json({});
+    }
     const st = path.match(/^\/statuses\/(\w+)$/);
     if (st) {
       gh.statuses.push({ sha: st[1], ...body });
@@ -277,27 +301,43 @@ function fakeGitHub({ headSha = SHA1 } = {}) {
 }
 
 /** 가짜 Gemini — 프롬프트 종류(리뷰·검증·재확인)에 따라 미리 정한 답을 준다 */
-function fakeGemini(script) {
-  const g = { calls: [], prompts: [] };
+function fakeGemini(script, { models = ["gemini-3.8-flash"] } = {}) {
+  const g = { calls: [], prompts: [], models: [], configs: [] };
   g.handle = async (url, init) => {
     if (url.endsWith("/models")) {
       return {
         ok: true,
         json: async () => ({
-          models: [{ name: "models/gemini-3.8-flash", supportedGenerationMethods: ["generateContent"] }],
+          models: models.map((m) => ({
+            name: `models/${m}`,
+            supportedGenerationMethods: ["generateContent"],
+          })),
         }),
       };
     }
-    const text = JSON.parse(init.body).contents[0].parts[0].text;
-    const kind = text.includes("재확인자") ? "recheck" : text.includes("검증자") ? "verify" : "review";
+    const req = JSON.parse(init.body);
+    const text = req.contents[0].parts[0].text;
+    const kind = text.includes("재확인자")
+      ? "recheck"
+      : text.includes("검증자")
+        ? "verify"
+        : text.includes("변호하거나 철회")
+          ? "discuss"
+          : "review";
     g.calls.push(kind);
     g.prompts.push(text);
+    g.models.push(url.match(/models\/([^:]+):/)[1]);
+    g.configs.push(req.generationConfig);
     const answer = script[kind]?.shift();
     if (answer === undefined) throw new Error(`no scripted ${kind}`);
     if (typeof answer === "number") return { ok: false, status: answer, text: async () => "{}" };
+    if (answer.__error) return { ok: false, status: answer.__error, text: async () => answer.text };
     return {
       ok: true,
-      json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(answer) }] } }] }),
+      json: async () => ({
+        candidates: [{ content: { parts: [{ text: JSON.stringify(answer) }] } }],
+        usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 100, thoughtsTokenCount: 400 },
+      }),
     };
   };
   return g;
@@ -554,5 +594,247 @@ describe("리뷰 루프", () => {
     expect(r.status.state).toBe("success");
     expect(bodies[0].thinkingConfig).toEqual({ thinkingBudget: 24_576 });
     expect(bodies[1].thinkingConfig).toEqual({ thinkingLevel: "high" });
+  });
+});
+
+// ── 적극적 리뷰어 (Neon) ───────────────────────────────────────
+
+describe("Neon 모델 선택", () => {
+  it("neon을 맨 앞에 두고, 보안 완화(permissive) 변형은 리뷰에 쓰지 않는다", () => {
+    expect(
+      rankModels([
+        "gemini-3.8-flash",
+        "gemini-4-neon-cyber-permissive",
+        "gemini-4-neon",
+        "gemini-3.1-pro-preview",
+      ]),
+    ).toEqual(["gemini-4-neon", "gemini-3.8-flash", "gemini-3.1-pro-preview"]);
+  });
+
+  it("Gemini 4는 대문자 thinkingLevel, 그 이전 세대는 thinkingBudget부터", () => {
+    expect(thinkingVariants("gemini-4-neon")[0]).toEqual({ thinkingConfig: { thinkingLevel: "HIGH" } });
+    expect(thinkingVariants("gemini-4-neon", "xhigh")[0]).toEqual({
+      thinkingConfig: { thinkingLevel: "XHIGH" },
+    });
+    expect(thinkingVariants("gemini-3.8-flash")[0]).toEqual({ thinkingConfig: { thinkingBudget: 24_576 } });
+  });
+
+  it("한도 0은 기다려도 안 열리는 것으로 본다", () => {
+    expect(
+      isHardQuota('Quota exceeded for metric: ... limit: 0, model: gemini-4-neon "retryDelay": "30s"'),
+    ).toBe(true);
+    expect(isHardQuota('limit: 10, "retryDelay": "30s"')).toBe(false);
+  });
+});
+
+describe("수정 제안 (suggestion)", () => {
+  const lineMap = diffLineMap(PR_DIFF); // auth.ts 11·12행이 추가된 줄
+  const base = { file: "packages/api/src/auth.ts", line: 11, fixOk: true };
+
+  it("검증이 수정안까지 확인했고 범위가 전부 이 PR이 추가한 줄일 때만 앵커를 준다", () => {
+    const fix = { start_line: 11, end_line: 12, replacement: "x" };
+    expect(suggestionAnchor({ ...base, fix }, lineMap)).toEqual({ start: 11, end: 12 });
+    expect(suggestionAnchor({ ...base, fix, fixOk: false }, lineMap)).toBeNull();
+    expect(suggestionAnchor({ ...base, fix: { ...fix, end_line: 13 } }, lineMap)).toBeNull(); // 13행은 문맥 줄
+    expect(suggestionAnchor({ ...base, fix: { ...fix, start_line: 12, end_line: 11 } }, lineMap)).toBeNull();
+  });
+
+  it("커밋 버튼은 CONFIRMED + fixOk일 때만 — PLAUSIBLE이면 수정안이 맞아도 버튼 없음", () => {
+    const fx = { fix: { start_line: 11, end_line: 11, replacement: "x" } };
+    const { kept } = applyVerification(
+      [fx, fx, fx],
+      [
+        { index: 0, verdict: "CONFIRMED", fixOk: true, reason: "" },
+        { index: 1, verdict: "PLAUSIBLE", fixOk: true, reason: "" },
+        { index: 2, verdict: "CONFIRMED", fixOk: false, reason: "" },
+      ],
+    );
+    expect(kept.map((f) => f.fixOk)).toEqual([true, false, false]);
+  });
+
+  it("앵커가 있으면 suggestion 블록, 없으면 참고 코드 블록 — 교체 코드의 백틱이 울타리를 깨지 않는다", () => {
+    const fix = { start_line: 11, end_line: 11, replacement: "const s = ```;" };
+    const withAnchor = renderFinding({ ...base, severity: "medium", fix, anchor: { start: 11, end: 11 } });
+    expect(withAnchor).toContain("````suggestion\nconst s = ```;\n````");
+    const plain = renderFinding({ ...base, severity: "medium", fix });
+    expect(plain).not.toContain("suggestion\n");
+    expect(plain).toContain("검증 미확인이라 버튼 없음");
+  });
+});
+
+describe("대화 대상", () => {
+  const thread = (extra = {}) => ({
+    closed: false,
+    botReplies: 0,
+    conversation: [
+      { id: 1, bot: true, text: "지적" },
+      { id: 2, bot: false, author: "me", text: "의도된 동작" },
+    ],
+    ...extra,
+  });
+
+  it("봇 스레드의 열린 대화에서, 마지막 말이 작성자이고 봇이 더 답할 수 있을 때만", () => {
+    expect(discussTarget([thread()], 2).thread).toBeTruthy();
+    expect(discussTarget([thread()], 99).skip).toBe("봇 지적 스레드가 아님");
+    expect(discussTarget([thread({ closed: true })], 2).skip).toBe("이미 닫힌 스레드");
+    expect(discussTarget([thread({ botReplies: 3 })], 2).skip).toContain("사람 판단");
+    // 봇이 마지막으로 말한 스레드(답글 이벤트가 봇 자신의 것)에는 답하지 않는다
+    const botLast = thread();
+    botLast.conversation.push({ id: 3, bot: true, text: "유지" });
+    expect(discussTarget([botLast], 3).skip).toContain("답할 차례가 아님");
+  });
+
+  it("하향하면 배지와 표식이 함께 바뀌고, 다시 읽으면 새 등급이다", () => {
+    const body = renderFinding({ ...HIGH, severity: "medium" });
+    const down = regradeFindingBody(body, "low");
+    expect(down).toContain("**🔵 LOW**");
+    const [t] = botThreads([
+      { id: "T", path: "a", line: 1, comments: { nodes: [{ databaseId: 1, body: down }] } },
+    ]);
+    expect(t.severity).toBe("low");
+    expect(t.sig).toBe(fingerprint({ ...HIGH, severity: "medium" })); // 지문은 그대로 — 다시 올리지 않는다
+  });
+});
+
+describe("적극적 리뷰 라운드", () => {
+  it("결제 없는 키로 neon이 한도 0이면 기다리지 않고 flash로 내려가 그 사실을 밝힌다", async () => {
+    const gh = fakeGitHub();
+    const quota = {
+      __error: 429,
+      text: '{"error":{"message":"Quota exceeded, limit: 0"},"retryDelay":"30s"}',
+    };
+    const gemini = fakeGemini(
+      { review: [quota, { summary: "s", findings: [], verdict: "APPROVE" }] },
+      { models: ["gemini-4-neon", "gemini-3.8-flash"] },
+    );
+    const r = await harness({ gh, gemini, repo: fakeRepo({ [SHA1]: {} }) }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "opened",
+      GEMINI_MODEL: "gemini-4-neon",
+    });
+    expect(r.status.state).toBe("success");
+    expect(gemini.models).toEqual(["gemini-4-neon", "gemini-3.8-flash"]); // neon은 한 번만
+    expect(gemini.configs[0].thinkingConfig).toEqual({ thinkingLevel: "HIGH" });
+    expect(gh.reviews[0].body).toContain("1순위 `gemini-4-neon`이 끝내 열리지 않아");
+  });
+
+  it("전체 리뷰에 파일 전문을 싣고, 검증된 수정안은 여러 줄 suggestion으로 달고, 토큰을 남긴다", async () => {
+    const gh = fakeGitHub();
+    const gemini = fakeGemini(
+      {
+        review: [
+          {
+            summary: "s",
+            findings: [
+              {
+                ...HIGH,
+                severity: "medium",
+                fix: { start_line: 11, end_line: 12, replacement: "const b = 3;" },
+              },
+            ],
+            verdict: "REQUEST_CHANGES",
+          },
+        ],
+        verify: [{ checks: [{ index: 0, verdict: "CONFIRMED", fixOk: true, reason: "11행" }] }],
+      },
+      { models: ["gemini-4-neon"] },
+    );
+    const repo = fakeRepo({ [SHA1]: { "packages/api/src/auth.ts": "FULL_AUTH_FILE" } });
+    const r = await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+    expect(gemini.prompts[0]).toContain("FULL_AUTH_FILE");
+    expect(gemini.prompts[0]).toContain("test-gap");
+    expect(r).toMatchObject({ suggested: 1, status: { state: "failure" } }); // medium이 열려 있다
+    expect(gh.posted[0]).toMatchObject({ start_line: 11, line: 12, start_side: "RIGHT", side: "RIGHT" });
+    expect(gh.posted[0].body).toContain("```suggestion\nconst b = 3;\n```");
+    expect(gh.reviews[0].body).toContain("바로 커밋할 수 있는 수정 제안 포함");
+    expect(gh.reviews[0].body).toContain("토큰 입력 2.0K · 출력 1.0K (사고 800) · 호출 2회");
+  });
+
+  it("키가 없으면 조용히 끝내지 않고 status error로 이유를 남긴다", async () => {
+    const gh = fakeGitHub();
+    const r = await harness({ gh, gemini: fakeGemini({}), repo: fakeRepo({}) }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "opened",
+      GEMINI_API_KEY: "",
+    });
+    expect(r.mode).toBe("skipped");
+    expect(gh.statuses.at(-1)).toMatchObject({ state: "error" });
+    expect(gh.statuses.at(-1).description).toContain("Dependabot secrets");
+  });
+});
+
+describe("대화 라운드", () => {
+  /** medium 지적 하나에 작성자가 반박한 PR */
+  const setup = (answer, { priorBotReplies = 0 } = {}) => {
+    const gh = fakeGitHub();
+    const comments = [{ databaseId: 1, body: renderFinding({ ...HIGH, severity: "medium" }) }];
+    for (let i = 0; i < priorBotReplies; i++) {
+      comments.push({ databaseId: 10 + i, body: "반박", author: "me" });
+      comments.push({ databaseId: 20 + i, body: "✋ 유지 <!-- ai-reply -->" });
+    }
+    comments.push({ databaseId: 50, body: "이건 의도된 동작입니다", author: "me" });
+    gh.threads.push({ id: "T1", isResolved: false, path: HIGH.file, line: 11, comments });
+    const gemini = fakeGemini(
+      { discuss: answer === undefined ? [] : [answer] },
+      { models: ["gemini-4-neon"] },
+    );
+    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "CODE" } });
+    const go = () =>
+      harness({ gh, gemini, repo }).go({
+        EVENT_NAME: "pull_request_review_comment",
+        EVENT_ACTION: "created",
+        COMMENT_ID: "50",
+      });
+    return { gh, gemini, go };
+  };
+
+  it("수긍하면 답글을 달고 스레드를 닫아 status가 풀린다", async () => {
+    const { gh, gemini, go } = setup({ reason: "12행", decision: "CONCEDE", reply: "맞습니다." });
+    const r = await go();
+    expect(r).toMatchObject({ decision: "CONCEDE", status: { state: "success" } });
+    expect(gemini.prompts[0]).toContain("이건 의도된 동작입니다");
+    expect(gemini.prompts[0]).toContain("CODE");
+    expect(gh.threads[0].isResolved).toBe(true);
+    expect(gh.threads[0].comments.at(-1).body).toContain("<!-- ai-conceded -->");
+    expect(gh.calls).toContain("POST /pulls/comments/50/reactions");
+  });
+
+  it("하향하면 루트 코멘트의 등급을 고쳐 medium 차단이 풀린다", async () => {
+    const { gh, go } = setup({
+      reason: "r",
+      decision: "DOWNGRADE",
+      severity: "low",
+      reply: "영향이 작네요.",
+    });
+    const r = await go();
+    expect(r).toMatchObject({ decision: "DOWNGRADE", status: { state: "success" } });
+    expect(gh.patched).toEqual([1]);
+    expect(gh.threads[0].comments[0].body).toContain("sev=low");
+    expect(gh.threads[0].isResolved).toBe(false); // 하향은 닫지 않는다
+  });
+
+  it("같거나 높은 등급으로의 '하향'은 유지로 본다 — 대화로 등급이 오르지 않는다", async () => {
+    const { gh, go } = setup({ reason: "r", decision: "DOWNGRADE", severity: "high", reply: "아니요." });
+    const r = await go();
+    expect(r.decision).toBe("HOLD");
+    expect(gh.patched).toEqual([]);
+    expect(r.status.state).toBe("failure");
+  });
+
+  it("유지하면 답글만 — 마지막 허용 답글이면 사람에게 넘긴다고 밝힌다", async () => {
+    const { gh, go } = setup(
+      { reason: "r", decision: "HOLD", reply: "12행이 여전히 그렇습니다." },
+      { priorBotReplies: 2 },
+    );
+    const r = await go();
+    expect(r).toMatchObject({ decision: "HOLD", status: { state: "failure" } });
+    expect(gh.threads[0].comments.at(-1).body).toContain("봇은 더 답하지 않습니다");
+  });
+
+  it("봇 답글이 한도에 닿은 스레드에는 모델을 부르지 않는다", async () => {
+    const { gemini, go } = setup(undefined, { priorBotReplies: 3 });
+    const r = await go();
+    expect(r.skipped).toContain("사람 판단");
+    expect(gemini.calls).toEqual([]);
   });
 });

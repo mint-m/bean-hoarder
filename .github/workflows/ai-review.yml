@@ -1,7 +1,7 @@
 name: AI PR Review
 
-# 리뷰 루프 — push마다 라운드 하나를 돌고, 커밋 status `AI Review`로 수렴 여부를 알린다.
-# 동작과 이유는 .github/scripts/ai-review.mjs 머리 주석에 있다.
+# 리뷰 루프 — 리뷰어는 Gemini 4 Neon(#143). push마다 라운드 하나를 돌고, 지적 스레드의 반박에
+# 답하고, 커밋 status `AI Review`로 수렴 여부를 알린다. 동작과 이유는 .github/scripts/ai-review.mjs 머리 주석.
 on:
   # opened/reopened = 전체 리뷰, synchronize(push) = 직전 라운드 이후의 증분 리뷰 + 열린 지적 재확인.
   # 예전에는 push마다 전체 diff를 다시 읽는 낭비 때문에 synchronize를 아예 뺐는데, 그러자 고친 뒤
@@ -13,17 +13,23 @@ on:
   # 만들지 않으므로 스스로 되돌아 돌지 않는다.
   pull_request_review_thread:
     types: [resolved, unresolved]
+  # 지적 스레드에 답글이 달리면 리뷰어가 코드를 다시 보고 수긍(닫기)·하향·유지로 답한다.
+  # 봇 자신의 답글(GITHUB_TOKEN)은 이벤트를 만들지 않아 스스로와 대화하지 않는다.
+  pull_request_review_comment:
+    types: [created]
   # 수동 트리거 — PR에 "/gemini review"라고 코멘트하면 전체를 다시 본다(열린 지적 재확인 포함).
   issue_comment:
     types: [created]
 
 # 같은 PR의 리뷰 라운드는 하나만 — 연달아 push하면 앞 라운드를 취소하고 최신 커밋만 본다.
-# status 재계산은 따로 줄을 세운다. 같은 그룹이면 스레드 하나 닫을 때마다 진행 중인 리뷰가 죽는다.
+# status 재계산과 대화는 따로 줄을 세운다. 같은 그룹이면 스레드 하나 닫거나 답할 때마다 진행 중인
+# 리뷰가 죽는다. 대화는 답글마다 그룹이 달라 서로 취소하지 않는다.
 concurrency:
-  group: ai-review-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event_name == 'pull_request_review_thread' && 'status' || 'review' }}
+  group: ai-review-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event_name == 'pull_request_review_thread' && 'status' || github.event_name == 'pull_request_review_comment' && format('discuss-{0}', github.event.comment.id) || 'review' }}
   cancel-in-progress: true
 
-# pull-requests:write — 리뷰·스레드 등록, 답글, 스레드 resolve.
+# pull-requests:write — 리뷰·스레드 등록, 답글, 하향 시 지적 수정, 스레드 resolve.
+#   Dependabot이 띄운 실행의 GITHUB_TOKEN은 기본이 읽기 전용이지만 이 블록으로 올라간다.
 # issues:write      — 호출 코멘트에 👀 반응(반응 API는 issues 쪽이다).
 # statuses:write    — 커밋 status `AI Review`(루프의 수렴 신호).
 permissions:
@@ -38,13 +44,20 @@ jobs:
     # 과부하(503)를 만나면 최신 모델을 붙잡고 기다린다(ai-review.mjs의 ATTEMPTS_BY_RANK).
     # 최악이 재확인+리뷰+검증 합쳐 10분대라 여유를 두되, 기본값 360분처럼 하루를 태우지는 않게.
     timeout-minutes: 30
-    # - Dependabot PR은 자동으로 돌지 않는다. Dependabot이 연 PR의 pull_request 실행에는 secret이
-    #   넘어가지 않아, 예전엔 키 없이 조용히 "성공"으로 끝나 리뷰한 것처럼 보였다. 보고 싶으면
-    #   "/gemini review" 코멘트로 부른다 — 코멘트 실행은 기본 브랜치 맥락이라 키가 있다.
-    # - 코멘트 트리거는 PR에 달린 "/gemini review"이고 쓰기 권한자일 것(아니면 누구나 쿼터를 태운다).
+    # - 이 저장소의 브랜치에서 온 PR은 전부 자동 리뷰한다(Dependabot 포함). Dependabot이 띄운 실행은
+    #   Actions secrets 대신 **Dependabot secrets**를 읽으므로 거기에도 GEMINI_API_KEY_CI를 넣어야 한다.
+    #   없으면 리뷰 대신 status error("키 없음")가 남는다 — 조용히 "성공"하지 않는다.
+    # - 포크 PR은 자동으로 돌지 않는다. 공개 저장소라 아무나 PR을 열어 유료 쿼터(Neon)를 태울 수 있다.
+    #   쓰기 권한자가 "/gemini review"로 부른다.
+    # - 대화는 쓰기 권한자의 답글에만 — 같은 이유. 봇의 답글은 이벤트가 오지 않지만 다른 봇도 거른다.
     if: >-
-      (github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]') ||
-      (github.event_name == 'pull_request_review_thread' && github.event.pull_request.user.login != 'dependabot[bot]') ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.event_name == 'pull_request_review_thread' ||
+      (github.event_name == 'pull_request_review_comment' &&
+       github.event.comment.in_reply_to_id &&
+       github.event.comment.user.type != 'Bot' &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
       (github.event.issue.pull_request != null &&
        startsWith(github.event.comment.body, '/gemini review') &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
@@ -63,15 +76,20 @@ jobs:
           # CI 전용 키가 있으면 그것을 쓴다 — 서비스(랩 자동 채우기)와 같은 키면 리뷰가 사용자의
           # 자동 채우기를 429로 밀어낼 수 있다. 없으면 기존 키로 떨어진다.
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY_CI || secrets.GEMINI_API_KEY }}
-          # 비워 두면 ListModels로 동적 탐색한다 (vars.GEMINI_MODEL로 고정 가능).
-          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          # 리뷰어 — 무료 티어가 없어 키의 프로젝트에 결제가 필요하다. 한도 0으로 거절되면 기다리지
+          # 않고 Flash로 내려가며, 리뷰 하단에 그 사실이 남는다. vars.GEMINI_MODEL로 바꿀 수 있다.
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-4-neon' }}
+          # Gemini 4 사고 수준 LOW|MEDIUM|HIGH|XHIGH — 사고 토큰은 출력 단가로 과금된다(#143).
+          AI_REVIEW_THINKING: ${{ vars.AI_REVIEW_THINKING || 'HIGH' }}
           # 이 심각도 이상의 열린 지적이 있으면 status failure (critical|high|medium|low|nit|none).
-          AI_REVIEW_FAIL_ON: ${{ vars.AI_REVIEW_FAIL_ON || 'high' }}
+          AI_REVIEW_FAIL_ON: ${{ vars.AI_REVIEW_FAIL_ON || 'medium' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_ACTION: ${{ github.event.action }}
-          # 코멘트로 부른 경우에만 채워진다 — 그 코멘트에 👀를 달아 접수를 알린다.
-          TRIGGER_COMMENT_ID: ${{ github.event.comment.id }}
+          # "/gemini review" 코멘트 — 거기에 👀를 달아 접수를 알린다.
+          TRIGGER_COMMENT_ID: ${{ github.event_name == 'issue_comment' && github.event.comment.id || '' }}
+          # 대화를 부른 답글
+          COMMENT_ID: ${{ github.event_name == 'pull_request_review_comment' && github.event.comment.id || '' }}
         run: node .github/scripts/ai-review.mjs
