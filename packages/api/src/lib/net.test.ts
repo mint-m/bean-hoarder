@@ -122,3 +122,14 @@ test("pageToText: 잡음이 대부분인 페이지는 크게 줄어든다", () =
   const html = `<body>${menu}<h1>케냐 AA</h1><p>컵노트: 자몽, 블랙커런트</p>${cards}${foot}</body>`;
   assert.equal(pageToText(html), "케냐 AA\n컵노트: 자몽, 블랙커런트\n함께 본 상품");
 });
+
+test("htmlToText: 범위 밖 숫자 엔티티는 던지지 않고 원문을 남긴다 — 외부 페이지가 /api/fetch를 500으로 만들지 못하게", () => {
+  assert.equal(
+    htmlToText("<p>A&#1114112;B&#x7FFFFFFF;C&#x10FFFF;D</p>"),
+    "A&#1114112;B&#x7FFFFFFF;C\u{10FFFF}D",
+  );
+  assert.equal(
+    pageToText('<meta property="og:title" content="&#99999999999999999999;">'),
+    "&#99999999999999999999;",
+  );
+});

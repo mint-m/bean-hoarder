@@ -45,6 +45,11 @@ export function decodeBody(buf: ArrayBuffer, contentType: string): string {
   }
 }
 
+/** 숫자 엔티티 → 문자. 범위 밖(0x10FFFF 초과)은 fromCodePoint가 던지므로 원문을 그대로 둔다 —
+ * 외부 페이지가 정하는 값이라 던지면 /api/fetch가 500이 된다. */
+const codePoint = (whole: string, cp: number): string =>
+  Number.isSafeInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : whole;
+
 /** HTML 엔티티 해제 — 본문과 메타 값이 같은 규칙을 쓴다. */
 function decodeEntities(s: string): string {
   return s
@@ -53,8 +58,8 @@ function decodeEntities(s: string): string {
     .replace(/&gt;/gi, ">")
     .replace(/&quot;/gi, '"')
     .replace(/&#0?39;/g, "'")
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(Number.parseInt(n, 16)))
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (m, n) => codePoint(m, Number.parseInt(n, 16)))
+    .replace(/&#(\d+);/g, (m, n) => codePoint(m, Number(n)))
     .replace(/&amp;/gi, "&");
 }
 
