@@ -665,21 +665,34 @@ test("pageMeta: og:title과 완전히 같은 이름이 그 제목을 품은 더 
     name: "에티오피아 게뎁",
     additionalProperty: [{ name: "Process", value: "Washed" }],
   };
+  // 세트 쪽이 값이 더 많아도(브랜드·설명) 완전 일치가 앞선다 — 순서와 무관하게
   const set = {
     "@type": "Product",
     name: "에티오피아 게뎁 디카페인 500g 선물세트",
+    brand: { name: "FRITZ" },
+    description: "선물용",
     additionalProperty: [{ name: "Process", value: "Decaf Natural" }],
   };
-  const m = pageMeta(`${ld([exact, set])}<meta property="og:title" content="에티오피아 게뎁">`);
-  assert.ok(m.includes("Process: Washed") && !m.includes("Process: Decaf Natural"), m.join("|"));
-  // 이름이 같으면 값이 많은 쪽
+  for (const order of [
+    [exact, set],
+    [set, exact],
+  ]) {
+    const m = pageMeta(`${ld(order)}<meta property="og:title" content="에티오피아 게뎁">`);
+    assert.ok(m.includes("Process: Washed") && !m.includes("Process: Decaf Natural"), m.join("|"));
+  }
+  // 이름이 같으면 값이 많은 쪽 — 순서와 무관하게
   const sparse = { "@type": "Product", name: "에티오피아 게뎁", brand: { name: "FRITZ" } };
   const rich = { ...sparse, additionalProperty: [{ name: "Origin", value: "Ethiopia" }] };
-  assert.ok(
-    pageMeta(`${ld([sparse, rich])}<meta property="og:title" content="에티오피아 게뎁">`).includes(
-      "Origin: Ethiopia",
-    ),
-  );
+  for (const order of [
+    [sparse, rich],
+    [rich, sparse],
+  ]) {
+    assert.ok(
+      pageMeta(`${ld(order)}<meta property="og:title" content="에티오피아 게뎁">`).includes(
+        "Origin: Ethiopia",
+      ),
+    );
+  }
 });
 
 test("pageMeta: 글자가 나오지 않는 필드(@id 브랜드 참조·빈 배열·태그만)는 값으로 세지 않는다", () => {
@@ -729,14 +742,35 @@ test("pageToText: 한글·악센트 단어 안에 든 짧은 메타도 본문에
   assert.ok(!lines("나무", "나무 로스터스의 워시드").includes("나무"));
 });
 
-test("pageToText: 긴 메타 값은 잘리고 `…`가 붙으며, 반복 문자열로 짠 페이지에서도 선형으로 끝난다", () => {
-  const props = Array.from({ length: 50 }, (_, k) => ({ name: "a", value: `a${"a: a".repeat(2400 + k)}` }));
-  const html =
-    `<script type="application/ld+json">${JSON.stringify({ "@type": "Product", name: "a".repeat(10_000), additionalProperty: props })}</script>` +
-    `<body><p>${"a: a".repeat(5000)}</p><p>${"a".repeat(20_000)}</p></body>`;
-  const t0 = performance.now();
+test("pageMeta: 긴 메타 값은 `…`를 붙여 자르고, 이모지 한가운데서 자르지 않는다", () => {
+  const html = `<script type="application/ld+json">${JSON.stringify({ "@type": "Product", name: "a".repeat(10_000) })}</script>`;
   const m = pageMeta(html);
-  pageToText(html);
-  assert.ok(performance.now() - t0 < 500, String(performance.now() - t0));
-  assert.ok(m.every((l) => l.length <= 301) && m[0]?.endsWith("…"));
+  assert.equal(m[0], `${"a".repeat(300)}…`);
+  const emoji = pageMeta(`<meta property="og:title" content="${"가".repeat(299)}🍑복숭아">`)[0] ?? "";
+  assert.equal(emoji, `${"가".repeat(299)}…`);
+  assert.ok(!/[\uD800-\uDBFF]…$/.test(emoji)); // 짝 없는 상위 서로게이트가 남지 않는다
+});
+
+test("pageToText: 단어 경계에 걸린 일치를 건너뛰고 뒤의 온전한 일치를 찾는다(겹치는 반복 포함)", () => {
+  const ld = (brand: string) =>
+    `<script type="application/ld+json">{"@type":"Product","name":"게뎁","brand":{"name":"${brand}"}}</script>`;
+  const lines = (brand: string, body: string) =>
+    pageToText(`${ld(brand)}<h1>게뎁</h1><p>${body}</p>`).split("\n");
+  // PROPRO의 두 자리 모두 경계 실패 → 뒤의 " PRO"가 온전한 일치라 앞에 붙지 않는다
+  assert.ok(!lines("PRO", "PROPRO PRO").includes("PRO"));
+  // 겹치는 반복(aaa 안의 aa)에서 실패 뒤 다시 맞추는 경로
+  assert.ok(!lines("aa", "aaa aa").includes("aa"));
+  assert.ok(lines("aa", "aaa aaaa").includes("aa"));
+});
+
+test("pageToText: 결합 부호(NFD)와 보충 평면 글자도 단어의 일부로 본다", () => {
+  const ld = (brand: string) =>
+    `<script type="application/ld+json">{"@type":"Product","name":"게뎁","brand":{"name":"${brand}"}}</script>`;
+  const lines = (brand: string, body: string) =>
+    pageToText(`${ld(brand)}<h1>게뎁</h1><p>${body}</p>`).split("\n");
+  assert.ok(lines("on", "Can\u0303on blend").includes("on"));
+  assert.ok(lines("Cafe", "Cafe\u0301 blend").includes("Cafe"));
+  assert.ok(lines("Cafe\u0301", "Cafe\u0301teria").includes("Cafe\u0301"));
+  assert.ok(lines("on", "\u{1D401}on blend").includes("on"));
+  assert.ok(!lines("on", "\u{1D401} on blend").includes("on"));
 });

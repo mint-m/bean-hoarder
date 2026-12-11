@@ -365,7 +365,12 @@ const META_PROPS_MAX = 50;
 const META_LINE_MAX = 300;
 
 /** `n`자를 넘으면 자르고 `…`를 붙인다 — pageToText가 "끝이 잘린 줄"로 알아보고, AI도 잘렸음을 안다. */
-const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n).trimEnd()}…` : s);
+const clip = (s: string, n: number): string => {
+  if (s.length <= n) return s;
+  // 서로게이트 쌍(이모지 🍑 등) 한가운데서 자르면 짝 없는 반쪽이 남아 JSON에서 U+FFFD로 깨진다
+  const cut = /[\uD800-\uDBFF]/.test(s[n - 1] ?? "") ? n - 1 : n;
+  return `${s.slice(0, cut).trimEnd()}…`;
+};
 /**
  * 본문 앞에 붙이는 메타의 몫 — 메타는 2만 자 상한 안에서 본문과 자리를 나눠 쓴다. 설명 셋(JSON-LD·og·description)이
  * 다 붙으면 6천 자까지 차지해, 2만 자에 가까운 본문의 끝(흔히 스펙 표)을 상한 밖으로 밀어낸다.
@@ -433,7 +438,6 @@ function topProducts(node: unknown, out: LdNode[] = [], depth = 0): LdNode[] {
 /** 비교용 — 공백을 접고 대소문자를 무시한다. */
 const looseKey = (s: string): string => s.replace(/\s+/g, " ").trim().toLowerCase();
 
-/** 상품 노드가 실제로 담은 값의 수 — `@id`만 든 참조 스텁(`mainEntity: {"@id": "#p"}`)은 0이다. */
 /** 상품의 추가 속성을 `이름: 값` 줄로 — 값이 나오는 것만, META_PROPS_MAX개까지. schema.org는 하나를 배열 없이 써도 된다. */
 function propLines(p: LdNode): string[] {
   const raw = p.additionalProperty;
@@ -549,8 +553,22 @@ export function pageMeta(html: string): string[] {
 /** /api/fetch가 돌려주는 텍스트의 상한. */
 export const PAGE_TEXT_MAX = 20_000;
 
-/** 단어를 이루는 글자 — 한글·악센트 라틴 문자도 포함해야 `나무`가 `소나무` 안에서 "본문에 있다"로 잡히지 않는다. */
-const WORD = /[\p{L}\p{N}]/u;
+/** 단어를 이루는 글자 — 한글·악센트 라틴 문자, 결합 부호(NFD `n`+`◌̃`)도 포함해야 `나무`가 `소나무` 안에서 "본문에
+ * 있다"로 잡히지 않는다. */
+const WORD = /[\p{L}\p{N}\p{M}]/u;
+
+/** `s`에서 위치 `i`에 **시작하는** 코드 포인트가 단어 글자인지 — 보충 평면 문자(𝐁·이모지)는 서로게이트 쌍으로 읽는다. */
+const wordAt = (s: string, i: number): boolean => {
+  const c = s.codePointAt(i);
+  return c !== undefined && WORD.test(String.fromCodePoint(c));
+};
+
+/** `s`에서 위치 `i` **바로 앞에서 끝나는** 코드 포인트가 단어 글자인지. */
+const wordBefore = (s: string, i: number): boolean => {
+  if (i <= 0) return false;
+  const lowSur = /[\uDC00-\uDFFF]/.test(s[i - 1] ?? "") && /[\uD800-\uDBFF]/.test(s[i - 2] ?? "");
+  return wordAt(s, lowSur ? i - 2 : i - 1);
+};
 
 /**
  * `needle`이 `hay`에 온전히 들어 있는 첫 자리의 **끝** 위치(+1), 없으면 0. 양끝이 글자면 단어 중간 일치는 건너뛴다 —
@@ -561,8 +579,8 @@ const WORD = /[\p{L}\p{N}]/u;
 function findWhole(hay: string, needle: string, openRight = false): number {
   const m = needle.length;
   if (m === 0 || m > hay.length) return 0;
-  const edgeL = WORD.test(needle[0] ?? "");
-  const edgeR = !openRight && WORD.test(needle[m - 1] ?? "");
+  const edgeL = wordAt(needle, 0);
+  const edgeR = !openRight && wordBefore(needle, m);
   const fail = new Int32Array(m);
   for (let i = 1, k = 0; i < m; i++) {
     while (k > 0 && needle[i] !== needle[k]) k = fail[k - 1] ?? 0;
@@ -574,8 +592,8 @@ function findWhole(hay: string, needle: string, openRight = false): number {
     if (hay[i] === needle[k]) k++;
     if (k === m) {
       const start = i - m + 1;
-      const okL = !edgeL || !WORD.test(hay[start - 1] ?? "");
-      const okR = !edgeR || !WORD.test(hay[i + 1] ?? "");
+      const okL = !edgeL || !wordBefore(hay, start);
+      const okR = !edgeR || !wordAt(hay, i + 1);
       if (okL && okR) return i + 1;
       k = fail[k - 1] ?? 0;
     }
