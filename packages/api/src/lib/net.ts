@@ -101,7 +101,7 @@ function findClose(low: string, tag: string, from: number): number {
  * 아포스트로피 하나가 문서 끝까지 따옴표를 여는 일은 없다. 끝 `>`가 없으면(닫히지 않은 따옴표 값 포함) `end`는 -1 —
  * 부르는 쪽이 그 종류를 더 찾지 않으므로 선형이 유지된다.
  */
-function readStartTag(s: string, i: number): { end: number; attrs: Record<string, string> } {
+function readStartTag(s: string, i: number, collect = true): { end: number; attrs: Record<string, string> } {
   const attrs: Record<string, string> = {};
   let j = i + 1;
   while (j < s.length && /[A-Za-z0-9-]/.test(s[j] as string)) j++; // 태그 이름
@@ -113,7 +113,7 @@ function readStartTag(s: string, i: number): { end: number; attrs: Record<string
     const nameStart = j;
     while (j < s.length && !ws(s[j]) && s[j] !== "/" && s[j] !== ">" && (s[j] !== "=" || j === nameStart))
       j++;
-    const name = asciiLower(s.slice(nameStart, j));
+    const name = collect ? asciiLower(s.slice(nameStart, j)) : "";
     while (j < s.length && ws(s[j])) j++;
     let value = "";
     if (s[j] === "=") {
@@ -123,12 +123,12 @@ function readStartTag(s: string, i: number): { end: number; attrs: Record<string
       if (q === '"' || q === "'") {
         const e = s.indexOf(q, j + 1);
         if (e < 0) return { end: -1, attrs };
-        value = s.slice(j + 1, e);
+        if (collect) value = s.slice(j + 1, e);
         j = e + 1;
       } else {
         const vs = j;
         while (j < s.length && !ws(s[j]) && s[j] !== ">") j++;
-        value = s.slice(vs, j);
+        if (collect) value = s.slice(vs, j);
       }
     }
     if (name && !(name in attrs)) attrs[name] = value;
@@ -136,7 +136,8 @@ function readStartTag(s: string, i: number): { end: number; attrs: Record<string
   return { end: -1, attrs };
 }
 
-const tagEnd = (s: string, i: number): number => readStartTag(s, i).end;
+/** 끝 위치만 — 잡음 블록 경계를 찾을 때는 속성을 모으지 않는다. */
+const tagEnd = (s: string, i: number): number => readStartTag(s, i, false).end;
 
 /** `from`부터 이름 경계가 맞는 `<tag`의 위치, 없으면 -1. */
 function findOpen(low: string, tag: string, from: number): number {
