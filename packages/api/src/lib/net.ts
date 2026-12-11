@@ -95,28 +95,64 @@ function findClose(low: string, tag: string, from: number): number {
   return -1;
 }
 
-/** `<tag …>…</tag>`를 통째로 공백 하나로. svg만 `<svg … />`를 닫힌 것으로 본다 — HTML 파서는 SVG·MathML(외래
- * 요소) 밖에서는 `/>`를 무시하므로 `<iframe />`은 열린 태그이고, 닫힐 때까지가 그려지지 않는 내용이다. */
+/** `from`부터 이름 경계가 맞는 `<tag`의 위치, 없으면 -1. */
+function findOpen(low: string, tag: string, from: number): number {
+  const needle = `<${tag}`;
+  for (let i = low.indexOf(needle, from); i >= 0; i = low.indexOf(needle, i + 1)) {
+    if (nameEnds(low, i + needle.length)) return i;
+  }
+  return -1;
+}
+
+/**
+ * `<tag …>…</tag>`를 통째로 공백 하나로 — 같은 태그의 중첩을 세어 짝이 맞는 닫는 태그까지. 짝이 끝내 맞지 않으면
+ * (위쪽 `<nav>`가 닫히지 않은 깨진 페이지) 지우지 않고 멈춘다: 첫 `</nav>`까지 지우면 그 사이 상품 본문이 사라진다.
+ * svg만 `<svg … />`를 닫힌 것으로 본다 — HTML 파서는 SVG·MathML(외래 요소) 밖에서는 `/>`를 무시하므로
+ * `<iframe />`은 열린 태그이고, 닫힐 때까지가 그려지지 않는 내용이다.
+ */
 function stripBlock(s: string, tag: string): string {
   const low = asciiLower(s);
-  const open = `<${tag}`;
+  const selfClosed = (gt: number) => tag === "svg" && low[gt - 1] === "/";
   let out = "";
   let pos = 0;
-  for (let i = low.indexOf(open, pos); i >= 0; i = low.indexOf(open, Math.max(pos, i + 1))) {
-    if (!nameEnds(low, i + open.length)) continue;
+  // 다음 여는·닫는 태그 위치를 기억해 두고 지나친 것만 다시 찾는다(선형)
+  let nextOpen = findOpen(low, tag, 0);
+  let nextClose = -2;
+  const closeAfter = (at: number) => {
+    if (nextClose !== -1 && nextClose < at) nextClose = findClose(low, tag, at);
+    return nextClose;
+  };
+  while (nextOpen >= 0) {
+    const i = nextOpen;
     const gt = low.indexOf(">", i);
     if (gt < 0) break;
-    let end: number;
-    if (tag === "svg" && low[gt - 1] === "/") end = gt + 1;
+    let end = -1;
+    if (selfClosed(gt)) end = gt + 1;
     else {
-      const close = findClose(low, tag, gt + 1);
-      if (close < 0) break;
-      const closeGt = low.indexOf(">", close);
-      if (closeGt < 0) break;
-      end = closeGt + 1;
+      let depth = 1;
+      let cur = gt + 1;
+      while (depth > 0) {
+        if (nextOpen !== -1 && nextOpen < cur) nextOpen = findOpen(low, tag, cur);
+        const c = closeAfter(cur);
+        if (c < 0) break;
+        if (nextOpen >= 0 && nextOpen < c) {
+          const g = low.indexOf(">", nextOpen);
+          if (g < 0) break;
+          if (!selfClosed(g)) depth++;
+          cur = g + 1;
+        } else {
+          const g = low.indexOf(">", c);
+          if (g < 0) break;
+          depth--;
+          cur = g + 1;
+        }
+      }
+      if (depth > 0) break;
+      end = cur;
     }
     out += `${s.slice(pos, i)} `;
     pos = end;
+    nextOpen = findOpen(low, tag, pos);
   }
   return out + s.slice(pos);
 }

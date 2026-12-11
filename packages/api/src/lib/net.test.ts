@@ -367,3 +367,14 @@ test("pageToText: 상한 밖으로 잘려 나갈 본문과 겹치는 메타는 �
   // 상한 안에 본문이 있으면 그대로 본문 자리에 한 번만
   assert.equal(pageToText(html.replace(/<p>배너[^<]*<\/p>/, "")), "에티오피아 게뎁 워시드\nFRITZ");
 });
+
+test("htmlToText: 잡음 블록은 중첩을 세어 짝을 맞추고, 짝이 안 맞는 깨진 태그는 본문을 삼키지 않는다", () => {
+  // 위쪽 <nav>가 닫히지 않았어도 아래 정상 <nav>…</nav>까지 상품 본문을 지우지 않는다
+  assert.equal(
+    htmlToText("<nav><li>메뉴</li><h1>에티오피아 게뎁</h1><p>품종: 74158</p><nav>하단</nav>"),
+    "메뉴\n에티오피아 게뎁\n품종: 74158\n하단",
+  );
+  // 중첩된 같은 태그는 바깥 짝까지 통째로
+  assert.equal(htmlToText("<svg><svg><path/></svg><title>아이콘</title></svg><h1>게뎁</h1>"), "게뎁");
+  assert.equal(htmlToText("<nav><nav>안</nav>밖</nav><h1>게뎁</h1><svg/><svg></svg>"), "게뎁");
+});
