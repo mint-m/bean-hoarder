@@ -27,3 +27,10 @@ test("보관 카드는 최하단으로, 나머지는 최신 KEY 먼저", () => {
   const rows = [{ KEY: "AAAA26-001" }, { KEY: "AAAA26-003", ARCHIVED: true }, { KEY: "AAAA26-002" }];
   expect(sortBeans(rows).map((b) => b.KEY)).toEqual(["AAAA26-002", "AAAA26-001", "AAAA26-003"]);
 });
+
+test("퇴역한 용량(NET_WEIGHT)은 값이 남아 있어도 카드 푸터에 표시하지 않는다", () => {
+  const html = card({ ROAST_DATE: "26.06.28", NET_WEIGHT: "200g", AGTRON: "#95 (라이트)" });
+  expect(html).toContain("RSTD 26.06.28");
+  expect(html).not.toContain("NET");
+  expect(html).not.toContain("200g");
+});

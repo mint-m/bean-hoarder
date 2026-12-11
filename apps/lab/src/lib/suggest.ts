@@ -7,7 +7,6 @@ import { canonicalNote, FLAVOR_NOTES, parseNotes } from "@bnhd/schema/flavor";
 // 그대로 다시 내보낸다(폼 쪽 import 경로를 바꾸지 않기 위해).
 import { BLEND_VALUE, isBlend } from "@bnhd/schema/headline";
 import { ROAST_LEVELS, roastLevelValue } from "@bnhd/schema/roast";
-import { isoOffset } from "./format";
 
 export { BLEND_VALUE, isBlend };
 
@@ -112,9 +111,6 @@ export const ROASTPOINT_OPTIONS: readonly ChipOption[] = ROAST_LEVELS.map((l) =>
 
 export const HARVEST_OPTIONS = [`${PREV_YY}/${YY}`, YY, PREV_YY];
 
-/** 소분 보관이 목적이라 소용량이 앞에 온다 (단위 g은 폼이 붙인다). */
-export const WEIGHT_OPTIONS = ["20", "50", "100", "200", "250", "500"];
-
 /** 자주 쓰는 플레이버 — 누르면 콤마 목록에 덧붙는다(교체가 아니라 누적). */
 export const NOTE_OPTIONS = [
   "Jasmine",
@@ -130,21 +126,6 @@ export const NOTE_OPTIONS = [
   "Tropical",
   "Winey",
 ];
-
-/**
- * 소분일 추천 — 달력을 열지 않고 흔한 값을 한 번에 넣는다.
- *
- * 소분일은 "내가 원두를 받아 나눠 담은 날"이라 거의 오늘이거나 며칠 안쪽이다. 그래서 절대 날짜
- * 칩이 스테퍼보다 빠르고, 셋이면 충분하다. 로스팅일은 성격이 달라(몇 주~몇 달 전) 누적 스테퍼가
- * 맡는다 — 이 목록을 거기에 쓰지 않는다.
- */
-export function packageDateChips(): { label: string; value: string }[] {
-  return [
-    { label: "오늘", value: isoOffset(0) },
-    { label: "어제", value: isoOffset(-1) },
-    { label: "3일 전", value: isoOffset(-3) },
-  ];
-}
 
 /** 콤마 목록에 항목을 덧붙인다 — 이미 있으면 그대로 둔다(중복 방지). */
 export function appendNote(current: string, note: string): string {

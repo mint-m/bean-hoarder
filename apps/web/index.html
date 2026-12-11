@@ -38,7 +38,7 @@
 
   /* ---- 보딩패스 카드: 아이덴티티 밴드 / 티켓 정보 행 / 절취 스텁 (DESIGN.md §7) ----
      항공권의 구조를 그대로 옮긴다 — 상단 밴드가 노선(원두 정체성)을, 중단 티켓 행이
-     게이트/좌석(날짜·용량·로스팅), 절취선 아래 스텁이 티켓 번호(KEY)를 맡는다.
+     게이트/좌석(로스팅일·로스팅 레벨), 절취선 아래 스텁이 티켓 번호(KEY)를 맡는다.
      향미 그라데이션은 밴드의 배경으로만(저알파, viewer.ts가 얹음) — 텍스트 대비 불가침. */
   .pass {
     background: var(--surface); border-radius: var(--radius);
@@ -75,7 +75,7 @@
   }
   .note { margin: 0 0 4px; font-style: italic; font-size: 14px; }
 
-  /* 티켓 정보 행 — GATE/SEAT처럼 핵심 수치(날짜·용량·로스팅포인트)를 한 행의 mono 컬럼으로 */
+  /* 티켓 정보 행 — GATE/SEAT처럼 핵심 수치(로스팅일·로스팅 레벨)를 한 행의 mono 컬럼으로 */
   dl.ticket-row {
     display: flex; flex-wrap: wrap; gap: 10px 22px; margin: 14px 0 0;
     padding-top: 14px; border-top: 1px solid var(--line);
@@ -225,8 +225,6 @@
       <div class="note hidden" id="f-note"></div>
       <dl class="ticket-row" id="f-ticket">
         <div id="f-roasted-box" class="hidden"><dt>RSTD</dt><dd id="f-roasted"></dd></div>
-        <div id="f-packed-box" class="hidden"><dt>PKGD</dt><dd id="f-packed"></dd></div>
-        <div id="f-net-box" class="hidden"><dt>NET</dt><dd id="f-net"></dd></div>
         <div id="f-roastpt-box" class="hidden"><dt>ROAST</dt><dd id="f-roastpt"></dd></div>
       </dl>
       <p class="specline hidden" id="f-specline"></p>
@@ -246,7 +244,7 @@
     </div>
   </article>
 </main>
-<footer>BEAN-HOARDER — 원두 소분 라벨 아카이브</footer>
+<footer>BEAN-HOARDER — 원두 라벨 아카이브</footer>
 
 <script type="module" src="/src/viewer.ts"></script>
 </body>

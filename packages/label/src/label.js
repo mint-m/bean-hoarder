@@ -28,12 +28,11 @@ const DOT = 0.125;
 const RED = "#e8341c";
 
 // [필드키, 라벨 인쇄 약어, 관리자 화면 표시명]
-// 로스팅일·소분일은 필수 입력 정보라 이 풀에 넣지 않고 항상 고정 위치(최하단/QR 옆)에 인쇄한다 — buildLabelSVG 참고.
-// 배열 순서 = 기본 표시 우선순위(공간이 부족할 때 뒤쪽부터 자동으로 숨겨짐) — lab.js에서 사용자가 직접 재정렬 가능.
-// 우선순위 체계(#27): 가공·품종은 2순위(향미·정체성), 고도·수확시기는 3순위(전문 디테일)이므로
-// 2순위를 앞에 둔다. 용량(NET)은 유통 필수라 1위 유지, 로스팅 포인트는 품종 다음.
+// 로스팅일은 필수 입력 정보라 이 풀에 넣지 않고 항상 고정 위치(최하단/QR 옆)에 인쇄한다 — buildLabelSVG 참고.
+// 용량(NET_WEIGHT)·소분일(PACKAGE_DATE)은 퇴역(#112)이라 라벨에서 제외한다.
+// 배열 순서 = 기본 표시 우선순위(공간이 부족할 때 뒤쪽부터 자동으로 숨겨짐) — 랩에서 사용자가 직접 재정렬 가능.
+// 우선순위 체계(#27): 가공·품종은 2순위(향미·정체성), 로스팅 레벨, 고도·수확시기는 3순위(전문 디테일).
 export const SPEC_POOL = [
-  ["NET_WEIGHT", "NET", "용량"],
   ["PROCESS", "PROC", "가공"],
   ["VARIETY", "VAR", "품종"],
   ["AGTRON", "RSTP", "로스팅 레벨"],
@@ -170,9 +169,9 @@ export const SIZE_SPECS = {
 // 2순위(가공·품종)를 기본 노출하고, 사이즈가 커질수록 3순위(고도)까지 더한다.
 // 테이스팅 노트는 별도 토글 없이 값이 있으면 항상 표시된다(buildLabelSVG의 노트 예약 로직).
 export const SIZE_DEFAULT_FIELDS = {
-  "40x20": { subFields: ["REGION"], specFields: ["NET_WEIGHT", "PROCESS"] },
-  "50x30": { subFields: ["REGION"], specFields: ["NET_WEIGHT", "PROCESS", "VARIETY"] },
-  "50x60": { subFields: ["REGION"], specFields: ["NET_WEIGHT", "PROCESS", "VARIETY", "ALTITUDE"] },
+  "40x20": { subFields: ["REGION"], specFields: ["PROCESS", "VARIETY"] },
+  "50x30": { subFields: ["REGION"], specFields: ["PROCESS", "VARIETY", "AGTRON"] },
+  "50x60": { subFields: ["REGION"], specFields: ["PROCESS", "VARIETY", "AGTRON", "ALTITUDE"] },
 };
 
 export const DEFAULT_DESIGN = {
@@ -258,7 +257,7 @@ function fitJoin(tokens, sep, size, factor, maxW) {
 
 // 테이스팅 노트는 한 줄만 인쇄한다. 콤마로 구분된 항목(예: "Grape, Cherry Cordial, Tropical Citrus")을
 // 통째로 넣어보고 안 들어가면 다 들어가는 항목까지만 남긴다 — 말줄임(…)으로 단어 중간을 자르는 대신
-// "NET 250g ALT 1850-1910m Grape, Cherry Cordial"처럼 완전한 항목만 보여준다.
+// "Grape, Cherry Cordial"처럼 완전한 항목만 보여준다.
 function fitNoteLine(text, size, factor, maxW) {
   const segments = text
     .split(",")
@@ -334,7 +333,7 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null) 
   const module = S.qrDots * DOT;
   const QR_SIZE = module * n;
   const portrait = S.orient === "portrait";
-  // 세로형(카드형)은 QR을 우측에 붙이고, 로스팅일·소분일을 좌측에 두 줄로 쌓아 배치한다
+  // 세로형(카드형)은 QR을 우측에 붙이고, 로스팅일을 좌측에 배치한다
   // (보딩패스 스텁의 바코드 옆 항공편 정보 컨셉 — buildLabelSVG 하단 참고).
   const QR_X = portrait
     ? Math.round((W - S.margin - QR_SIZE) / DOT) * DOT
@@ -409,12 +408,13 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null) 
   );
   const infoText = subOrder.map(labelVal).filter(Boolean).join(" · ");
 
-  // 로스팅일·소분일은 필수 정보라 사용자가 끄거나 순서를 바꿀 수 없는 고정 푸터로 인쇄한다.
-  // 가로형은 라벨 최하단에 한 줄(2열)로, 세로형(카드형)은 QR 좌측에 두 줄로 타이트하게 고정한다 —
+  // 로스팅일은 필수 정보라 사용자가 끄거나 순서를 바꿀 수 없는 고정 푸터로 인쇄한다.
+  // 가로형은 라벨 최하단에 한 줄로, 세로형(카드형)은 QR 좌측에 고정한다 —
   // 가로형만 그 한 줄만큼 아래 flow 레이아웃의 바닥 예산을 당긴다(세로형은 QR 옆 여백을 쓰므로 본문 예산을 그대로 쓴다).
   const CONTENT_BOTTOM = portrait ? BOTTOM : BOTTOM - S.specLH;
 
-  // 스펙 후보 확정 (서브라인에 이미 표시되는 필드는 중복 인쇄 방지) — 최대 8개, 선택 순서가 우선순위
+  // 스펙 후보 확정 (퇴역·미등록 필드와 서브라인 중복 제외) — 최대 8개, 선택 순서가 우선순위
+  const specPoolKeys = new Set(SPEC_POOL.map(([k]) => k));
   const labelOf = (k) => (SPEC_POOL.find(([key]) => key === k) || [k, k])[1];
   const specVal = (f) => {
     if (f === "AGTRON") return g(f).split(/\s+/)[0];
@@ -423,7 +423,7 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null) 
   };
   const allSpecs = design.specFields
     .slice(0, 8)
-    .filter((f) => !design.subFields.includes(f))
+    .filter((f) => specPoolKeys.has(f) && !design.subFields.includes(f))
     .map((f) => [f, specVal(f)])
     .filter(([, v]) => v);
   const specFullMaxW = TEXT_MAX - S.specGapX;
@@ -516,30 +516,14 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null) 
     );
   }
 
-  // 고정 푸터: 로스팅일·소분일 — 필수 정보이므로 토글 여부와 무관하게 항상 인쇄
+  // 고정 푸터: 로스팅일 — 필수 정보이므로 토글 여부와 무관하게 항상 인쇄 (소분일은 퇴역 #112)
   if (portrait) {
-    // 카드형: QR 왼쪽 옆에 "RSTD26.06.29 PKGD26.07.09" 한 줄로 촘촘하게 배치, QR 하단에 맞춰 정렬.
-    // 라벨·값 사이 간격을 specGapX보다 훨씬 좁게 둬 좁은 QR 옆 공간에 한 줄로 들어가게 한다.
+    // 카드형: QR 왼쪽 옆에 RSTD 단독 배치, QR 하단에 맞춰 정렬.
     const dateY = QR_Y + QR_SIZE;
-    const tightGap = 0.3,
-      pairGap = 2.2;
-    let dx = S.margin;
-    [
-      ["RSTD", g("ROAST_DATE")],
-      ["PKGD", g("PACKAGE_DATE")],
-    ].forEach(([label, value], i) => {
-      if (i > 0) dx += pairGap;
-      els.push(textEl(dx, dateY, label, S.specLabelSize, { factor: 0.55, maxW: 12, font: MONO, fill: INK }));
-      dx += textUnits(label) * S.specLabelSize * 0.55 + tightGap;
-      els.push(
-        textEl(dx, dateY, value, specValueSize, { factor: 0.55, maxW: 14, font: MONO, weight: "bold" }),
-      );
-      dx += textUnits(value) * specValueSize * 0.55;
-    });
+    els.push(specCell(S, S.margin, dateY, "RSTD", g("ROAST_DATE"), specValueSize, INK));
   } else {
-    // 가로형: 라벨 최하단에 한 줄(2열)로 — 기존 레이아웃
+    // 가로형: 라벨 최하단에 RSTD 단독 고정
     els.push(specCell(S, colX[0], BOTTOM, "RSTD", g("ROAST_DATE"), specValueSize, INK));
-    els.push(specCell(S, colX[1], BOTTOM, "PKGD", g("PACKAGE_DATE"), specValueSize, INK));
   }
 
   // QR 렌더: 도트 격자 스냅 좌표 (소수 4자리 유지로 누적 오차 방지)

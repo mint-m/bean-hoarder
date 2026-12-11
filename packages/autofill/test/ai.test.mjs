@@ -49,6 +49,13 @@ test("모델에 주소를 넘기지 않으므로 SOURCE_URL은 묻지도 받지�
   assert.deepEqual(out, { ORIGIN: "KENYA" });
 });
 
+test("용량(NET_WEIGHT)은 퇴역(#112) — 묻지도 받지도 않는다", () => {
+  assert.ok(!AI_FIELD_KEYS.includes("NET_WEIGHT"));
+  assert.ok(!AI_PROMPT.includes("NET_WEIGHT"));
+  const out = parseAiResponse(aiBody({ ORIGIN: "KENYA", NET_WEIGHT: "200" }));
+  assert.deepEqual(out, { ORIGIN: "KENYA" });
+});
+
 test("허용 키마다 프롬프트에 규칙 줄이 있다 — 규칙 없는 필드를 두지 않는다", () => {
   for (const k of AI_FIELD_KEYS) assert.match(AI_PROMPT, new RegExp(`\\n- ${k}: `), k);
 });

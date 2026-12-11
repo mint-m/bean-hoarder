@@ -59,7 +59,7 @@ export function shiftIso(iso: string, { days = 0, months = 0 }): string {
   return toIso(base);
 }
 
-/** 용량·고도: 숫자만 입력하면 저장 시 단위(g/m) 자동 부착 */
+/** 고도: 숫자만 입력하면 저장 시 단위(m) 자동 부착 */
 export function withUnit(v: string, unit: string): string {
   const s = v.trim();
   if (!s) return "";

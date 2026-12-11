@@ -228,3 +228,63 @@ test("랩: /api/me가 AI 대행보다 늦게 와도 남은 횟수는 더 새 값
   await page.getByRole("button", { name: "설정" }).click();
   await expect(page.getByText("오늘 7번 남음", { exact: false })).toBeVisible();
 });
+
+// 퇴역(#112) 값 통과·기본값 검증: UI에서 걷어 낸 용량·소분일이
+// ① 새 원두에는 빈 문자열로 저장되고 (숨겨진 "오늘"이 새 원두마다 찍히면 안 된다),
+// ② 옛 원두를 수정 저장할 때는 PUT 덮어쓰기로 조용히 지워지지 않고 원문이 보존된다.
+test("랩: 퇴역한 용량·소분일은 새 원두엔 비어 있고, 옛 원두 수정 시에는 기존 값이 보존된다", async ({
+  page,
+}) => {
+  page.on("dialog", (d) => d.accept());
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
+
+  // ① 새 원두 등록 → API 응답에 PACKAGE_DATE·NET_WEIGHT가 모두 빈 문자열
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  await page.getByPlaceholder("SEY", { exact: true }).fill("RETIRE CHECK");
+  await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("PANAMA");
+  await page.getByRole("button", { name: /확인하고 다음/ }).click();
+  await page.getByPlaceholder("Washed", { exact: true }).fill("Natural");
+  await page.getByPlaceholder("SL9", { exact: true }).fill("Gesha");
+  await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  await expect(page.locator(".qr-card")).toContainText("확정 KEY", { timeout: 15_000 });
+  const newKeyText = (await page.locator(".qr-card").textContent()) ?? "";
+  const newKey = /TEST\d{2}-\d{3}/.exec(newKeyText)?.[0];
+  expect(newKey).toBeTruthy();
+
+  const created = (await (await page.request.get(`/api/bean/${newKey}`)).json()) as {
+    bean: { PACKAGE_DATE: string; NET_WEIGHT: string };
+  };
+  expect(created.bean.PACKAGE_DATE).toBe("");
+  expect(created.bean.NET_WEIGHT).toBe("");
+
+  // ② 용량·소분일이 있는 옛 원두를 API로 만든 뒤 랩 편집 화면(?edit=KEY)에서 수정 저장 → 두 값 모두 보존
+  const token = await page.evaluate(() => localStorage.getItem("bh_session"));
+  const legacyRes = await page.request.post("/api/beans", {
+    headers: { Authorization: `Bearer ${token}` },
+    data: {
+      ROASTERY: "LEGACY ROASTERY",
+      ORIGIN: "GUATEMALA",
+      VARIETY: "Bourbon",
+      PROCESS: "Washed",
+      ROAST_DATE: "26.06.01",
+      PACKAGE_DATE: "26.06.10",
+      NET_WEIGHT: "150g",
+    },
+  });
+  const { key: legacyKey } = (await legacyRes.json()) as { key: string };
+
+  await page.goto(`/lab/?edit=${legacyKey}`);
+  await expect(page.getByText(`${legacyKey} 를 수정 중입니다`)).toBeVisible();
+  await page.getByRole("button", { name: /수정 저장/ }).click();
+  await expect(page.locator(".qr-card")).toContainText(legacyKey, { timeout: 15_000 });
+
+  const afterEdit = (await (await page.request.get(`/api/bean/${legacyKey}`)).json()) as {
+    bean: { PACKAGE_DATE: string; NET_WEIGHT: string };
+  };
+  expect(afterEdit.bean.PACKAGE_DATE).toBe("26.06.10");
+  expect(afterEdit.bean.NET_WEIGHT).toBe("150g");
+});

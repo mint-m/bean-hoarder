@@ -71,6 +71,8 @@ const SPEC_KEYS = SPEC_POOL.map(([k]) => k) as FormKey[];
 
 // 품종·가공방식처럼 원래 짧아야 하는 필드에 문장형 문단이 들어오면 메모 후보로 돌린다
 const SHORT_FIELDS = ["PROCESS", "VARIETY", "WASHING_STATION", "LOT"];
+// 퇴역(#112) — FormState에는 옛 원두 수정 시 값 보존을 위해 남아 있지만 자동 채우기로 채우지 않는다
+const RETIRED_FIELDS = new Set<string>(["PACKAGE_DATE", "NET_WEIGHT"]);
 const isParagraphLike = (v: string) => v.length > 50 || /[.!?]\s+[A-Z]/.test(v) || v.includes("\n");
 
 export interface LogoState {
@@ -193,8 +195,9 @@ export default function Workspace({
       ALTITUDE: withUnit(form.ALTITUDE, "m"),
       HARVEST: form.HARVEST.trim(),
       ROAST_DATE: isoToDot(form.ROAST_DATE),
-      PACKAGE_DATE: isoToDot(form.PACKAGE_DATE),
-      NET_WEIGHT: withUnit(form.NET_WEIGHT, "g"),
+      // 퇴역(#112) — UI에서 편집하지 않으므로 옛 원두에서 불러온 원문을 변환 없이 그대로 통과시킨다.
+      PACKAGE_DATE: form.PACKAGE_DATE,
+      NET_WEIGHT: form.NET_WEIGHT,
       AGTRON: form.AGTRON.trim(),
       TASTING_NOTE: form.TASTING_NOTE.trim(),
       MEMO: form.MEMO.trim(),
@@ -386,7 +389,6 @@ export default function Workspace({
     need(row.VARIETY, "VARIETY", "품종");
     need(row.PROCESS, "PROCESS", "가공방식");
     need(row.ROAST_DATE, "ROAST_DATE", "로스팅일");
-    need(row.PACKAGE_DATE, "PACKAGE_DATE", "소분일");
     if (missing.length) {
       setStatus({ msg: `필수 항목을 입력하세요: ${missing.join(", ")}`, cls: "error" });
       // 문구만 띄우면 그 칸을 사용자가 직접 찾아야 한다 — 첫 미충족 칸이 있는 스텝으로 데려간다.
@@ -406,10 +408,13 @@ export default function Workspace({
         !confirm(
           `이미 같은 원두가 등록돼 있습니다 — ${dup.KEY}\n` +
             `산지·지역·생산자·랏·품종·가공방식·로스팅일이 모두 같습니다.\n\n` +
-            `소분해서 라벨을 더 만드는 경우라면 그대로 진행하세요. 새로 등록할까요?`,
+            `같은 원두는 기존 KEY의 라벨을 다시 뽑으세요. 그래도 새로 등록할까요?`,
         )
       ) {
-        setStatus({ msg: `등록을 취소했습니다 — 기존 ${dup.KEY}를 목록에서 확인해 보세요.`, cls: "" });
+        setStatus({
+          msg: `등록을 취소했습니다 — 기존 ${dup.KEY}를 목록에서 열어 라벨을 다시 뽑아 보세요.`,
+          cls: "",
+        });
         return;
       }
     }
@@ -488,8 +493,9 @@ export default function Workspace({
       ALTITUDE: g("ALTITUDE").replace(/m$/, ""),
       HARVEST: g("HARVEST"),
       ROAST_DATE: dotToIso(g("ROAST_DATE")),
-      PACKAGE_DATE: dotToIso(g("PACKAGE_DATE")),
-      NET_WEIGHT: g("NET_WEIGHT").replace(/g$/, ""),
+      // 퇴역(#112) — 수정 저장 시 기존 값이 지워지지 않도록 원문 그대로 통과시킨다.
+      PACKAGE_DATE: g("PACKAGE_DATE"),
+      NET_WEIGHT: g("NET_WEIGHT"),
       AGTRON: canonicalRoast(g("AGTRON")),
       TASTING_NOTE: notes,
       MEMO: g("MEMO"),
@@ -587,7 +593,9 @@ export default function Workspace({
   function fillParsed(parsed: Record<string, string>, sourceLabel: string, overwrite: boolean): boolean {
     // 실패했을 때 "왜 실패했는지"를 정확히 말하려면 두 경우를 갈라야 한다:
     // 아무것도 못 알아본 것과, 알아봤지만 이미 다 채워져 있는 것은 사용자가 할 일이 다르다.
-    const recognized = Object.entries(parsed).filter(([f, v]) => f in emptyForm() && !!v).length;
+    const recognized = Object.entries(parsed).filter(
+      ([f, v]) => f in emptyForm() && !RETIRED_FIELDS.has(f) && !!v,
+    ).length;
     const filled: string[] = [];
     const filledKeys = new Set<FormKey>();
     let memoOverflow: string | null = null;
@@ -595,14 +603,14 @@ export default function Workspace({
     const prev = formRef.current;
     const next = { ...prev };
     for (const [field, v] of Object.entries(parsed)) {
-      if (!(field in next) || !v) continue;
+      if (!(field in next) || RETIRED_FIELDS.has(field) || !v) continue;
       const key = field as FormKey;
       if (!overwrite && next[key].trim()) continue;
       if (SHORT_FIELDS.includes(field) && isParagraphLike(v)) {
         if (!memoOverflow) memoOverflow = v;
         continue;
       }
-      // 파서는 단위 없는 값을 주므로 원문 그대로 폼에 (ALTITUDE·NET_WEIGHT 포함)
+      // 파서는 단위 없는 값을 주므로 원문 그대로 폼에 (ALTITUDE 포함)
       // 노트는 영문 표기로 되돌린 뒤 담는다 — AI가 "파인애플"을 주는 일이 있었고, 그대로 저장되면
       // 라벨에 한글이 찍히고 같은 향미가 카드마다 달라진다. 어휘 밖의 말은 그대로 둔다.
       next[key] = normalizeFieldValue(

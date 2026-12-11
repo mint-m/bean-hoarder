@@ -1,6 +1,6 @@
 # Bean-Hoarder 작업 가이드
 
-커피 원두 소분 라벨링(QR) & 조회 서비스. Cloudflare Pages + Functions + D1 + R2, 운영비 0원.
+커피 원두 라벨링(QR) & 조회 서비스. Cloudflare Pages + Functions + D1 + R2, 운영비 0원.
 실서비스 전환은 2026-07-13에 끝났다. 패스키(WebAuthn)는 검토 끝에 도입하지 않기로 했다(#24, 2026-08-06) —
 PIN + 세션 토큰 + D1 rate limit 조합을 유지한다.
 
