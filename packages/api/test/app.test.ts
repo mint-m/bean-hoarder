@@ -487,6 +487,42 @@ test("fetch: URL 형식 오류·비HTTP 프로토콜·내부망 주소는 400", 
   }
 });
 
+test("fetch: 공개 페이지는 메타를 앞에 두고 잡음을 버린 본문을 2만 자 안에서 돌려준다", async () => {
+  const user = await signupUser();
+  const pages: Record<string, string> = {
+    "https://shop.example/bean":
+      '<html><head><meta property="og:description" content="꽃향과 복숭아">' +
+      '<script type="application/ld+json">{"@type":"Product","name":"에티오피아 게뎁","brand":{"name":"FRITZ"}}</script></head>' +
+      `<body><nav>${"<li>메뉴</li>".repeat(50)}</nav><h1>에티오피아 게뎁</h1><p>품종: 74158</p><footer>약관</footer></body></html>`,
+    // 범위 밖 숫자 엔티티 — 외부 페이지가 정하는 값이라 500이 되면 안 된다
+    "https://shop.example/entity": "<p>A&#1114112;B</p>",
+    "https://shop.example/huge": `<p>${"가".repeat(30_000)}</p>`,
+  };
+  vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
+    const url = String(input);
+    // SSRF 가드의 DoH 조회 — 공개 주소로 답한다
+    if (url.startsWith("https://cloudflare-dns.com/")) return Promise.resolve(Response.json({ Answer: [] }));
+    const html = pages[url];
+    return Promise.resolve(
+      html === undefined
+        ? new Response("not found", { status: 404 })
+        : new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } }),
+    );
+  });
+  try {
+    const get = async (url: string) => {
+      const res = await api("/fetch", { ...jsonBody({ url }), headers: user.auth });
+      expect(res.status, url).toBe(200);
+      return ((await res.json()) as { text: string }).text;
+    };
+    expect(await get("https://shop.example/bean")).toBe("FRITZ\n꽃향과 복숭아\n에티오피아 게뎁\n품종: 74158");
+    expect(await get("https://shop.example/entity")).toBe("A&#1114112;B");
+    expect((await get("https://shop.example/huge")).length).toBe(20_000);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 // AI 인식 대행 — 서비스 키로 대신 불러 주는 몫에만 한도가 걸린다.
 // 키가 없는 배포에서도 서비스는 살아 있어야 하므로 503 + fallback으로 알려 클라이언트가 규칙 기반으로 내려간다.
 test("AI 대행: 서비스 키가 없으면 503 + fallback (클라이언트가 규칙 기반으로 내려갈 수 있게)", async () => {
