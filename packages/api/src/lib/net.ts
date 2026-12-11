@@ -70,14 +70,15 @@ function decodeEntities(s: string): string {
  * `<select>` 안에 있는 페이지가 있어 버리면 정작 필요한 값이 사라진다.
  */
 const NOISE_BLOCKS = ["noscript", "template", "svg", "iframe", "canvas", "nav", "footer"];
-/** 안의 글자를 마크업으로 읽지 않는 요소(HTML raw text) — `"<!--"` 같은 문자열을 품을 수 있어 주석보다 먼저 지운다. */
-const RAW_TEXT_BLOCKS = ["script", "style"];
 
 /*
  * 블록 제거는 정규식이 아니라 indexOf로 앞으로만 훑는다. `<(nav)\b[\s\S]*?<\/\1>` 같은 정규식은 닫는 태그가
  * 없는 시작 태그마다 문서 끝까지 다시 훑어(O(N²)), 2MB 외부 페이지 하나로 Workers CPU 한도를 넘길 수 있다.
  * 여기서는 닫는 태그(또는 `>`)가 더 없으면 그 뒤 시작 태그도 닫힐 수 없으므로 곧바로 멈춘다.
  */
+
+/** 길이를 바꾸지 않는 소문자 — `toLowerCase()`는 `İ`(U+0130)를 두 글자로 늘려 원문과 인덱스가 어긋난다. */
+const asciiLower = (s: string): string => s.replace(/[A-Z]+/g, (m) => m.toLowerCase());
 
 /** 태그 이름 뒤 경계 — `\b`는 `-`에서도 성립해 `<footer-note>` 같은 커스텀 요소를 `<footer>`로 오인한다. */
 const nameEnds = (low: string, i: number): boolean => {
@@ -97,7 +98,7 @@ function findClose(low: string, tag: string, from: number): number {
 /** `<tag …>…</tag>`를 통째로 공백 하나로. svg만 `<svg … />`를 닫힌 것으로 본다 — HTML 파서는 SVG·MathML(외래
  * 요소) 밖에서는 `/>`를 무시하므로 `<iframe />`은 열린 태그이고, 닫힐 때까지가 그려지지 않는 내용이다. */
 function stripBlock(s: string, tag: string): string {
-  const low = s.toLowerCase();
+  const low = asciiLower(s);
   const open = `<${tag}`;
   let out = "";
   let pos = 0;
@@ -120,24 +121,70 @@ function stripBlock(s: string, tag: string): string {
   return out + s.slice(pos);
 }
 
-/** `<!-- … -->`를 공백 하나로 — 닫히지 않은 주석은 거기서 멈춘다(정규식의 O(N²)을 피해서). */
-function stripComments(s: string): string {
+/**
+ * 주석과 raw text 요소(`script`·`style` — 안의 글자를 마크업으로 읽지 않는다)를 **문서 순서대로** 한 번에 걷어 낸다.
+ * 둘을 따로 돌리면 어느 쪽을 먼저 해도 반대쪽이 깨진다: 스크립트 속 `"<!--"`가 뒤 주석과 짝지어지거나,
+ * 주석 속 `<script src=…>`가 뒤 `</script>`까지 본문을 삼킨다. 브라우저처럼 먼저 나온 것이 이긴다.
+ * JSON-LD 스크립트의 내용은 `ldJson`으로 따로 모은다(메타 추출용).
+ */
+function stripRawAndComments(html: string): { rest: string; ldJson: string[] } {
+  const low = asciiLower(html);
+  const ldJson: string[] = [];
   let out = "";
   let pos = 0;
-  for (let i = s.indexOf("<!--"); i >= 0; i = s.indexOf("<!--", pos)) {
-    const end = s.indexOf("-->", i + 4);
-    if (end < 0) break;
-    out += `${s.slice(pos, i)} `;
-    pos = end + 3;
+  // 종류마다 다음 위치를 기억해 두고 지나친 것만 다시 찾는다 — 매번 새로 찾으면 먼 쪽 종류를 거듭 훑어 O(N²)이다.
+  // 닫힘이 더는 없는 종류는 -1로 꺼 둔다.
+  const kinds = ["<!--", "<script", "<style"] as const;
+  type Kind = (typeof kinds)[number];
+  const at: Record<Kind, number> = { "<!--": -2, "<script": -2, "<style": -2 };
+  const next = (from: number): [number, Kind] | null => {
+    let best: [number, Kind] | null = null;
+    for (const k of kinds) {
+      if (at[k] !== -1 && at[k] < from) {
+        let i = low.indexOf(k, from);
+        while (i >= 0 && k !== "<!--" && !nameEnds(low, i + k.length)) i = low.indexOf(k, i + 1);
+        at[k] = i;
+      }
+      const i = at[k];
+      if (i >= 0 && (!best || i < best[0])) best = [i, k];
+    }
+    return best;
+  };
+  for (let hit = next(0); hit; hit = next(pos)) {
+    const [i, kind] = hit;
+    let end: number;
+    if (kind === "<!--") {
+      const c = low.indexOf("-->", i + 4);
+      if (c < 0) {
+        // 닫히지 않은 주석 — 브라우저는 끝까지 주석으로 보지만, 깨진 페이지의 `<!--` 하나로 본문을 다 잃지 않게 남긴다
+        at[kind] = -1;
+        continue;
+      }
+      end = c + 3;
+    } else {
+      const tag = kind.slice(1);
+      const gt = low.indexOf(">", i);
+      const close = gt < 0 ? -1 : findClose(low, tag, gt + 1);
+      const closeGt = close < 0 ? -1 : low.indexOf(">", close);
+      if (closeGt < 0) {
+        at[kind] = -1;
+        continue;
+      }
+      if (tag === "script" && LD_TYPE_RE.test(html.slice(i, gt))) ldJson.push(html.slice(gt + 1, close));
+      end = closeGt + 1;
+    }
+    out += `${html.slice(pos, i)} `;
+    pos = end;
   }
-  return out + s.slice(pos);
+  return { rest: out + html.slice(pos), ldJson };
 }
 
-/** 잡음 제거 순서: raw text(script·style) → 주석 → 나머지 블록. */
+/** `type`이 JSON-LD인 `<script …>` 시작 태그 — `; charset=…`이 붙거나 따옴표가 없어도, `data-type`은 아니게. */
+const LD_TYPE_RE = /\stype\s*=\s*["']?application\/ld\+json(?=[\s"';>]|$)/i;
+
+/** 잡음 제거 순서: 주석·raw text(문서 순서) → 나머지 블록. */
 function stripNoise(html: string): string {
-  let s = html;
-  for (const t of RAW_TEXT_BLOCKS) s = stripBlock(s, t);
-  s = stripComments(s);
+  let s = stripRawAndComments(html).rest;
   for (const t of NOISE_BLOCKS) s = stripBlock(s, t);
   return s;
 }
@@ -171,21 +218,58 @@ function dedupeLines(s: string): string {
 
 const META_DESC_MAX = 2000;
 
-/** 속성 값 — 앞이 공백이어야 이름으로 친다(`data-content`를 `content`로 읽지 않게). 따옴표 없는 값도 읽는다. */
-function attr(tag: string, name: string): string | null {
-  const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, "i").exec(tag);
-  return m ? (m[1] ?? m[2] ?? m[3] ?? "") : null;
+/**
+ * `<meta …>` 태그들의 속성 — 따옴표 상태를 따라가며 한 번 훑는다. 따옴표 안의 `<`·`>`(`content="산도 < 단맛"`)도
+ * 값으로 읽고, 다른 속성 값 안의 `content=`를 속성으로 오인하지 않는다. 닫히지 않은 태그를 만나면 멈춘다(선형).
+ */
+function metaTags(html: string): Record<string, string>[] {
+  const low = asciiLower(html);
+  const tags: Record<string, string>[] = [];
+  for (let i = low.indexOf("<meta"); i >= 0; i = low.indexOf("<meta", i + 1)) {
+    if (!nameEnds(low, i + 5)) continue;
+    const attrs: Record<string, string> = {};
+    let j = i + 5;
+    let closed = false;
+    while (j < html.length) {
+      while (j < html.length && /[\s/]/.test(html[j] as string)) j++;
+      if (html[j] === ">") {
+        closed = true;
+        break;
+      }
+      const nameStart = j;
+      while (j < html.length && !/[\s/>=]/.test(html[j] as string)) j++;
+      const name = low.slice(nameStart, j);
+      while (j < html.length && /\s/.test(html[j] as string)) j++;
+      let value = "";
+      if (html[j] === "=") {
+        j++;
+        while (j < html.length && /\s/.test(html[j] as string)) j++;
+        const q = html[j];
+        if (q === '"' || q === "'") {
+          const e = html.indexOf(q, j + 1);
+          if (e < 0) break;
+          value = html.slice(j + 1, e);
+          j = e + 1;
+        } else {
+          const vs = j;
+          while (j < html.length && !/[\s>]/.test(html[j] as string)) j++;
+          value = html.slice(vs, j);
+        }
+      }
+      if (name && !(name in attrs)) attrs[name] = value;
+    }
+    if (!closed) break;
+    tags.push(attrs);
+    i = j;
+  }
+  return tags;
 }
 
-/** `<meta …>` 태그 — 따옴표 안의 `>`(`content="원두 > 에티오피아"`)에서 끊기지 않는다. 따옴표 안에서도 `<`는 받지
- * 않아 한 번 훑는 범위가 다음 `<`까지로 묶인다(닫히지 않은 태그가 반복돼도 O(N²)이 되지 않게). */
-const META_TAG_RE = /<meta(?=[\s/>])(?:[^<>"']|"[^"<]*"|'[^'<]*')*>/gi;
-
-/** `<meta property|name="key" content="…">`의 content — 속성 순서가 뒤바뀌어도, 같은 키의 앞 태그가 비어 있어도 읽는다. */
-function metaContent(html: string, key: string): string {
-  for (const [tag] of html.matchAll(META_TAG_RE)) {
-    if ((attr(tag, "property") ?? attr(tag, "name"))?.toLowerCase() !== key) continue;
-    const v = decodeEntities(attr(tag, "content") ?? "").trim();
+/** `<meta property|name="key" content="…">`의 content — 둘 중 하나만 맞아도, 같은 키의 앞 태그가 비어 있어도 읽는다. */
+function metaContent(tags: Record<string, string>[], key: string): string {
+  for (const t of tags) {
+    if (t.property?.toLowerCase() !== key && t.name?.toLowerCase() !== key) continue;
+    const v = decodeEntities(t.content ?? "").trim();
     if (v) return v;
   }
   return "";
@@ -213,7 +297,7 @@ const ldText = (v: unknown, depth = 0): string => {
   if (depth > 4) return "";
   if (typeof v === "number") return Number.isFinite(v) ? String(v) : "";
   if (typeof v === "string")
-    return decodeEntities(v.replace(/<[^>]+>/g, " "))
+    return decodeEntities(v.replace(/<[^<>]*>/g, " "))
       .replace(/\s+/g, " ")
       .trim();
   if (Array.isArray(v))
@@ -223,7 +307,8 @@ const ldText = (v: unknown, depth = 0): string => {
       .join(", ");
   if (v && typeof v === "object") {
     const o = v as LdNode;
-    return ldText(o.name, depth + 1) || withUnit(o.value, o.unitText, depth + 1);
+    // 값을 먼저 — QuantitativeValue는 name과 value를 함께 가질 수 있고, Brand·Organization엔 value가 없다
+    return withUnit(o.value, o.unitText, depth + 1) || ldText(o.name, depth + 1);
   }
   return "";
 };
@@ -240,30 +325,12 @@ function withUnit(value: unknown, unit: unknown, depth = 0): string {
  * 사이트가 기계용으로 정리해 둔 값이라 짧고 정확하다. 본문(htmlToText)은 `<script>`·`<meta>`를 버리므로
  * 따로 뽑지 않으면 사라진다. 본문 앞에 붙어 2만 자 상한에 잘리지 않는다.
  */
-/** `type`이 JSON-LD인 `<script …>` 시작 태그 — `; charset=…`이 붙거나 따옴표가 없어도, `data-type`은 아니게. */
-const LD_TYPE_RE = /\stype\s*=\s*["']?application\/ld\+json(?=[\s"';>]|$)/i;
-
-/** JSON-LD `<script>`의 내용 — indexOf로 앞으로만 훑는다(stripBlock과 같은 이유). */
-function ldJsonBlocks(html: string): string[] {
-  const low = html.toLowerCase();
-  const out: string[] = [];
-  for (let i = low.indexOf("<script"); i >= 0; i = low.indexOf("<script", i + 1)) {
-    if (!nameEnds(low, i + 7)) continue;
-    const gt = low.indexOf(">", i);
-    if (gt < 0) break;
-    const close = findClose(low, "script", gt + 1);
-    if (close < 0) break;
-    if (LD_TYPE_RE.test(html.slice(i, gt))) out.push(html.slice(gt + 1, close));
-    i = close;
-  }
-  return out;
-}
-
 export function pageMeta(html: string): string[] {
-  // 주석 처리된 옛 JSON-LD·메타는 화면에도 없는 값이다
-  const page = stripComments(html);
+  // 주석 처리된 옛 JSON-LD·메타, 스크립트 문자열 속 가짜 <meta>는 화면에도 없는 값이다
+  const { rest, ldJson } = stripRawAndComments(html);
+  const tags = metaTags(rest);
   const lines: string[] = [];
-  for (const block of ldJsonBlocks(page)) {
+  for (const block of ldJson) {
     let data: unknown;
     try {
       data = JSON.parse(block);
@@ -286,22 +353,29 @@ export function pageMeta(html: string): string[] {
     }
   }
   for (const key of ["og:title", "og:description", "description"]) {
-    const v = metaContent(page, key).slice(0, META_DESC_MAX);
+    const v = metaContent(tags, key).slice(0, META_DESC_MAX);
     if (v) lines.push(v);
   }
   return lines;
 }
 
+/** /api/fetch가 돌려주는 텍스트의 상한. */
+export const PAGE_TEXT_MAX = 20_000;
+
 /**
- * /api/fetch가 돌려줄 텍스트 — 메타에만 있는 상품 정보를 앞에, 본문을 뒤에. 본문에 이미 있는 메타 줄은 빼고
- * 본문은 손대지 않는다: 본문 쪽을 지우면 `Roastery` / `FRITZ` 같은 라벨-값 블록이 갈라져 규칙 파서가 라벨
- * 다음 줄을 엉뚱한 값으로 읽는다.
+ * /api/fetch가 돌려줄 텍스트 — 메타에만 있는 상품 정보를 앞에, 본문을 뒤에, 합쳐 `max`자 안에서. 본문에 이미 있는
+ * 메타 줄은 빼고 본문은 손대지 않는다: 본문 쪽을 지우면 `Roastery` / `FRITZ` 같은 라벨-값 블록이 갈라져 규칙
+ * 파서가 라벨 다음 줄을 엉뚱한 값으로 읽는다. 단 "본문에 있다"는 상한 안에 **실제로 남는** 본문 기준이다 —
+ * 잘려 나갈 뒤쪽에만 있는 상품명을 메타에서 빼면 둘 다 사라진다.
  */
-export function pageToText(html: string): string {
+export function pageToText(html: string, max = PAGE_TEXT_MAX): string {
   const body = htmlToText(html);
-  const inBody = new Set(body.split("\n"));
-  const meta = dedupeLines(pageMeta(html).join("\n"))
-    .split("\n")
-    .filter((l) => l && !inBody.has(l));
-  return [...new Set(meta), body].filter(Boolean).join("\n");
+  const meta = [...new Set(dedupeLines(pageMeta(html).join("\n")).split("\n"))].filter(Boolean);
+  // 메타를 전부 앞에 둔다고 보고 남는 본문 — 그 안에 있는 줄만 메타에서 뺀다(빼면 본문이 더 남을 뿐이다)
+  const metaLen = meta.reduce((n, l) => n + l.length + 1, 0);
+  const budget = Math.max(0, max - metaLen);
+  const kept = body.slice(0, budget).split("\n");
+  if (body.length > budget) kept.pop(); // 잘린 마지막 줄은 온전한 줄이 아니다
+  const inBody = new Set(kept);
+  return [...meta.filter((l) => !inBody.has(l)), body].filter(Boolean).join("\n").slice(0, max);
 }

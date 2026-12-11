@@ -226,10 +226,17 @@ test("htmlToText: 스크립트 안의 `<!--`가 뒤쪽 주석과 짝지어져 �
 
 test("htmlToText·pageMeta: 닫히지 않은 태그가 반복된 큰 페이지도 선형 시간에 끝난다", () => {
   const t0 = performance.now();
-  for (const junk of ["<nav>", "<svg ", "<!--", "<", "<script>", "<meta content='"]) {
-    const html = `<h1>케냐 AA</h1>${junk.repeat(200_000)}`;
+  const cases = [
+    ...["<nav>", "<svg ", "<!--", "<", "<script>", "<meta content='", "<meta "].map((j) => j.repeat(200_000)),
+    // 주석이 잔뜩 있고 스크립트는 맨 끝에 하나 — 먼 쪽 종류를 매번 다시 찾으면 O(N²)
+    `${"<!-- c -->".repeat(100_000)}<script>x</script>`,
+    `<script type="application/ld+json">{"@type":"Product","description":"${"<".repeat(200_000)}"}</script>`,
+  ];
+  for (const junk of cases) {
+    const html = `<h1>케냐 AA</h1>${junk}`;
     htmlToText(html);
     pageMeta(html);
+    pageToText(html);
   }
   // 정규식(O(N²))이면 한 줄에 수십 초가 걸린다 — 여유를 크게 둔 상한
   assert.ok(performance.now() - t0 < 3000, `${Math.round(performance.now() - t0)}ms`);
@@ -273,4 +280,90 @@ test("pageMeta: JSON-LD script — charset이 붙거나 따옴표가 없어도 �
   assert.deepEqual(pageMeta(`<!-- <script type="application/ld+json">${ld("옛 상품")}</script> -->`), []);
   assert.deepEqual(pageMeta(`<script data-type="application/ld+json">${ld("다")}</script>`), []);
   assert.deepEqual(pageMeta('<!-- <meta property="og:title" content="옛 제목"> -->'), []);
+});
+
+test("htmlToText·pageMeta: 주석과 script·style은 문서 순서대로 — 먼저 열린 쪽이 이긴다", () => {
+  // 주석 속 닫히지 않은 <script>가 뒤 </script>까지 본문을 삼키지 않는다
+  assert.equal(
+    htmlToText(
+      '<!-- <script src="old.js"> --><h1>에티오피아 게뎁</h1><p>품종: 74158</p><script>init();</script>',
+    ),
+    "에티오피아 게뎁\n품종: 74158",
+  );
+  assert.equal(
+    htmlToText('<!--[if lt IE 9]><script src="html5shiv.js"><![endif]--><h1>게뎁</h1><style>p{}</style>'),
+    "게뎁",
+  );
+  assert.equal(htmlToText("<!-- <style> --><h1>게뎁</h1><style>p{}</style>"), "게뎁");
+  // 스크립트 속 "<!--"가 뒤 주석과 짝지어져 메타를 지우지 않는다
+  assert.deepEqual(
+    pageMeta(
+      '<head><script>const r = /<!--/;</script><meta property="og:title" content="에티오피아 게뎁">' +
+        '<script type="application/ld+json">{"@type":"Product","name":"에티오피아 게뎁","brand":{"name":"FRITZ"},"description":"a <!-- b"}</script>' +
+        "</head><body><!-- footer --></body>",
+    ),
+    ["에티오피아 게뎁", "FRITZ", "a <!-- b", "에티오피아 게뎁"],
+  );
+  // 스크립트 문자열 속 가짜 <meta>는 읽지 않는다
+  assert.deepEqual(
+    pageMeta(`<script>document.write('<meta name="description" content="가짜">')</script>`),
+    [],
+  );
+});
+
+test("htmlToText·pageMeta: 길이가 바뀌는 대소문자(İ)가 앞에 있어도 인덱스가 밀리지 않는다", () => {
+  assert.equal(htmlToText("<p>İstanbul</p><script>x</script>Kenya AA"), "İstanbul\nKenya AA");
+  assert.equal(htmlToText(`<p>${"İ".repeat(5)}</p><NAV>메뉴</NAV>Kenya AA`), `${"İ".repeat(5)}\nKenya AA`);
+  assert.deepEqual(
+    pageMeta(
+      '<p>İstanbul</p><script type="application/ld+json">{"@type":"Product","name":"Kenya AA"}</script>',
+    ),
+    ["Kenya AA"],
+  );
+});
+
+test("pageMeta: meta 값 안의 `<`, property·name이 함께 있는 태그, 다른 속성 값 속 `content=`", () => {
+  assert.deepEqual(pageMeta('<meta property="og:description" content="산도 < 단맛, 꽃향">'), [
+    "산도 < 단맛, 꽃향",
+  ]);
+  assert.deepEqual(pageMeta('<meta property="og:title" content="<에티오피아> 게뎁">'), ["<에티오피아> 게뎁"]);
+  assert.deepEqual(
+    pageMeta('<meta property="twitter:description" name="description" content="꽃향과 복숭아">'),
+    ["꽃향과 복숭아"],
+  );
+  assert.deepEqual(pageMeta(`<meta name="description" data-note='x content="noise"' content="꽃향">`), [
+    "꽃향",
+  ]);
+  assert.deepEqual(pageMeta('<meta name="og:title" content="foo property=og:title">'), [
+    "foo property=og:title",
+  ]);
+});
+
+test("pageMeta: name과 value를 함께 가진 QuantitativeValue는 값·단위를 읽는다", () => {
+  const ld = {
+    "@type": "Product",
+    name: "케냐",
+    additionalProperty: [
+      {
+        name: "고도",
+        value: { "@type": "QuantitativeValue", name: "Elevation", value: 1700, unitText: "m" },
+      },
+    ],
+  };
+  assert.deepEqual(pageMeta(`<script type="application/ld+json">${JSON.stringify(ld)}</script>`), [
+    "케냐",
+    "고도: 1700 m",
+  ]);
+});
+
+test("pageToText: 상한 밖으로 잘려 나갈 본문과 겹치는 메타는 앞에 남긴다", () => {
+  const html =
+    '<head><meta property="og:title" content="에티오피아 게뎁 워시드">' +
+    '<script type="application/ld+json">{"@type":"Product","name":"에티오피아 게뎁 워시드","brand":{"name":"FRITZ"}}</script></head>' +
+    `<body><p>${"배너 ".repeat(5_000)}</p><h1>에티오피아 게뎁 워시드</h1><p>FRITZ</p></body>`;
+  const t = pageToText(html, 1_000);
+  assert.ok(t.length <= 1_000);
+  assert.ok(t.startsWith("에티오피아 게뎁 워시드\nFRITZ\n배너"), t.slice(0, 40));
+  // 상한 안에 본문이 있으면 그대로 본문 자리에 한 번만
+  assert.equal(pageToText(html.replace(/<p>배너[^<]*<\/p>/, "")), "에티오피아 게뎁 워시드\nFRITZ");
 });
