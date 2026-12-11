@@ -95,19 +95,48 @@ function findClose(low: string, tag: string, from: number): number {
   return -1;
 }
 
-/** 시작 태그 `<tag …>`의 끝 `>` 위치 — 따옴표 안의 `>`(`data-x="a>b"`)는 건너뛴다. 없으면 -1.
- * 닫히지 않은 따옴표면 끝까지 가서 -1이 되고, 부르는 쪽이 그 종류를 더 찾지 않으므로 선형이 유지된다. */
-function tagEnd(s: string, i: number): number {
-  let q = "";
-  for (let j = i; j < s.length; j++) {
-    const c = s[j];
-    if (q) {
-      if (c === q) q = "";
-    } else if (c === '"' || c === "'") q = c;
-    else if (c === ">") return j;
+/**
+ * 시작 태그 `<tag …>`를 HTML 토큰화 규칙대로 읽는다 — `=` 바로 뒤의 `"`·`'`만 따옴표 값을 열고, 무따옴표 값
+ * (`title=Men's`)이나 속성 이름 속 따옴표는 보통 글자다. 그래서 따옴표 값 안의 `>`(`data-x="a>b"`)는 건너뛰고,
+ * 아포스트로피 하나가 문서 끝까지 따옴표를 여는 일은 없다. 끝 `>`가 없으면(닫히지 않은 따옴표 값 포함) `end`는 -1 —
+ * 부르는 쪽이 그 종류를 더 찾지 않으므로 선형이 유지된다.
+ */
+function readStartTag(s: string, i: number): { end: number; attrs: Record<string, string> } {
+  const attrs: Record<string, string> = {};
+  let j = i + 1;
+  while (j < s.length && /[A-Za-z0-9-]/.test(s[j] as string)) j++; // 태그 이름
+  const ws = (c: string | undefined) => c !== undefined && /\s/.test(c);
+  while (j < s.length) {
+    while (j < s.length && (ws(s[j]) || s[j] === "/")) j++;
+    if (j >= s.length) break;
+    if (s[j] === ">") return { end: j, attrs };
+    const nameStart = j;
+    while (j < s.length && !ws(s[j]) && s[j] !== "/" && s[j] !== ">" && (s[j] !== "=" || j === nameStart))
+      j++;
+    const name = asciiLower(s.slice(nameStart, j));
+    while (j < s.length && ws(s[j])) j++;
+    let value = "";
+    if (s[j] === "=") {
+      j++;
+      while (j < s.length && ws(s[j])) j++;
+      const q = s[j];
+      if (q === '"' || q === "'") {
+        const e = s.indexOf(q, j + 1);
+        if (e < 0) return { end: -1, attrs };
+        value = s.slice(j + 1, e);
+        j = e + 1;
+      } else {
+        const vs = j;
+        while (j < s.length && !ws(s[j]) && s[j] !== ">") j++;
+        value = s.slice(vs, j);
+      }
+    }
+    if (name && !(name in attrs)) attrs[name] = value;
   }
-  return -1;
+  return { end: -1, attrs };
 }
+
+const tagEnd = (s: string, i: number): number => readStartTag(s, i).end;
 
 /** `from`부터 이름 경계가 맞는 `<tag`의 위치, 없으면 -1. */
 function findOpen(low: string, tag: string, from: number): number {
@@ -286,40 +315,10 @@ function metaTags(html: string): Record<string, string>[] {
   const tags: Record<string, string>[] = [];
   for (let i = low.indexOf("<meta"); i >= 0; i = low.indexOf("<meta", i + 1)) {
     if (!nameEnds(low, i + 5)) continue;
-    const attrs: Record<string, string> = {};
-    let j = i + 5;
-    let closed = false;
-    while (j < html.length) {
-      while (j < html.length && /[\s/]/.test(html[j] as string)) j++;
-      if (html[j] === ">") {
-        closed = true;
-        break;
-      }
-      const nameStart = j;
-      while (j < html.length && !/[\s/>=]/.test(html[j] as string)) j++;
-      const name = low.slice(nameStart, j);
-      while (j < html.length && /\s/.test(html[j] as string)) j++;
-      let value = "";
-      if (html[j] === "=") {
-        j++;
-        while (j < html.length && /\s/.test(html[j] as string)) j++;
-        const q = html[j];
-        if (q === '"' || q === "'") {
-          const e = html.indexOf(q, j + 1);
-          if (e < 0) break;
-          value = html.slice(j + 1, e);
-          j = e + 1;
-        } else {
-          const vs = j;
-          while (j < html.length && !/[\s>]/.test(html[j] as string)) j++;
-          value = html.slice(vs, j);
-        }
-      }
-      if (name && !(name in attrs)) attrs[name] = value;
-    }
-    if (!closed) break;
+    const { end, attrs } = readStartTag(html, i);
+    if (end < 0) break;
     tags.push(attrs);
-    i = j;
+    i = end;
   }
   return tags;
 }

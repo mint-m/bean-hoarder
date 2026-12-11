@@ -442,15 +442,44 @@ test("htmlToText: iframe·noscript가 서로의 안에 문구로 들어 있어�
 });
 
 test("htmlToText·pageMeta: 시작 태그 속성 따옴표 안의 `>`를 태그 끝으로 읽지 않는다", () => {
+  // 따옴표 값 안의 `>` 뒤에 닫는 태그·여는 태그가 오면 `>`를 끝으로 읽는 순간 범위가 어긋난다
+  assert.equal(htmlToText('<iframe title="a></iframe>">대체 문구</iframe><h1>케냐 AA</h1>'), "케냐 AA");
+  assert.equal(htmlToText('<nav data-x="a></nav>">메뉴</nav><h1>케냐 AA</h1>'), "케냐 AA");
+  assert.equal(htmlToText('<nav data-x="a><nav>">메뉴</nav><h1>케냐 AA</h1>'), "케냐 AA");
   assert.deepEqual(
     pageMeta(
-      '<script type="application/ld+json" data-info="a>b">{"@type":"Product","name":"케냐 AA"}</script>',
+      '<script data-info="a>b" type="application/ld+json">{"@type":"Product","name":"케냐 AA"}</script>',
     ),
     ["케냐 AA"],
   );
-  assert.equal(htmlToText('<iframe title="a>b">대체 문구</iframe><h1>케냐 AA</h1>'), "케냐 AA");
+  // 중첩 블록 안의 시작 태그도 같은 규칙으로 — 자기 닫힘 판정과 깊이가 어긋나지 않게
   assert.equal(
-    htmlToText("<nav data-x=\"a>b\">메뉴</nav><h1>케냐 AA</h1><svg aria-label='x>y'/>"),
+    htmlToText('<svg><svg aria-label="a>b"/><title>아이콘</title></svg><h1>케냐 AA</h1>'),
+    "케냐 AA",
+  );
+  assert.equal(htmlToText('<nav><nav data-x="a></nav>">안</nav>밖</nav><h1>케냐 AA</h1>'), "케냐 AA");
+});
+
+test("htmlToText·pageMeta: 무따옴표 값의 아포스트로피는 따옴표를 열지 않는다", () => {
+  assert.equal(
+    htmlToText(
+      `<iframe title=Men's>대체 문구</iframe><h1>케냐 AA</h1><p>Fritz's Blend</p><iframe src="ad">광고</iframe>`,
+    ),
+    "케냐 AA\nFritz's Blend",
+  );
+  assert.deepEqual(
+    pageMeta(
+      `<script data-author=O'Connor>init();</script><script type="application/ld+json">{"@type":"Product","name":"케냐 AA"}</script>`,
+    ),
+    ["케냐 AA"],
+  );
+  // 깨진 따옴표: HTML 파서는 `data-x` 값을 다음 `"`(class=의 여는 따옴표)에서 닫고, 뒤 `product"`를 속성 이름으로
+  // 읽어 그 `>`에서 태그를 끝낸다 — 그 뒤는 첫 `</script>`까지 스크립트 글자라 브라우저에도 안 보인다.
+  // 따옴표가 위상을 뒤집어 뒤쪽 태그까지 삼키지는 않는다.
+  assert.equal(
+    htmlToText(
+      '<script data-x="oops>a</script><div class="product"><h1>숨음</h1></div><script>b</script><h2>케냐 AA</h2>',
+    ),
     "케냐 AA",
   );
 });
