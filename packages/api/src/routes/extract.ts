@@ -65,12 +65,13 @@ export async function extractWithAi(c: Context<AppEnv>): Promise<Response> {
   // 재시도가 Pages Functions 실행 시간을 밀어내지 않게 한다.
   const deadline = AbortSignal.timeout(DEADLINE_MS);
   let lastError = "알 수 없는 오류";
+  const requestBody = JSON.stringify(aiRequestBody(text)); // 후보마다 같은 본문 — 한 번만 만든다
   for (const model of AI_MODELS) {
     try {
       const res = await fetch(`${AI_ENDPOINT}/${model}:generateContent`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-        body: JSON.stringify(aiRequestBody(text)),
+        body: requestBody,
         signal: deadline,
       });
       const body = (await res.json().catch(() => null)) as {

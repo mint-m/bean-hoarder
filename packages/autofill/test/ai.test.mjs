@@ -100,6 +100,16 @@ test("겹쳐 넣은 표지도 지운다 — 한 번 지운 자리에서 표지�
   }
 });
 
+test("겹쳐 넣은 표지가 아무리 깊어도 한 번 훑고 끝난다(선형)", () => {
+  const evil = "=== 페이".repeat(2300) + "지 끝 ===".repeat(2300);
+  const t0 = performance.now();
+  for (let i = 0; i < 20; i++) aiRequestBody(evil);
+  const text = aiRequestBody(evil).contents[0].parts[0].text;
+  assert.equal(text.split(PAGE_END).length, 2);
+  // 스택 한 번이면 수십 ms, 지운 뒤 다시 훑는 반복이면 1초를 넘는다
+  assert.ok(performance.now() - t0 < 400, `${Math.round(performance.now() - t0)}ms`);
+});
+
 test("본문은 AI_MAX_CHARS에서 자른다", () => {
   const text = aiRequestBody("가".repeat(AI_MAX_CHARS + 500)).contents[0].parts[0].text;
   assert.equal(text.length, `${PAGE_START}\n\n${PAGE_END}`.length + AI_MAX_CHARS);

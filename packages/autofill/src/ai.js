@@ -165,15 +165,28 @@ JSON 객체만 출력하라.`;
  * 본문 속 표지를 지운다 — 페이지가 "=== 페이지 끝 ==="을 품고 있으면 그 뒤를 지시로 읽힐 수 있다.
  */
 function stripMarkers(text) {
-  // 한 번만 지우면 "=== 페이지 === 페이지 끝 ===끝 ==="처럼 겹쳐 넣은 표지가 지운 자리에서 다시 붙는다 —
-  // 더 지울 게 없을 때까지 반복한다(매번 줄어들므로 끝난다).
-  let prev;
-  let s = text;
-  do {
-    prev = s;
-    s = s.split(PAGE_START).join("").split(PAGE_END).join("");
-  } while (s !== prev);
-  return s;
+  // 한 번만 지우면 "=== 페이지 === 페이지 끝 ===끝 ==="처럼 겹쳐 넣은 표지가 지운 자리에서 다시 붙는다.
+  // 반복해서 지우면 O(N²)이라 스택 한 번으로: 글자를 쌓다가 끝이 표지가 되는 순간 걷어 낸다. 남은 결과에
+  // 표지가 있다면 그 마지막 글자를 쌓을 때 끝이 표지였을 것이므로, 한 번 훑고 나면 표지가 남지 않는다.
+  const out = [];
+  const endsWith = (m) => {
+    if (out.length < m.length) return false;
+    for (let k = 1; k <= m.length; k++) if (out[out.length - k] !== m.charCodeAt(m.length - k)) return false;
+    return true;
+  };
+  for (let i = 0; i < text.length; i++) {
+    out.push(text.charCodeAt(i));
+    for (const m of [PAGE_START, PAGE_END]) {
+      if (endsWith(m)) {
+        out.length -= m.length;
+        break;
+      }
+    }
+  }
+  // 인자 개수 한도를 넘지 않게 나눠서 문자열로
+  let result = "";
+  for (let i = 0; i < out.length; i += 8192) result += String.fromCharCode(...out.slice(i, i + 8192));
+  return result;
 }
 
 /**
