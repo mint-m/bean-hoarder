@@ -378,3 +378,12 @@ test("htmlToText: 잡음 블록은 중첩을 세어 짝을 맞추고, 짝이 안
   assert.equal(htmlToText("<svg><svg><path/></svg><title>아이콘</title></svg><h1>게뎁</h1>"), "게뎁");
   assert.equal(htmlToText("<nav><nav>안</nav>밖</nav><h1>게뎁</h1><svg/><svg></svg>"), "게뎁");
 });
+
+test("pageToText: 상한 안에 들어오는 본문과 겹치는 긴 메타는 중복으로 붙지 않고 본문 끝을 밀어내지 않는다", () => {
+  const desc = "가".repeat(600);
+  const html = `<meta name="description" content="${desc}"><p>${desc}</p><p>품종: Geisha</p>`;
+  assert.equal(pageToText(html, 1000), `${desc}\n품종: Geisha`);
+  // 줄 경계에서 딱 맞게 잘리는 본문의 마지막 온전한 줄도 본문에 있는 것으로 본다
+  const exact = `<meta name="description" content="끝줄"><p>${"나".repeat(10)}</p><p>끝줄</p>`;
+  assert.equal(pageToText(exact, 13), `${"나".repeat(10)}\n끝줄`);
+});

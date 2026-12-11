@@ -328,7 +328,7 @@ function findProducts(node: unknown, out: LdNode[] = [], depth = 0): LdNode[] {
 }
 
 /** JSON-LD 값을 한 줄 글자로 — 문자열·숫자, 배열(`"value": ["Bourbon", "Caturra"]`)은 쉼표로 잇고,
- * 객체는 `name`, 없으면 `value`+`unitText`(QuantitativeValue 같은)를 읽는다. 깊이 제한은 외부 JSON이 정하는 값이라서. */
+ * 객체는 `value`+`unitText`(QuantitativeValue 같은), 없으면 `name`을 읽는다. 깊이 제한은 외부 JSON이 정하는 값이라서. */
 const ldText = (v: unknown, depth = 0): string => {
   if (depth > 4) return "";
   if (typeof v === "number") return Number.isFinite(v) ? String(v) : "";
@@ -407,11 +407,24 @@ export const PAGE_TEXT_MAX = 20_000;
 export function pageToText(html: string, max = PAGE_TEXT_MAX): string {
   const body = htmlToText(html);
   const meta = [...new Set(dedupeLines(pageMeta(html).join("\n")).split("\n"))].filter(Boolean);
-  // 메타를 전부 앞에 둔다고 보고 남는 본문 — 그 안에 있는 줄만 메타에서 뺀다(빼면 본문이 더 남을 뿐이다)
-  const metaLen = meta.reduce((n, l) => n + l.length + 1, 0);
-  const budget = Math.max(0, max - metaLen);
-  const kept = body.slice(0, budget).split("\n");
-  if (body.length > budget) kept.pop(); // 잘린 마지막 줄은 온전한 줄이 아니다
-  const inBody = new Set(kept);
-  return [...meta.filter((l) => !inBody.has(l)), body].filter(Boolean).join("\n").slice(0, max);
+  // 본문 각 줄이 처음 온전히 끝나는 위치 — 메타 줄이 상한 안의 본문에 남는지 이 값으로 가린다
+  const firstEnd = new Map<string, number>();
+  let off = 0;
+  for (const l of body.split("\n")) {
+    if (!firstEnd.has(l)) firstEnd.set(l, off + l.length);
+    off += l.length + 1;
+  }
+  // 앞에 둘 메타: 본문에 없는 줄에서 시작해, 앞에 붙는 길이만큼 본문이 밀려 잘려 나갈 줄을 하나씩 더한다.
+  // 더할수록 본문이 더 밀릴 뿐이라(단조) 끝에서부터 한 번 훑으면 고정점에 닿는다.
+  const front = new Set(meta.filter((l) => !firstEnd.has(l)));
+  let metaLen = [...front].reduce((n, l) => n + l.length + 1, 0);
+  const inBody = meta
+    .filter((l) => firstEnd.has(l))
+    .sort((x, y) => (firstEnd.get(y) ?? 0) - (firstEnd.get(x) ?? 0));
+  for (const l of inBody) {
+    if ((firstEnd.get(l) ?? 0) <= max - metaLen) break;
+    front.add(l);
+    metaLen += l.length + 1;
+  }
+  return [...meta.filter((l) => front.has(l)), body].filter(Boolean).join("\n").slice(0, max);
 }
