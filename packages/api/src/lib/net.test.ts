@@ -1,7 +1,15 @@
 // SSRF 가드(tests/lib.test.mjs에서 이식)와 페이지 → 텍스트 변환 단위 테스트
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { hostBlocked, htmlToText, isPrivateIp, pageMeta, pageToText } from "./net";
+import {
+  hostBlocked,
+  htmlToText,
+  isPrivateIp,
+  META_FRONT_MAX,
+  PAGE_TEXT_MAX,
+  pageMeta,
+  pageToText,
+} from "./net";
 
 test("isPrivateIp: IPv4/IPv6 사설 대역", () => {
   for (const ip of [
@@ -68,7 +76,7 @@ const SHOP = `<!doctype html><html><head>
 
 test("htmlToText: 메뉴·푸터·스크립트·아이콘 같은 잡음 블록은 안의 글자까지 버린다", () => {
   const t = htmlToText(SHOP);
-  for (const noise of ["드립백", "로그인", "사업자등록번호", "자바스크립트를", "장바구니", "color:red"]) {
+  for (const noise of ["드립백", "로그인", "사업자등록번호", "장바구니", "color:red"]) {
     assert.ok(!t.includes(noise), noise);
   }
 });
@@ -90,14 +98,14 @@ test("htmlToText: 비슷한 이름의 태그(navbar 등)는 블록으로 오인�
   assert.equal(htmlToText("<navbar>게뎁</navbar><footer-note>워시드</footer-note>"), "게뎁 워시드");
 });
 
-test("pageMeta: JSON-LD Product와 og·description을 뽑고, 깨진 JSON-LD는 건너뛴다", () => {
+test("pageMeta: JSON-LD Product와 og·description을 뽑고, 깨진 JSON-LD는 건너뛴다 — 짧은 값 먼저, 설명은 뒤에", () => {
   const m = pageMeta(SHOP);
   assert.deepEqual(m, [
     "에티오피아 게뎁 워시드 200g",
     "FRITZ COFFEE COMPANY",
-    "원산지: 에티오피아 & 고도 1,900m",
     "가공방식: Washed",
     "에티오피아 게뎁 워시드 200g",
+    "원산지: 에티오피아 & 고도 1,900m",
     "꽃향과 복숭아, 홍차 같은 여운",
   ]);
 });
@@ -302,7 +310,7 @@ test("htmlToText·pageMeta: 주석과 script·style은 문서 순서대로 — �
         '<script type="application/ld+json">{"@type":"Product","name":"에티오피아 게뎁","brand":{"name":"FRITZ"},"description":"a <!-- b"}</script>' +
         "</head><body><!-- footer --></body>",
     ),
-    ["에티오피아 게뎁", "FRITZ", "a <!-- b", "에티오피아 게뎁"],
+    ["에티오피아 게뎁", "FRITZ", "에티오피아 게뎁", "a <!-- b"],
   );
   // 스크립트 문자열 속 가짜 <meta>는 읽지 않는다
   assert.deepEqual(
@@ -398,9 +406,10 @@ test("htmlToText: iframe·noscript는 안의 `<iframe>` 문구를 중첩으로 �
     htmlToText(`${fallback}<h1>에티오피아 게뎁</h1><p>품종: 74158</p></iframe>`),
     "에티오피아 게뎁\n품종: 74158",
   );
+  // noscript 안의 글은 남는다 — 안의 `<noscript>` 문구는 중첩이 아니라 글자라 첫 `</noscript>`에서 닫힌다
   assert.equal(
     htmlToText("<noscript>JS 필요 (<noscript> 안내)</noscript><h1>에티오피아 게뎁</h1>"),
-    "에티오피아 게뎁",
+    "JS 필요 ( 안내)\n에티오피아 게뎁",
   );
 });
 
@@ -429,15 +438,16 @@ test("htmlToText: iframe·noscript가 서로의 안에 문구로 들어 있어�
     htmlToText(
       '<iframe src="https://youtu.be/x">fallback <noscript></iframe><h1>에티오피아 게뎁</h1><noscript>JS 필요</noscript>',
     ),
-    "에티오피아 게뎁",
+    "에티오피아 게뎁\nJS 필요",
   );
   assert.equal(
     htmlToText('<iframe title="<noscript>"></iframe><h1>에티오피아 게뎁</h1><noscript>JS 필요</noscript>'),
-    "에티오피아 게뎁",
+    "에티오피아 게뎁\nJS 필요",
   );
+  // noscript 안의 열린 `<iframe>`은 그 안에서 끝난다 — 뒤 본문을 삼키지 않는다
   assert.equal(
     htmlToText("<noscript>앱을 켜세요 <iframe></noscript><h1>에티오피아 게뎁</h1><iframe>광고</iframe>"),
-    "에티오피아 게뎁",
+    "앱을 켜세요\n에티오피아 게뎁",
   );
 });
 
@@ -482,4 +492,94 @@ test("htmlToText·pageMeta: 무따옴표 값의 아포스트로피는 따옴표�
     ),
     "케냐 AA",
   );
+});
+
+test("htmlToText: 본문 영역(article·main) 안의 footer·nav와 template·noscript의 상품 정보는 지키고, 틀의 메뉴·푸터는 버린다", () => {
+  const t = htmlToText(
+    "<nav>사이트 메뉴</nav><main><h1>게뎁 워시드</h1><nav>상세 탭</nav>" +
+      "<article><footer><div>Origin: Ethiopia</div><div>Process: Washed</div></footer></article>" +
+      "<template><div>Altitude: 2100m</div></template><noscript><div>Variety: 74158</div><script>x()</script></noscript>" +
+      "</main><footer>사업자정보</footer>",
+  );
+  for (const keep of [
+    "Origin: Ethiopia",
+    "Process: Washed",
+    "Altitude: 2100m",
+    "Variety: 74158",
+    "상세 탭",
+  ]) {
+    assert.ok(t.includes(keep), keep);
+  }
+  for (const drop of ["사이트 메뉴", "사업자정보", "x()"]) assert.ok(!t.includes(drop), drop);
+  // 닫히지 않은 <article>은 문서 끝까지 본문으로 본다(브라우저처럼) — 그 안의 footer를 지우지 않는다
+  assert.ok(
+    htmlToText("<article><h1>게뎁</h1><footer>Origin: Ethiopia</footer>").includes("Origin: Ethiopia"),
+  );
+  // <main-nav> 같은 커스텀 요소는 본문 영역이 아니다
+  assert.ok(!htmlToText("<main-x><footer>사업자정보</footer></main-x><h1>게뎁</h1>").includes("사업자정보"));
+});
+
+test("pageMeta: JSON-LD의 연관·추천 상품(ItemList·isRelatedTo·hasVariant 안)은 읽지 않고 본 상품 하나만", () => {
+  const ld = (o: unknown) => `<script type="application/ld+json">${JSON.stringify(o)}</script>`;
+  const prop = (name: string, value: string) => ({ "@type": "PropertyValue", name, value });
+  const related = {
+    "@type": "Product",
+    name: "콜롬비아 수프리모",
+    additionalProperty: [prop("Origin", "Colombia")],
+  };
+  const main = {
+    "@type": "Product",
+    name: "게뎁 워시드",
+    additionalProperty: [prop("Origin", "Ethiopia")],
+    isRelatedTo: related,
+  };
+  const m = pageMeta(ld([{ "@type": "ItemList", itemListElement: [related] }, main]));
+  assert.ok(m.includes("Origin: Ethiopia"));
+  assert.ok(!m.some((l) => l.includes("Colombia") || l.includes("수프리모")), m.join("|"));
+  // 최상위에 상품이 여럿이면 og:title과 이름이 맞는 쪽
+  const two = `${ld([related, main])}<meta property="og:title" content="게뎁 워시드 | FRITZ">`;
+  assert.ok(pageMeta(two).includes("Origin: Ethiopia"));
+  assert.ok(!pageMeta(two).includes("Origin: Colombia"));
+  // @graph·mainEntity 아래 본 상품, ProductGroup의 변형(hasVariant)은 읽지 않는다
+  assert.ok(
+    pageMeta(ld({ "@graph": [{ "@type": "WebPage", mainEntity: main }] })).includes("Origin: Ethiopia"),
+  );
+  const group = {
+    "@type": "ProductGroup",
+    name: "게뎁 워시드",
+    hasVariant: [{ ...related, name: "게뎁 500g" }],
+  };
+  assert.deepEqual(pageMeta(ld(group)), ["게뎁 워시드"]);
+});
+
+test("pageToText: 연관 상품 값이 본문 앞에 붙지 않는다 — 먼저 나온 값을 쓰는 규칙 파서가 그걸 읽는다", () => {
+  const related = {
+    "@type": "Product",
+    name: "콜롬비아",
+    additionalProperty: [{ name: "Process", value: "Natural" }],
+  };
+  const html =
+    `<script type="application/ld+json">${JSON.stringify([{ "@type": "ItemList", itemListElement: [related] }])}</script>` +
+    "<h1>게뎁 워시드</h1><div>Process: Washed</div>";
+  assert.equal(pageToText(html), "게뎁 워시드\nProcess: Washed");
+});
+
+test("pageToText: 앞에 붙는 메타는 META_FRONT_MAX까지 — 본문 끝의 스펙을 상한 밖으로 밀어내지 않는다", () => {
+  const words = (p: string) => Array.from({ length: 400 }, (_, i) => `${p}${i}`).join(" ");
+  const body = Array.from({ length: 1030 }, (_, i) => `<p>리뷰 ${i}번 정말 맛있어요</p>`).join("");
+  const html =
+    `<meta property="og:description" content="${words("설명")}"><meta name="description" content="${words("요약")}">` +
+    `<h1>게뎁 워시드</h1>${body}<div>Origin: Ethiopia</div>`;
+  const bodyLen = htmlToText(html).length;
+  assert.ok(bodyLen < PAGE_TEXT_MAX - META_FRONT_MAX && bodyLen > PAGE_TEXT_MAX - 5000, String(bodyLen));
+  const t = pageToText(html);
+  assert.ok(t.includes("Origin: Ethiopia"));
+  assert.ok(t.length - bodyLen - 1 <= META_FRONT_MAX);
+});
+
+test("pageToText: 본문 문단을 줄인 og:description(…)은 본문에 있는 것으로 보고 앞에 붙이지 않는다", () => {
+  const para =
+    "해발 2,000m 게뎁 지역의 소농들이 손으로 수확한 체리를 36시간 발효했습니다. 이후 아프리칸 베드에서 12일 말렸습니다.";
+  const html = `<meta property="og:description" content="${para.slice(0, 40)}…"><h1>게뎁 워시드</h1><p>${para}</p>`;
+  assert.equal(pageToText(html), `게뎁 워시드\n${para}`);
 });

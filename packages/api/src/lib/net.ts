@@ -67,9 +67,19 @@ function decodeEntities(s: string): string {
  * 원두 정보가 들어 있을 리 없는 블록 — 안의 글자까지 통째로 버린다. 쇼핑몰 페이지는 메뉴·푸터(사업자 정보·
  * 약관)가 본문보다 긴 경우가 흔해, 태그만 지우면 그 글자가 AI 토큰과 2만 자 상한을 먼저 차지한다.
  * `header`·`aside`·`form`·`select`는 남긴다 — 상품명이 `<header>` 안에, 용량 옵션(200g/500g)이
- * `<select>` 안에 있는 페이지가 있어 버리면 정작 필요한 값이 사라진다.
+ * `<select>` 안에 있는 페이지가 있어 버리면 정작 필요한 값이 사라진다. 같은 이유로 `template`도 남긴다 —
+ * 탭·모달 테마가 상세 스펙을 거기 넣어 두고 스크립트로 꺼낸다.
  */
-const NOISE_BLOCKS = ["template", "svg", "canvas", "nav", "footer"];
+const NOISE_BLOCKS = ["svg", "canvas"];
+
+/**
+ * 사이트 틀일 때만 잡음인 블록 — `article`·`main` 밖의 메뉴·푸터는 버리고, 안의 것은 남긴다. HTML5에서
+ * `<footer>`·`<nav>`는 섹션마다 둘 수 있어, 상품 카드의 꼬리(`<article>…<footer>원산지·가공</footer>`)나
+ * 상세 탭 메뉴가 본 상품 정보를 품는다.
+ */
+const FRAME_BLOCKS = ["nav", "footer"];
+/** 본문 영역 — 이 안의 FRAME_BLOCKS는 지우지 않는다. */
+const CONTENT_BLOCKS = ["article", "main"];
 
 /*
  * 블록 제거는 정규식이 아니라 indexOf로 앞으로만 훑는다. `<(nav)\b[\s\S]*?<\/\1>` 같은 정규식은 닫는 태그가
@@ -149,17 +159,15 @@ function findOpen(low: string, tag: string, from: number): number {
 }
 
 /**
- * `<tag …>…</tag>`를 통째로 공백 하나로 — 같은 태그의 중첩을 세어 짝이 맞는 닫는 태그까지. 짝이 끝내 맞지 않으면
+ * `<tag …>…</tag>` 블록들의 [시작, 끝) — 같은 태그의 중첩을 세어 짝이 맞는 닫는 태그까지. 짝이 끝내 맞지 않으면
  * (위쪽 `<nav>`가 닫히지 않은 깨진 페이지) 지우지 않고 멈춘다: 첫 `</nav>`까지 지우면 그 사이 상품 본문이 사라진다.
  * svg만 `<svg … />`를 닫힌 것으로 본다 — HTML 파서는 SVG·MathML(외래 요소) 밖에서는 `/>`를 무시하므로
  * `<iframe />`은 열린 태그이고, 닫힐 때까지가 그려지지 않는 내용이다.
  * (`iframe`·`noscript`는 안을 글자로만 읽어 중첩이 없으므로 여기가 아니라 `stripRawAndComments`가 맡는다.)
  */
-function stripBlock(s: string, tag: string): string {
-  const low = asciiLower(s);
+function topBlocks(low: string, tag: string, openEnded = false): Array<[number, number]> {
   const selfClosed = (gt: number) => tag === "svg" && low[gt - 1] === "/";
-  let out = "";
-  let pos = 0;
+  const blocks: Array<[number, number]> = [];
   // 다음 여는·닫는 태그 위치를 기억해 두고 지나친 것만 다시 찾는다(선형)
   let nextOpen = findOpen(low, tag, 0);
   let nextClose = -2;
@@ -192,14 +200,44 @@ function stripBlock(s: string, tag: string): string {
           cur = g + 1;
         }
       }
-      if (depth > 0) break;
+      if (depth > 0) {
+        // 닫히지 않은 블록 — 지울 때는 멈추고(본문을 잃지 않게), 보호할 영역을 셀 때는 문서 끝까지로 본다(브라우저처럼)
+        if (openEnded) blocks.push([i, low.length]);
+        break;
+      }
       end = cur;
     }
+    blocks.push([i, end]);
+    nextOpen = findOpen(low, tag, end);
+  }
+  return blocks;
+}
+
+/** `tag` 블록을 공백 하나로 — `keep` 영역(시작순·겹침 없음) 안에서 시작하는 블록은 남긴다. */
+function stripBlock(s: string, tag: string, keep: Array<[number, number]> = []): string {
+  let out = "";
+  let pos = 0;
+  let k = 0;
+  for (const [i, end] of topBlocks(asciiLower(s), tag)) {
+    while ((keep[k]?.[1] ?? Number.POSITIVE_INFINITY) <= i) k++;
+    if ((keep[k]?.[0] ?? Number.POSITIVE_INFINITY) <= i) continue;
     out += `${s.slice(pos, i)} `;
     pos = end;
-    nextOpen = findOpen(low, tag, pos);
   }
   return out + s.slice(pos);
+}
+
+/** 본문 영역들 — 시작순으로 정렬해 겹침을 합친다. */
+function contentAreas(s: string): Array<[number, number]> {
+  const low = asciiLower(s);
+  const all = CONTENT_BLOCKS.flatMap((t) => topBlocks(low, t, true)).sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [];
+  for (const [a, b] of all) {
+    const last = merged[merged.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else merged.push([a, b]);
+  }
+  return merged;
 }
 
 /**
@@ -207,11 +245,12 @@ function stripBlock(s: string, tag: string): string {
  * 둘을 따로 돌리면 어느 쪽을 먼저 해도 반대쪽이 깨진다: 스크립트 속 `"<!--"`가 뒤 주석과 짝지어지거나,
  * 주석 속 `<script src=…>`가 뒤 `</script>`까지 본문을 삼킨다. 브라우저처럼 먼저 나온 것이 이긴다.
  * JSON-LD 스크립트의 내용은 `ldJson`으로 따로 모은다(메타 추출용). `extraRaw`는 같은 방식으로 걷어 낼 RAWTEXT 요소다
- * (본문 추출은 iframe·noscript를 넘기고, 메타 추출은 `<noscript>` 안의 `<meta>`도 읽도록 넘기지 않는다).
+ * (본문 추출은 iframe·noscript를 넘기고 noscript는 `keepInner`로 안을 남기며, 메타 추출은 `<noscript>` 안의 `<meta>`도 읽도록 넘기지 않는다).
  */
 function stripRawAndComments(
   html: string,
   extraRaw: readonly string[] = [],
+  keepInner: readonly string[] = [],
 ): { rest: string; ldJson: string[] } {
   const low = asciiLower(html);
   const ldJson: string[] = [];
@@ -257,6 +296,17 @@ function stripRawAndComments(
       }
       if (tag === "script" && LD_TYPE_RE.test(html.slice(i, gt))) ldJson.push(html.slice(gt + 1, close));
       end = closeGt + 1;
+      if (keepInner.includes(tag)) {
+        // 안을 스크립트 없이 그려지는 HTML로 다시 읽는다 — 그 안의 script·iframe은 여전히 걷는다. 겹치지 않는
+        // 구간이라 전체는 선형이고, 안에는 같은 태그가 닫힌 채로 있을 수 없어 한 단계로 끝난다.
+        const inner = stripRawAndComments(
+          html.slice(gt + 1, close),
+          extraRaw.filter((t) => !keepInner.includes(t)),
+        );
+        out += `${html.slice(pos, i)}\n${inner.rest}\n`;
+        pos = end;
+        continue;
+      }
     }
     out += `${html.slice(pos, i)} `;
     pos = end;
@@ -267,14 +317,17 @@ function stripRawAndComments(
 /** `type`이 JSON-LD인 `<script …>` 시작 태그 — `; charset=…`이 붙거나 따옴표가 없어도, `data-type`은 아니게. */
 const LD_TYPE_RE = /\stype\s*=\s*["']?application\/ld\+json(?=[\s"';>]|$)/i;
 
-/** 안을 글자로만 읽는(RAWTEXT) 잡음 요소 — 중첩이 없고, 주석·script·style과 같은 문서 순서 스캔에서 먼저 열린 쪽이
- * 이긴다. 따로 돌면 `<iframe>` 대체 문구 속 `<noscript>`가 뒤 `</noscript>`까지 본문을 삼킨다. */
+/** 안을 글자로만 읽는(RAWTEXT) 요소 — 중첩이 없고, 주석·script·style과 같은 문서 순서 스캔에서 먼저 열린 쪽이
+ * 이긴다. 따로 돌면 `<iframe>` 대체 문구 속 `<noscript>`가 뒤 `</noscript>`까지 본문을 삼킨다.
+ * `noscript`는 경계만 이렇게 잡고 안의 글자는 남긴다 — 스크립트 없이 보는 사람용 대체 본문(상품 설명)일 수 있다. */
 const RAWTEXT_NOISE = ["iframe", "noscript"] as const;
 
-/** 잡음 제거 순서: 주석·raw text(문서 순서) → 나머지 블록. */
+/** 잡음 제거 순서: 주석·raw text(문서 순서) → 나머지 블록 → 본문 영역 밖의 틀. */
 function stripNoise(html: string): string {
-  let s = stripRawAndComments(html, RAWTEXT_NOISE).rest;
+  let s = stripRawAndComments(html, RAWTEXT_NOISE, ["noscript"]).rest;
   for (const t of NOISE_BLOCKS) s = stripBlock(s, t);
+  // 지울 때마다 위치가 바뀌므로 본문 영역은 매번 다시 잰다(각각 선형)
+  for (const t of FRAME_BLOCKS) s = stripBlock(s, t, contentAreas(s));
   return s;
 }
 
@@ -306,6 +359,13 @@ function dedupeLines(s: string): string {
 }
 
 const META_DESC_MAX = 2000;
+/** 상품 하나의 추가 속성 줄 수 상한 — 원두 스펙은 열 줄 남짓이다. 본문과 겹치는지 줄마다 찾으므로 비용도 묶는다. */
+const META_PROPS_MAX = 50;
+/**
+ * 본문 앞에 붙이는 메타의 몫 — 메타는 2만 자 상한 안에서 본문과 자리를 나눠 쓴다. 설명 셋(JSON-LD·og·description)이
+ * 다 붙으면 6천 자까지 차지해, 2만 자에 가까운 본문의 끝(흔히 스펙 표)을 상한 밖으로 밀어낸다.
+ */
+export const META_FRONT_MAX = 3000;
 
 /**
  * `<meta …>` 태그들의 속성 — 따옴표 상태를 따라가며 한 번 훑는다. 따옴표 안의 `<`·`>`(`content="산도 < 단맛"`)도
@@ -336,18 +396,45 @@ function metaContent(tags: Record<string, string>[], key: string): string {
 
 type LdNode = Record<string, unknown>;
 
-/** JSON-LD 트리에서 @type이 Product인 노드를 모두 찾는다(@graph·배열·중첩 포함). */
-function findProducts(node: unknown, out: LdNode[] = [], depth = 0): LdNode[] {
+const PRODUCT_TYPES = ["Product", "ProductGroup"];
+const isProduct = (o: LdNode): boolean => {
+  const t = o["@type"];
+  return Array.isArray(t)
+    ? t.some((x) => PRODUCT_TYPES.includes(x as string))
+    : PRODUCT_TYPES.includes(t as string);
+};
+
+/**
+ * 페이지가 내세운 상품 후보 — 최상위(배열·`@graph`·`mainEntity`)의 Product·ProductGroup만. 다른 노드 **안의** 상품
+ * (추천 `ItemList`, `isRelatedTo`·`isSimilarTo`, 묶음 상품의 `hasVariant`)은 본 상품이 아니다. 그걸 함께 앞에 붙이면
+ * 먼저 나온 값을 쓰는 규칙 파서가 연관 상품의 산지·가공으로 채운다.
+ */
+function topProducts(node: unknown, out: LdNode[] = [], depth = 0): LdNode[] {
   if (depth > 6 || !node || typeof node !== "object") return out;
   if (Array.isArray(node)) {
-    for (const n of node) findProducts(n, out, depth + 1);
+    for (const n of node) topProducts(n, out, depth + 1);
     return out;
   }
   const obj = node as LdNode;
-  const type = obj["@type"];
-  if (type === "Product" || (Array.isArray(type) && type.includes("Product"))) out.push(obj);
-  for (const v of Object.values(obj)) if (v && typeof v === "object") findProducts(v, out, depth + 1);
+  if (isProduct(obj)) out.push(obj);
+  for (const k of ["@graph", "mainEntity"]) if (obj[k]) topProducts(obj[k], out, depth + 1);
   return out;
+}
+
+/** 비교용 — 공백을 접고 대소문자를 무시한다. */
+const looseKey = (s: string): string => s.replace(/\s+/g, " ").trim().toLowerCase();
+
+/** 후보 가운데 본 상품 하나 — 이름이 og:title과 겹치는 것, 없으면 처음 것. */
+function mainProduct(products: LdNode[], title: string): LdNode | undefined {
+  const t = looseKey(title);
+  if (t) {
+    const hit = products.find((p) => {
+      const n = looseKey(ldText(p.name));
+      return n !== "" && (t.includes(n) || n.includes(t));
+    });
+    if (hit) return hit;
+  }
+  return products[0];
 }
 
 /** JSON-LD 값을 한 줄 글자로 — 문자열·숫자, 배열(`"value": ["Bourbon", "Caturra"]`)은 쉼표로 잇고,
@@ -389,32 +476,35 @@ export function pageMeta(html: string): string[] {
   const { rest, ldJson } = stripRawAndComments(html);
   const tags = metaTags(rest);
   const lines: string[] = [];
+  const products: LdNode[] = [];
   for (const block of ldJson) {
-    let data: unknown;
     try {
-      data = JSON.parse(block);
+      topProducts(JSON.parse(block), products);
     } catch (_e) {
-      continue; // 깨진 JSON-LD는 흔하다 — 본문으로 충분하므로 조용히 건너뛴다
-    }
-    for (const p of findProducts(data)) {
-      for (const v of [ldText(p.name), ldText(p.brand), ldText(p.description).slice(0, META_DESC_MAX)]) {
-        if (v) lines.push(v);
-      }
-      // schema.org는 값 하나를 배열 없이 객체로 쓰는 것도 허용한다
-      const raw = p.additionalProperty;
-      const props = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? [raw] : [];
-      for (const prop of props as LdNode[]) {
-        const k = ldText(prop?.name);
-        // 단위(unitText)를 붙여야 프롬프트의 ft→m·kg→g 환산과 규칙 파서가 숫자를 바로 읽는다
-        const v = withUnit(prop?.value, prop?.unitText);
-        if (k && v) lines.push(`${k}: ${v}`);
-      }
+      // 깨진 JSON-LD는 흔하다 — 본문으로 충분하므로 조용히 건너뛴다
     }
   }
-  for (const key of ["og:title", "og:description", "description"]) {
-    const v = metaContent(tags, key).slice(0, META_DESC_MAX);
-    if (v) lines.push(v);
+  // 짧고 정확한 구조화 값을 먼저, 긴 설명은 뒤에 — 앞에 붙일 몫(META_FRONT_MAX)이 모자라면 설명부터 밀린다
+  const descs: string[] = [];
+  const main = mainProduct(products, metaContent(tags, "og:title"));
+  if (main) {
+    for (const v of [ldText(main.name), ldText(main.brand)]) if (v) lines.push(v);
+    // schema.org는 값 하나를 배열 없이 객체로 쓰는 것도 허용한다. 개수는 외부 JSON이 정하므로 묶는다
+    const raw = main.additionalProperty;
+    const props = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? [raw] : [];
+    for (const prop of (props as LdNode[]).slice(0, META_PROPS_MAX)) {
+      const k = ldText(prop?.name);
+      // 단위(unitText)를 붙여야 프롬프트의 ft→m·kg→g 환산과 규칙 파서가 숫자를 바로 읽는다
+      const v = withUnit(prop?.value, prop?.unitText);
+      if (k && v) lines.push(`${k}: ${v}`);
+    }
+    descs.push(ldText(main.description).slice(0, META_DESC_MAX));
   }
+  const title = metaContent(tags, "og:title").slice(0, META_DESC_MAX);
+  if (title) lines.push(title);
+  for (const key of ["og:description", "description"])
+    descs.push(metaContent(tags, key).slice(0, META_DESC_MAX));
+  lines.push(...descs.filter(Boolean));
   return lines;
 }
 
@@ -425,29 +515,37 @@ export const PAGE_TEXT_MAX = 20_000;
  * /api/fetch가 돌려줄 텍스트 — 메타에만 있는 상품 정보를 앞에, 본문을 뒤에, 합쳐 `max`자 안에서. 본문에 이미 있는
  * 메타 줄은 빼고 본문은 손대지 않는다: 본문 쪽을 지우면 `Roastery` / `FRITZ` 같은 라벨-값 블록이 갈라져 규칙
  * 파서가 라벨 다음 줄을 엉뚱한 값으로 읽는다. 단 "본문에 있다"는 상한 안에 **실제로 남는** 본문 기준이다 —
- * 잘려 나갈 뒤쪽에만 있는 상품명을 메타에서 빼면 둘 다 사라진다.
+ * 잘려 나갈 뒤쪽에만 있는 상품명을 메타에서 빼면 둘 다 사라진다. 앞에 붙는 메타는 `META_FRONT_MAX`까지만 —
+ * 메타가 본문 끝의 스펙을 밀어내지 않게.
  */
 export function pageToText(html: string, max = PAGE_TEXT_MAX): string {
   const body = htmlToText(html);
   const meta = [...new Set(dedupeLines(pageMeta(html).join("\n")).split("\n"))].filter(Boolean);
-  // 본문 각 줄이 처음 온전히 끝나는 위치 — 메타 줄이 상한 안의 본문에 남는지 이 값으로 가린다
+  // 메타 줄이 상한 안의 본문에서 처음 끝나는 위치 — 줄이 통째로 같을 때만이 아니라 본문 줄 **안에** 있어도 본문에
+  // 있는 것으로 본다(og:description은 대개 본문 문단을 자르고 "…"를 붙인 것이다). 앞부분만 찾아 비용도 묶는다.
+  const head = body.slice(0, max);
   const firstEnd = new Map<string, number>();
-  let off = 0;
-  for (const l of body.split("\n")) {
-    if (!firstEnd.has(l)) firstEnd.set(l, off + l.length);
-    off += l.length + 1;
+  for (const l of meta) {
+    const probe = l.replace(/\s*(?:\.{3}|…)$/, "").slice(0, 120);
+    const at = probe ? head.indexOf(probe) : -1;
+    if (at >= 0) firstEnd.set(l, at + probe.length);
   }
   // 앞에 둘 메타: 본문에 없는 줄에서 시작해, 앞에 붙는 길이만큼 본문이 밀려 잘려 나갈 줄을 하나씩 더한다.
-  // 더할수록 본문이 더 밀릴 뿐이라(단조) 끝에서부터 한 번 훑으면 고정점에 닿는다.
-  const front = new Set(meta.filter((l) => !firstEnd.has(l)));
-  let metaLen = [...front].reduce((n, l) => n + l.length + 1, 0);
+  // 더할수록 본문이 더 밀릴 뿐이라(단조) 끝에서부터 한 번 훑으면 고정점에 닿는다. 몫을 넘는 줄은 건너뛴다.
+  const front = new Set<string>();
+  let metaLen = 0;
+  const take = (l: string) => {
+    if (metaLen + l.length + 1 > META_FRONT_MAX) return;
+    front.add(l);
+    metaLen += l.length + 1;
+  };
+  for (const l of meta) if (!firstEnd.has(l)) take(l);
   const inBody = meta
     .filter((l) => firstEnd.has(l))
     .sort((x, y) => (firstEnd.get(y) ?? 0) - (firstEnd.get(x) ?? 0));
   for (const l of inBody) {
     if ((firstEnd.get(l) ?? 0) <= max - metaLen) break;
-    front.add(l);
-    metaLen += l.length + 1;
+    take(l);
   }
   return [...meta.filter((l) => front.has(l)), body].filter(Boolean).join("\n").slice(0, max);
 }
