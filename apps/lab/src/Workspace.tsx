@@ -17,7 +17,7 @@ import QrCard from "./components/QrCard";
 import ReviewStepper from "./components/ReviewStepper";
 import { api } from "./lib/api";
 import { insertByPriority, loadDesign, saveDesign } from "./lib/design";
-import { capitalizeNoteSegments, dotToIso, download, isoToDot, withUnit } from "./lib/format";
+import { capitalizeNoteSegments, dotToIso, download, isoOffset, isoToDot, withUnit } from "./lib/format";
 import { geminiExtract } from "./lib/gemini";
 import { collectMyNotes } from "./lib/suggest";
 import { type BeanPublicRow, emptyForm, type FormKey, type FormState, type StatusLine } from "./types";
@@ -114,6 +114,10 @@ export default function Workspace({
   const [verify, setVerify] = useState<{ text: string; cls: string }>({ text: "", cls: "" });
   // 인쇄용 QR 모듈 크기(도트 수) — 라벨과 같은 도트 격자를 쓴다
   const [qrDots, setQrDots] = useState(3);
+  // 라벨 출력 시점 소분 정보 — DB에 저장하지 않고 라벨 도안·출력에만 쓴다(#112).
+  // 패키징일(소분일)은 오늘이 기본값이고, 소분 용량은 라벨 출력 시 필수 입력이다.
+  const [printWeight, setPrintWeight] = useState("");
+  const [printPackDate, setPrintPackDate] = useState(() => isoOffset(0));
   // AI가 채운 필드 — 검증 스텝에서 "확인이 필요한 자리"로 표시하고, 사용자가 손대면 지운다
   const [aiFilled, setAiFilled] = useState<Set<FormKey>>(new Set());
   // 인테이크(링크 붙여넣기)를 지나 검증 단계에 들어섰는지
@@ -195,9 +199,9 @@ export default function Workspace({
       ALTITUDE: withUnit(form.ALTITUDE, "m"),
       HARVEST: form.HARVEST.trim(),
       ROAST_DATE: isoToDot(form.ROAST_DATE),
-      // 퇴역(#112) — UI에서 편집하지 않으므로 옛 원두에서 불러온 원문을 변환 없이 그대로 통과시킨다.
-      PACKAGE_DATE: form.PACKAGE_DATE,
-      NET_WEIGHT: form.NET_WEIGHT,
+      // 퇴역(#112) — 원두 폼에서 편집하지 않으므로 옛 원두에서 불러온 원문을 그대로 통과시킨다.
+      PACKAGE_DATE: form.PACKAGE_DATE.trim(),
+      NET_WEIGHT: form.NET_WEIGHT.trim(),
       AGTRON: form.AGTRON.trim(),
       TASTING_NOTE: form.TASTING_NOTE.trim(),
       MEMO: form.MEMO.trim(),
@@ -206,7 +210,37 @@ export default function Workspace({
     [form, roasteryUpper, currentKey],
   );
 
-  const label = useMemo(() => buildLabelSVG(row, design, logo.dataUrl), [row, design, logo.dataUrl]);
+  // 라벨 렌더 전용 행 — 원두 정보(row)에 인쇄 시점 소분 용량·소분일을 얹는다(DB 저장 대상 아님, #112)
+  const labelRow = useMemo(
+    () => ({
+      ...row,
+      NET_WEIGHT: withUnit(printWeight, "g"),
+      PACKAGE_DATE: isoToDot(printPackDate),
+    }),
+    [row, printWeight, printPackDate],
+  );
+  const labelForm = useMemo<FormState>(
+    () => ({ ...form, NET_WEIGHT: printWeight, PACKAGE_DATE: printPackDate }),
+    [form, printWeight, printPackDate],
+  );
+  const label = useMemo(
+    () => buildLabelSVG(labelRow, design, logo.dataUrl),
+    [labelRow, design, logo.dataUrl],
+  );
+
+  const updatePrintWeight = useCallback(
+    (value: string) => {
+      setPrintWeight(value);
+      const nowHas = !!value.trim();
+      setDesign((d) => {
+        if (!nowHas) return { ...d, specFields: d.specFields.filter((k) => k !== "NET_WEIGHT") };
+        if (!d.specFields.includes("NET_WEIGHT"))
+          return { ...d, specFields: insertByPriority(d.specFields, "NET_WEIGHT") };
+        return d;
+      });
+    },
+    [setDesign],
+  );
 
   // 인쇄용 QR 단독 — 라벨과 같은 내용(BASE_URL/KEY)·같은 도트 격자를 쓴다.
   const qr = useMemo(() => buildQrSVG(currentKey, qrDots), [currentKey, qrDots]);
@@ -461,6 +495,8 @@ export default function Workspace({
     setAiNudge(false);
     setAiQuotaLeft(null);
     setAiServiceDown(false);
+    setPrintWeight("");
+    setPrintPackDate(isoOffset(0));
     setStarted(false); // 인테이크(링크 붙여넣기)부터 다시
     setFormSeq((s) => s + 1); // 검증 스텝의 완료·건너뜀 상태 초기화
     pruneSelections(next);
@@ -510,6 +546,8 @@ export default function Workspace({
       cls: "ok",
     });
     setAiFilled(new Set()); // 저장된 값이므로 "AI가 채운 미확인 값"이 아니다
+    setPrintWeight("");
+    setPrintPackDate(isoOffset(0));
     setStarted(true); // 이미 값이 다 있으니 인테이크는 건너뛴다
     setFormSeq((s) => s + 1); // 전 스텝을 완료 상태로 다시 구성
     pruneSelections(next);
@@ -867,15 +905,19 @@ export default function Workspace({
           label={label}
           design={design}
           setDesign={setDesign}
-          form={form}
+          form={labelForm}
           pruneSelections={pruneSelections}
           currentKey={currentKey}
+          printWeight={printWeight}
+          setPrintWeight={updatePrintWeight}
+          printPackDate={printPackDate}
+          setPrintPackDate={setPrintPackDate}
           onBack={() => goStage("qr")}
         >
           <DesignCard
             design={design}
             setDesign={setDesign}
-            form={form}
+            form={labelForm}
             logo={logo}
             setLogo={setLogo}
             logosMap={logosMap}

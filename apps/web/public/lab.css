@@ -807,6 +807,16 @@ details.acc > summary {
 .label-panel-lede {
   margin: var(--sp-3) 0;
 }
+.label-split {
+  margin: var(--sp-4) 0;
+  padding: var(--sp-3) 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.label-net-need {
+  color: var(--bad);
+  margin: 0 0 var(--sp-2);
+}
 .toggles {
   display: flex;
   flex-wrap: wrap;

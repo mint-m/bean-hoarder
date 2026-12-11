@@ -261,6 +261,27 @@ test("랩: 퇴역한 용량·소분일은 새 원두엔 비어 있고, 옛 원�
   expect(created.bean.PACKAGE_DATE).toBe("");
   expect(created.bean.NET_WEIGHT).toBe("");
 
+  // ①-b 라벨 도안 화면: 소분일(PKGD)은 오늘 자동 지정, 소분 용량(NET)은 필수 입력(DB에는 저장되지 않음)
+  await page.getByRole("button", { name: /라벨 도안까지 만들기/ }).click();
+  const dlBtn = page.getByRole("button", { name: "PNG 내려받기" });
+  await expect(dlBtn).toBeDisabled();
+  await expect(page.getByText("라벨을 출력하려면 소분 용량(g)을 입력하세요.")).toBeVisible();
+  const packDateVal = await page.locator('.label-split input[type="date"]').inputValue();
+  expect(packDateVal).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  await expect(page.locator(".preview-wrap svg")).toContainText("PKGD");
+
+  await page.locator('.label-split input[placeholder="20"]').fill("20");
+  await expect(dlBtn).toBeEnabled();
+  await expect(page.locator(".preview-wrap svg")).toContainText("NET");
+  await expect(page.locator(".preview-wrap svg")).toContainText("20g");
+
+  // 인쇄 시점 입력은 DB에 저장되지 않는다
+  const afterLabel = (await (await page.request.get(`/api/bean/${newKey}`)).json()) as {
+    bean: { PACKAGE_DATE: string; NET_WEIGHT: string };
+  };
+  expect(afterLabel.bean.PACKAGE_DATE).toBe("");
+  expect(afterLabel.bean.NET_WEIGHT).toBe("");
+
   // ② 용량·소분일이 있는 옛 원두를 API로 만든 뒤 랩 편집 화면(?edit=KEY)에서 수정 저장 → 두 값 모두 보존
   const token = await page.evaluate(() => localStorage.getItem("bh_session"));
   const legacyRes = await page.request.post("/api/beans", {

@@ -7,6 +7,7 @@ import { canonicalNote, FLAVOR_NOTES, parseNotes } from "@bnhd/schema/flavor";
 // 그대로 다시 내보낸다(폼 쪽 import 경로를 바꾸지 않기 위해).
 import { BLEND_VALUE, isBlend } from "@bnhd/schema/headline";
 import { ROAST_LEVELS, roastLevelValue } from "@bnhd/schema/roast";
+import { isoOffset } from "./format";
 
 export { BLEND_VALUE, isBlend };
 
@@ -111,6 +112,9 @@ export const ROASTPOINT_OPTIONS: readonly ChipOption[] = ROAST_LEVELS.map((l) =>
 
 export const HARVEST_OPTIONS = [`${PREV_YY}/${YY}`, YY, PREV_YY];
 
+/** 라벨 출력 시점 소분 용량 추천 — 원두 DB가 아니라 라벨 인쇄 화면에서만 쓴다(#112). */
+export const WEIGHT_OPTIONS = ["15", "18", "20", "50", "100", "200"];
+
 /** 자주 쓰는 플레이버 — 누르면 콤마 목록에 덧붙는다(교체가 아니라 누적). */
 export const NOTE_OPTIONS = [
   "Jasmine",
@@ -126,6 +130,15 @@ export const NOTE_OPTIONS = [
   "Tropical",
   "Winey",
 ];
+
+/** 라벨 출력 시점 소분일(PKGD) 추천 — 기본값 오늘, 달력을 열지 않고 빠르게 바꾼다(#112). */
+export function packageDateChips(): { label: string; value: string }[] {
+  return [
+    { label: "오늘", value: isoOffset(0) },
+    { label: "어제", value: isoOffset(-1) },
+    { label: "3일 전", value: isoOffset(-3) },
+  ];
+}
 
 /** 콤마 목록에 항목을 덧붙인다 — 이미 있으면 그대로 둔다(중복 방지). */
 export function appendNote(current: string, note: string): string {

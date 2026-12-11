@@ -103,9 +103,9 @@ test("라벨은 값의 대소문자를 바꾸지 않는다 — 로스터리도 �
 
 test("빈 옵션 필드는 라벨에서 생략, 긴 텍스트는 말줄임", () => {
   const { svg } = buildLabelSVG({ KEY: "TEST26-002", ROASTERY: "R", ORIGIN: "BRAZIL" }, designFor("40x20"));
-  assert.ok(!svg.includes("PROC")); // 스펙 값 없음 → 셀 생략 (옵션 스펙만 해당)
+  assert.ok(!svg.includes("NET")); // 스펙 값 없음 → 셀 생략 (옵션 스펙만 해당)
   assert.ok(svg.includes("RSTD"), "로스팅일은 필수 정보라 값이 비어도 고정 푸터 라벨은 항상 인쇄된다");
-  assert.ok(!svg.includes("PKGD"), "소분일은 퇴역(#112)이라 인쇄되지 않는다");
+  assert.ok(!svg.includes("PKGD"), "소분일이 비어 있으면 PKGD 라벨은 생략된다");
   const long = buildLabelSVG(
     Object.assign({}, ROW, {
       ORIGIN: "A VERY LONG ORIGIN NAME THAT WILL NEVER FIT ON A TINY LABEL AT ALL",
@@ -169,7 +169,7 @@ test("스펙: 블렌드만 괄호 설명을 떼고 인쇄한다 (같은 카드�
 
 test("스펙 항목이 너무 많아 세로 공간을 넘치면 우선순위 낮은(나중 선택) 항목부터 자동으로 줄인다", () => {
   const d = designFor("50x30");
-  d.specFields = ["AGTRON", "PROCESS", "VARIETY", "ALTITUDE", "HARVEST"];
+  d.specFields = ["NET_WEIGHT", "AGTRON", "PROCESS", "VARIETY", "ALTITUDE", "HARVEST"];
   const row = Object.assign({}, ROW, {
     REGION: "", // 헤드라인 말줄임과 분리 — 이 테스트는 스펙 드롭 우선순위만 검증
     PROCESS: "Extended Anaerobic Natural Fermentation",
@@ -179,7 +179,7 @@ test("스펙 항목이 너무 많아 세로 공간을 넘치면 우선순위 낮
   });
   const { svg } = buildLabelSVG(row, d);
   assert.ok(!svg.includes("…"), "표시되는 항목은 말줄임 없이 전문 인쇄");
-  assert.ok(svg.includes(">RSTP<"), "우선순위 1위(로스팅 레벨)는 유지됨");
+  assert.ok(svg.includes(">NET<"), "우선순위 1위(용량)는 유지됨");
   for (const m of svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)"/g)) {
     assert.ok(+m[2] <= SIZE_SPECS["50x30"].H, `text y=${m[2]}는 라벨 높이를 넘지 않음`);
   }
@@ -220,10 +220,10 @@ test("노트 렌더링 보장: 스펙이 많아도 테이스팅 노트는 드롭
   assert.ok(svg.includes("Jasmine"), "노트 첫 항목이 라벨에 존재(생략되지 않음)");
 });
 
-test("40x20(가로형): 헤드라인이 장소·랏을 흡수하고 잔여 부제목만 표시, 로스팅일은 최하단 단독 고정", () => {
+test("40x20(가로형): 헤드라인이 장소·랏을 흡수하고 잔여 부제목만 표시, 날짜는 최하단 한 줄(2열)", () => {
   const d = designFor("40x20");
   d.subFields = ["REGION", "LOT", "WASHING_STATION"];
-  d.specFields = ["PROCESS", "AGTRON"];
+  d.specFields = ["NET_WEIGHT", "AGTRON"];
   const row = Object.assign({}, ROW, {
     REGION: "Nariño, Buesaco",
     LOT: "Sewda",
@@ -236,8 +236,10 @@ test("40x20(가로형): 헤드라인이 장소·랏을 흡수하고 잔여 부�
   assert.ok(svg.includes("Nariño"), "잔여 부제목(REGION) 표시");
   const S = SIZE_SPECS["40x20"];
   const rstd = /<text x="([\d.]+)" y="([\d.]+)"[^>]*>RSTD</.exec(svg);
-  assert.ok(rstd, "RSTD 인쇄");
-  assert.ok(!svg.includes(">PKGD<"), "PKGD는 퇴역(#112)이라 인쇄되지 않음");
+  const pkgd = /<text x="([\d.]+)" y="([\d.]+)"[^>]*>PKGD</.exec(svg);
+  assert.ok(rstd && pkgd, "RSTD·PKGD 인쇄");
+  assert.ok(Math.abs(+rstd[2] - +pkgd[2]) < 0.01, "같은 줄(y 동일)에 나란히 배치");
+  assert.ok(+pkgd[1] > +rstd[1], "PKGD가 RSTD 오른쪽 열에 위치");
   assert.ok(+rstd[2] > S.H * 0.85, "라벨 최하단에 배치");
 });
 
@@ -256,29 +258,30 @@ test("DEFAULT_DESIGN 기본값은 흑백(mono) — 2도 인쇄를 지원하지 �
   assert.equal(DEFAULT_DESIGN.colorMode, "mono");
 });
 
-test("50x60(세로형): 로스팅일이 QR 옆(좌측)에 배치되고 QR·라벨 영역을 벗어나지 않음 (소분일 미인쇄)", () => {
+test("50x60(세로형): 로스팅일·소분일이 QR 옆(좌측)에 한 줄로 촘촘하게 배치되고 QR·라벨 영역을 벗어나지 않음", () => {
   const { svg } = buildLabelSVG(ROW, designFor("50x60"));
   const S = SIZE_SPECS["50x60"];
   const rstd = /<text x="([\d.]+)" y="([\d.]+)"[^>]*>RSTD</.exec(svg);
-  assert.ok(rstd, "RSTD 라벨 인쇄");
-  assert.ok(!svg.includes(">PKGD<"), "PKGD는 인쇄되지 않음");
-  assert.ok(!svg.includes("26.07.03"), "소분일 값은 인쇄되지 않음");
+  const pkgd = /<text x="([\d.]+)" y="([\d.]+)"[^>]*>PKGD</.exec(svg);
+  assert.ok(rstd && pkgd, "RSTD·PKGD 라벨 인쇄");
+  assert.ok(Math.abs(+rstd[2] - +pkgd[2]) < 0.01, "RSTD·PKGD가 같은 줄(y 동일)에 배치");
+  assert.ok(+pkgd[1] > +rstd[1], "PKGD가 RSTD 오른쪽에 이어서 배치");
   const qrMinX = Math.min(
     ...[...svg.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="0\.3750"/g)].map((m) => +m[1]),
   );
-  const rstdVal = /<text x="([\d.]+)" y="[\d.]+"[^>]*>26\.06\.28</.exec(svg);
-  assert.ok(rstdVal && +rstdVal[1] < qrMinX, "로스팅일이 QR과 겹치지 않고 왼쪽에 위치");
+  const pkgdVal = /<text x="([\d.]+)" y="[\d.]+"[^>]*>26\.07\.03</.exec(svg);
+  assert.ok(pkgdVal && +pkgdVal[1] < qrMinX, "날짜 한 줄이 QR과 겹치지 않고 왼쪽에 위치");
   for (const m of svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)"/g)) {
     assert.ok(+m[1] >= 0 && +m[1] <= S.W, `text x=${m[1]}`);
     assert.ok(+m[2] >= 0 && +m[2] <= S.H, `text y=${m[2]}`);
   }
 });
 
-test("풀 구성: 가공·품종은 스펙 칸, 지역·랏·워싱스테이션·생산자는 부제목 줄, 용량은 퇴역", () => {
+test("풀 구성: 용량·가공·품종은 스펙 칸, 지역·랏·워싱스테이션·생산자는 부제목 줄", () => {
   const specKeys = SPEC_POOL.map(([k]) => k);
   const subKeys = SUB_POOL.map(([k]) => k);
+  assert.equal(specKeys[0], "NET_WEIGHT", "용량(NET)이 스펙 풀 1순위");
   assert.ok(specKeys.includes("PROCESS") && specKeys.includes("VARIETY"), "가공·품종이 스펙 풀에 있음");
-  assert.ok(!specKeys.includes("NET_WEIGHT"), "용량은 스펙 풀에서 퇴역(#112)");
   assert.ok(!subKeys.includes("PROCESS") && !subKeys.includes("VARIETY"), "가공·품종이 부제목 풀엔 없음");
   for (const k of ["REGION", "LOT", "WASHING_STATION", "PRODUCER"]) {
     assert.ok(subKeys.includes(k), `${k}가 부제목 풀에 있음`);
@@ -286,10 +289,6 @@ test("풀 구성: 가공·품종은 스펙 칸, 지역·랏·워싱스테이션�
   for (const k of ["LOT", "WASHING_STATION", "PRODUCER"]) {
     assert.ok(!specKeys.includes(k), `${k}가 스펙 풀엔 없음`);
   }
-  // 옛 디자인에 NET_WEIGHT가 남아 들어와도 인쇄되지 않는다
-  const legacyDesign = { ...designFor("40x20"), specFields: ["NET_WEIGHT", "PROCESS"] };
-  const { svg } = buildLabelSVG(ROW, legacyDesign);
-  assert.ok(!svg.includes(">NET<") && !svg.includes("60g"), "퇴역한 용량은 라벨에 찍히지 않는다");
 });
 
 test("노트: 콤마 항목이 한 줄에 다 안 들어가면 말줄임(…) 대신 다 들어가는 항목까지만 표시", () => {

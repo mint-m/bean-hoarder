@@ -28,11 +28,12 @@ const DOT = 0.125;
 const RED = "#e8341c";
 
 // [필드키, 라벨 인쇄 약어, 관리자 화면 표시명]
-// 로스팅일은 필수 입력 정보라 이 풀에 넣지 않고 항상 고정 위치(최하단/QR 옆)에 인쇄한다 — buildLabelSVG 참고.
-// 용량(NET_WEIGHT)·소분일(PACKAGE_DATE)은 퇴역(#112)이라 라벨에서 제외한다.
+// 로스팅일·소분일은 이 풀에 넣지 않고 고정 위치(최하단/QR 옆)에 인쇄한다 — buildLabelSVG 참고.
+// 용량(NET_WEIGHT)·소분일(PACKAGE_DATE)은 원두 DB에 저장하지 않고 라벨 출력 시점에 입력한다(#112).
 // 배열 순서 = 기본 표시 우선순위(공간이 부족할 때 뒤쪽부터 자동으로 숨겨짐) — 랩에서 사용자가 직접 재정렬 가능.
-// 우선순위 체계(#27): 가공·품종은 2순위(향미·정체성), 로스팅 레벨, 고도·수확시기는 3순위(전문 디테일).
+// 우선순위 체계(#27): 용량(NET)은 소분 라벨 필수라 1위, 가공·품종은 2순위(향미·정체성), 로스팅 레벨, 고도·수확시기는 3순위.
 export const SPEC_POOL = [
+  ["NET_WEIGHT", "NET", "용량"],
   ["PROCESS", "PROC", "가공"],
   ["VARIETY", "VAR", "품종"],
   ["AGTRON", "RSTP", "로스팅 레벨"],
@@ -169,9 +170,9 @@ export const SIZE_SPECS = {
 // 2순위(가공·품종)를 기본 노출하고, 사이즈가 커질수록 3순위(고도)까지 더한다.
 // 테이스팅 노트는 별도 토글 없이 값이 있으면 항상 표시된다(buildLabelSVG의 노트 예약 로직).
 export const SIZE_DEFAULT_FIELDS = {
-  "40x20": { subFields: ["REGION"], specFields: ["PROCESS", "VARIETY"] },
-  "50x30": { subFields: ["REGION"], specFields: ["PROCESS", "VARIETY", "AGTRON"] },
-  "50x60": { subFields: ["REGION"], specFields: ["PROCESS", "VARIETY", "AGTRON", "ALTITUDE"] },
+  "40x20": { subFields: ["REGION"], specFields: ["NET_WEIGHT", "PROCESS"] },
+  "50x30": { subFields: ["REGION"], specFields: ["NET_WEIGHT", "PROCESS", "VARIETY"] },
+  "50x60": { subFields: ["REGION"], specFields: ["NET_WEIGHT", "PROCESS", "VARIETY", "ALTITUDE"] },
 };
 
 export const DEFAULT_DESIGN = {
@@ -516,14 +517,36 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null) 
     );
   }
 
-  // 고정 푸터: 로스팅일 — 필수 정보이므로 토글 여부와 무관하게 항상 인쇄 (소분일은 퇴역 #112)
+  // 고정 푸터: 로스팅일(항상) · 소분일(인쇄 시점 입력값이 있을 때 함께 표시 — #112)
+  const pkgd = g("PACKAGE_DATE");
   if (portrait) {
-    // 카드형: QR 왼쪽 옆에 RSTD 단독 배치, QR 하단에 맞춰 정렬.
+    // 카드형: QR 왼쪽 옆에 QR 하단과 맞춰 배치. 소분일이 있으면 "RSTD26.06.29 PKGD26.07.09" 한 줄로 촘촘하게.
     const dateY = QR_Y + QR_SIZE;
-    els.push(specCell(S, S.margin, dateY, "RSTD", g("ROAST_DATE"), specValueSize, INK));
+    if (pkgd) {
+      const tightGap = 0.3,
+        pairGap = 2.2;
+      let dx = S.margin;
+      [
+        ["RSTD", g("ROAST_DATE")],
+        ["PKGD", pkgd],
+      ].forEach(([label, value], i) => {
+        if (i > 0) dx += pairGap;
+        els.push(
+          textEl(dx, dateY, label, S.specLabelSize, { factor: 0.55, maxW: 12, font: MONO, fill: INK }),
+        );
+        dx += textUnits(label) * S.specLabelSize * 0.55 + tightGap;
+        els.push(
+          textEl(dx, dateY, value, specValueSize, { factor: 0.55, maxW: 14, font: MONO, weight: "bold" }),
+        );
+        dx += textUnits(value) * specValueSize * 0.55;
+      });
+    } else {
+      els.push(specCell(S, S.margin, dateY, "RSTD", g("ROAST_DATE"), specValueSize, INK));
+    }
   } else {
-    // 가로형: 라벨 최하단에 RSTD 단독 고정
+    // 가로형: 라벨 최하단에 RSTD | PKGD 한 줄(2열), 소분일이 비어 있으면 RSTD만
     els.push(specCell(S, colX[0], BOTTOM, "RSTD", g("ROAST_DATE"), specValueSize, INK));
+    if (pkgd) els.push(specCell(S, colX[1], BOTTOM, "PKGD", pkgd, specValueSize, INK));
   }
 
   // QR 렌더: 도트 격자 스냅 좌표 (소수 4자리 유지로 누적 오차 방지)
