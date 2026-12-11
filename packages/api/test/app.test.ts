@@ -609,6 +609,36 @@ test("AI 대행: 후보가 전부 실패하면 502 + fallback이고 예약한 �
   }
 });
 
+// 생각 토큰까지 상한에서 쓰는 모델은 200을 주고도 결과가 비거나 반쯤 끊긴다 — 사용자에게 한도 때문이라고 알리고,
+// 로그에 종료 사유·사용량을 남기며, 몫은 되돌린다(우리 상한 탓이므로).
+test("AI 대행: 출력 한도(MAX_TOKENS)로 끊긴 응답은 502 + 한도 안내, 로그에 사용량, 몫은 그대로", async () => {
+  const { remainingAiCalls } = await import("../src/lib/ai-quota");
+  const { createDb } = await import("../src/db");
+  const user = await signupUser();
+  const db = createDb(env.DB);
+  const before = await remainingAiCalls(db, user.usercode);
+  const logs: string[] = [];
+  const spy = vi.spyOn(console, "error").mockImplementation((m: unknown) => void logs.push(String(m)));
+  vi.stubGlobal("fetch", () =>
+    Promise.resolve(
+      Response.json({
+        candidates: [{ finishReason: "MAX_TOKENS" }],
+        usageMetadata: { thoughtsTokenCount: 16384 },
+      }),
+    ),
+  );
+  try {
+    const res = await extractWithKey(user.auth);
+    expect(res.status).toBe(502);
+    expect(((await res.json()) as { error: string }).error).toMatch(/출력 한도/);
+    expect(await remainingAiCalls(db, user.usercode)).toBe(before);
+    expect(logs.some((l) => l.includes("MAX_TOKENS") && l.includes("thoughtsTokenCount"))).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+    spy.mockRestore();
+  }
+});
+
 // 400은 모델이 아니라 우리가 잘못 보낸 것이다 — 후보를 바꿔도 같으므로 더 시도하지 않는다
 // (한 요청이 후보 수만큼 상위 호출을 곱해 마감 시한을 잡아먹지 않게).
 test("AI 대행: 400은 다음 후보로 넘어가지 않는다", async () => {

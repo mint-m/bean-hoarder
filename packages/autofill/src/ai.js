@@ -31,11 +31,14 @@ export const AI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/mod
 export const AI_MAX_CHARS = 30000;
 
 /**
- * 출력 토큰 상한 — 필드 15개짜리 JSON은 1,000토큰 안팎이다. 본문에 "긴 글을 써라" 같은 지시를
- * 심어 이 창구를 범용 생성기로 쓰려 해도 한 번에 나올 수 있는 양을 여기서 묶는다(비용 상한이기도 하다).
- * 생각(thinking) 토큰을 함께 세는 모델이 있어 넉넉히 잡았다.
+ * 출력 토큰 상한 — 필드 15개짜리 JSON은 1,000토큰 안팎이지만, 생각(thinking)을 켠 모델은 생각한 토큰도 이 상한에서
+ * 함께 쓴다. 2만 자 페이지를 읽다 생각이 길어지면 JSON을 쓰기도 전에 상한에 닿아(`MAX_TOKENS`) 인식이 통째로 실패하고,
+ * `temperature: 0`이라 다시 해도 같다. 그래서 생각 몫까지 넉넉히 둔다. 범용 생성기 악용은 이 상한이 아니라
+ * 응답 스키마·허용 키·값 길이 상한(AI_VALUE_MAX)이 막는다 — 길게 써도 폼에 남는 건 필드 15개 × 1,000자다.
+ * (`thinkingConfig`로 생각을 끄는 쪽은 모델마다 받는 값이 달라, 맞지 않으면 400 — 후보를 넘기지 않는 오류 — 으로
+ * 기능 전체가 죽는다. 실제 키로 재기 전에는 넣지 않는다.)
  */
-export const AI_MAX_OUTPUT_TOKENS = 4096;
+export const AI_MAX_OUTPUT_TOKENS = 16384;
 
 /**
  * 값 하나의 길이 상한 — 저장 상한(@bnhd/schema MAX_FIELD_LEN)과 같다. 어차피 저장되지 않을 길이를
@@ -213,7 +216,12 @@ export function aiRequestBody(text) {
  * @throws 모델이 아무것도 돌려주지 않았거나 JSON이 아닐 때 — 호출부가 사용자에게 안내한다.
  */
 export function parseAiResponse(body) {
-  const raw = body?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+  const cand = body?.candidates?.[0];
+  // 상한에 닿아 끊긴 응답 — 빈 응답이든 반쯤 쓴 JSON이든 "다시 시도"로는 풀리지 않는다(temperature 0)
+  if (cand?.finishReason === "MAX_TOKENS") {
+    throw new Error("AI가 출력 한도에 닿아 결과를 끝까지 쓰지 못했습니다 — 상품 정보 부분만 붙여넣어 보세요");
+  }
+  const raw = cand?.content?.parts?.[0]?.text || "";
   if (!raw) throw new Error("AI가 결과를 반환하지 않았습니다 (안전 필터 또는 빈 응답)");
   let parsed;
   try {

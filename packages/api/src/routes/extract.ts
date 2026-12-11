@@ -76,14 +76,29 @@ export async function extractWithAi(c: Context<AppEnv>): Promise<Response> {
       });
       const body = (await res.json().catch(() => null)) as {
         error?: { message?: string };
-        candidates?: unknown;
+        candidates?: Array<{ finishReason?: string }>;
+        usageMetadata?: unknown;
       } | null;
-      if (res.ok) return json({ ok: true, fields: parseAiResponse(body), remaining });
+      if (res.ok) {
+        try {
+          return json({ ok: true, fields: parseAiResponse(body), remaining });
+        } catch (e) {
+          // 200인데 못 읽은 응답 — 종료 사유와 토큰 사용량(생각 토큰 포함)을 남겨야 상한·필터 중 무엇인지 가린다
+          lastError = (e as Error).message;
+          logAi("상위 응답 해석 실패", {
+            model,
+            error: lastError,
+            finishReason: body?.candidates?.[0]?.finishReason,
+            usage: body?.usageMetadata,
+          });
+          break;
+        }
+      }
       lastError = body?.error?.message || `HTTP ${res.status}`;
       logAi("상위 모델 호출 실패", { model, status: res.status, error: lastError });
       if (!shouldTryNextModel(res.status)) break;
     } catch (e) {
-      // 네트워크 끊김·마감 시한 초과·응답 해석 실패 — 후보를 바꿔도 같을 가능성이 높아 여기서 멈춘다
+      // 네트워크 끊김·마감 시한 초과 — 후보를 바꿔도 같을 가능성이 높아 여기서 멈춘다
       lastError = (e as Error).message;
       logAi("상위 모델 호출 중 예외", { model, error: lastError });
       break;

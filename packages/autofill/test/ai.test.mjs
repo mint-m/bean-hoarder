@@ -136,7 +136,20 @@ test("해석: 빈 응답과 JSON이 아닌 응답은 사용자에게 알릴 오�
 test("악용 방지: 출력 토큰 상한이 요청에 실린다 — 범용 생성기로 쓸 수 있는 양을 묶는다", () => {
   const cfg = aiRequestBody("x").generationConfig;
   assert.equal(cfg.maxOutputTokens, AI_MAX_OUTPUT_TOKENS);
-  assert.ok(AI_MAX_OUTPUT_TOKENS > 0 && AI_MAX_OUTPUT_TOKENS <= 8192);
+  assert.ok(AI_MAX_OUTPUT_TOKENS > 0 && AI_MAX_OUTPUT_TOKENS <= 32768);
+});
+
+test("상한: 생각 토큰을 함께 세는 모델도 JSON까지 쓸 몫이 남는다 — 4096이면 긴 페이지에서 생각만 하다 끊긴다", () => {
+  assert.ok(AI_MAX_OUTPUT_TOKENS >= 16384);
+});
+
+test("해석: 출력 한도에 닿아 끊긴 응답은 '다시 시도'가 아니라 한도 때문이라고 알린다", () => {
+  for (const content of [undefined, { parts: [{ text: '{"ORIGIN":"ETHI' }] }]) {
+    assert.throws(
+      () => parseAiResponse({ candidates: [{ finishReason: "MAX_TOKENS", content }] }),
+      /출력 한도/,
+    );
+  }
 });
 
 test("악용 방지: 값 길이 상한은 저장 상한과 같다", () => {
