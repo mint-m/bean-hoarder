@@ -270,10 +270,11 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
   };
   /** 이 커밋에 찍힌 AI Review의 최신 상태 — 없거나 읽지 못하면 null */
   const currentState = async () => {
-    const res = await gh(`/commits/${headSha}/statuses?per_page=100`);
+    // 결합 status는 컨텍스트마다 최신 하나씩만 준다 — 이력 목록은 100건을 넘으면 첫 쪽에서 밀려난다
+    const res = await gh(`/commits/${headSha}/status`);
     if (!res.ok) return null;
-    const list = await res.json().catch(() => []);
-    return list.find((s) => s.context === STATUS_CONTEXT)?.state ?? null; // 최신이 먼저 온다
+    const combined = await res.json().catch(() => ({}));
+    return (combined.statuses || []).find((s) => s.context === STATUS_CONTEXT)?.state ?? null;
   };
   // 스레드 이벤트의 재계산은 라운드가 이미 판정한(success·failure) 커밋만 고쳐 쓴다 — 아직 안 봤거나(없음)
   // 보는 중(pending)·보다 실패한(error) 커밋을 열린 지적이 없다는 이유로 success로 덮으면 안 본 코드가 통과한다
@@ -368,15 +369,43 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
       return { text: blocks.join("\n\n"), loaded: loadedPaths.size, loadedPaths };
     };
     const fileBodies = (paths, limit) => loadBodies(paths, limit).text;
+    // 한도에 다 안 들어가는 파일 묶음은 여러 번에 나눠 싣는다 — 한 번에 몰면 뒤 파일이 말없이 빠져, 고친
+    // 지적이 재확인에서 영영 빠지거나 검증 없이 올라간다. 혼자서 한도를 넘는 파일만 끝내 못 싣는다.
+    const bodyBatches = (paths) => {
+      const batches = [];
+      let rest = [...new Set(paths.filter(Boolean))];
+      while (rest.length) {
+        const b = loadBodies(rest);
+        if (!b.loaded) break;
+        batches.push(b);
+        rest = rest.filter((p) => !b.loadedPaths.has(p));
+      }
+      return batches;
+    };
 
-    const shared = { env, pr, prNumber, headSha, rules, now, log, warn, repo, tree, fileBodies, loadBodies };
+    const shared = {
+      env,
+      pr,
+      prNumber,
+      headSha,
+      rules,
+      now,
+      log,
+      warn,
+      repo,
+      tree,
+      fileBodies,
+      loadBodies,
+      bodyBatches,
+    };
     const io = { gh, post, loadThreads, closeThread, setStatus, refreshStatus, failOn };
     if (mode === "discuss") return await discuss({ ...shared, ...io, gemini });
     return await reviewRound({ ...shared, ...io, gemini, mode, reviews, history });
   } catch (err) {
     const msg = (err?.message || String(err)).replace(/\r?\n/g, " ");
-    // 대화 실패는 커밋 상태와 무관하다. 리뷰 실패는 status error로 드러낸다 — PR에 보이고 에이전트도 읽는다.
-    if (mode !== "discuss") {
+    // 리뷰 실패만 status error로 드러낸다 — PR에 보이고 에이전트도 읽는다. 대화·재계산(status)의 실패는
+    // 이미 판정된 커밋의 status를 덮지 않는다: error로 덮이면 재계산이 판정 전으로 보고 다시 고치지 않는다.
+    if (mode !== "discuss" && mode !== "status") {
       await setStatus("error", `리뷰 실패 — /gemini review로 다시: ${msg}`).catch(() => {});
     }
     log(`::warning title=AI PR Review 실패::${msg}`);
@@ -634,18 +663,19 @@ async function reviewRound(c) {
   // 코드를 못 가져왔으면 재확인할 수 없다 — 그대로 검토 표식을 남기면 다음 증분이 그 파일을 안 건드리는 한
   // 고쳐진 지적이 다시는 재확인되지 않는다
   if (candidates.length && !tree) throw new Error("커밋을 가져오지 못해 열린 지적을 재확인할 수 없음");
-  const recheckBodies = candidates.length ? loadBodies([...new Set(candidates.map((t) => t.path))]) : null;
+  const recheckBatches = candidates.length ? c.bodyBatches(candidates.map((t) => t.path)) : [];
   // 코드를 실은 파일의 지적만 재확인한다 — 크기 한도로 빠진 파일은 코드 없이 "고쳐짐"으로 닫힐 수 있다
-  const targets = candidates.filter((t) => recheckBodies?.loadedPaths.has(t.path));
-  if (candidates.length > targets.length) {
-    log(`🔄 코드를 싣지 못해 재확인에서 뺀 지적 ${candidates.length - targets.length}건 — 열어 둡니다`);
+  const recheckable = candidates.filter((t) => recheckBatches.some((b) => b.loadedPaths.has(t.path)));
+  if (candidates.length > recheckable.length) {
+    log(`🔄 코드를 싣지 못해 재확인에서 뺀 지적 ${candidates.length - recheckable.length}건 — 열어 둡니다`);
   }
   // push든 명령이든 고쳐진 것부터 닫고 시작한다(첫 라운드에는 대상이 없다)
-  if (targets.length) {
+  for (const batch of recheckBatches) {
+    const targets = recheckable.filter((t) => batch.loadedPaths.has(t.path));
     const res = await gemini.ask(
       recheckPrompt({
         targets,
-        fileBodies: recheckBodies.text,
+        fileBodies: batch.text,
         range: range || headSha.slice(0, 7),
       }),
       RECHECK_SCHEMA,
@@ -668,8 +698,8 @@ async function reviewRound(c) {
       t.closed = true;
       fixed.push({ ...t, reason }); // 본문의 "해결 확인" 목록이 사유를 적는다
     }
-    log(`🔄 재확인 ${targets.length}건 — 해결 ${fixed.length}`);
   }
+  if (recheckable.length) log(`🔄 재확인 ${recheckable.length}건 — 해결 ${fixed.length}`);
 
   // ── 리뷰 ──────────────────────────────────────────────────
   const open = threads.filter((t) => !t.closed);
@@ -741,32 +771,36 @@ async function reviewRound(c) {
 
   // ── 검증 ──────────────────────────────────────────────────
   let refutedCount = 0;
-  const cited = findings.length
-    ? loadBodies([...new Set(findings.map((f) => f.file).filter(Boolean))])
-    : null;
-  if (cited && !cited.loaded) {
+  const verifyBatches = findings.length ? c.bodyBatches(findings.map((f) => f.file)) : [];
+  if (findings.length && !verifyBatches.length) {
     log("🔬 지적한 파일을 하나도 싣지 못해 검증을 건너뜁니다 — 코드 없이 폐기하지 않습니다.");
   }
   // 코드를 실은 파일의 지적만 검증한다 — 나머지는 그대로 둔다(코드 없이 폐기·버튼 부여를 하지 않게)
-  const verifiable = cited?.loaded ? findings.filter((f) => cited.loadedPaths.has(f.file)) : [];
-  const unverifiable = findings.filter((f) => !verifiable.includes(f));
-  if (verifiable.length) {
+  const checked = [];
+  const kept = [];
+  for (const batch of verifyBatches) {
+    const subset = findings.filter((f) => batch.loadedPaths.has(f.file));
+    checked.push(...subset);
     const res = await gemini.ask(
-      verifyPrompt({ rules, findings: verifiable, fileBodies: cited.text }),
+      verifyPrompt({ rules, findings: subset, fileBodies: batch.text }),
       VERIFY_SCHEMA,
-      "검증",
+      `검증 ${subset.length}건`,
       {
         limit: 2, // 쿼터가 말랐으면 아래로 더 내려가 봐야 같은 답이다
       },
     );
     if (res.json?.checks?.length) {
-      const v = applyVerification(verifiable, res.json.checks);
-      findings = dropNits([...v.kept, ...unverifiable]);
-      refutedCount = v.refuted;
-      log(`🔬 검증 — 유지 ${findings.length} · 폐기 ${refutedCount}`);
+      const v = applyVerification(subset, res.json.checks);
+      kept.push(...v.kept);
+      refutedCount += v.refuted;
     } else {
+      kept.push(...subset);
       log("🔬 검증 결과가 없어 1차 지적을 그대로 씁니다(수정 제안 버튼은 달지 않습니다).");
     }
+  }
+  if (checked.length) {
+    findings = dropNits([...kept, ...findings.filter((f) => !checked.includes(f))]);
+    log(`🔬 검증 — 유지 ${findings.length} · 폐기 ${refutedCount}`);
   }
 
   // ── 중복 제거·배치 ─────────────────────────────────────────

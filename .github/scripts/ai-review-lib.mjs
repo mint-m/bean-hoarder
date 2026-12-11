@@ -16,6 +16,7 @@ export const BOT_SIGNATURE = "<!-- ai-pr-review-bot -->";
 export const FINDING_TAG = (sig, sev) => `<!-- ai-finding:${sig}${sev ? ` sev=${sev}` : ""} -->`;
 // sev는 선택 — 이 표식을 도입하기 전의 코멘트(`<!-- ai-finding:abc… -->`)도 같은 정규식으로 읽힌다
 export const FINDING_TAG_RE = /<!-- ai-finding:([0-9a-f]{12})(?: sev=([a-z]+))? -->/g;
+const FINDING_TAIL_RE = /<!-- ai-finding:([0-9a-f]{12})(?: sev=([a-z]+))? -->\s*$/;
 /** 라운드가 검토를 마친 커밋 — 다음 push는 여기서부터의 증분만 본다 */
 export const REVIEWED_TAG = (sha) => `<!-- ai-reviewed:${sha} -->`;
 // 표식은 본문 맨 끝에 붙는다 — 끝에 고정해, 요약·답글이 인용한 표식을 진짜로 읽지 않게
@@ -32,7 +33,8 @@ export const CLOSED_FALLBACK_TAG = "<!-- ai-closed -->";
 const CLOSED_TAG_RE = /<!-- ai-closed -->\s*$/;
 /** 봇이 스레드 대화에 단 답글 — 스레드당 왕복 횟수를 세는 데 쓴다 */
 export const REPLY_TAG = "<!-- ai-reply -->";
-const REPLY_TAG_RE = /<!-- ai-reply -->/;
+// 대화 답글의 꼬리표(수긍이면 그 뒤에 수긍·닫힘 표식이 붙는다) — 끝에 고정해 해결 답글 속 인용을 세지 않게
+const REPLY_TAG_RE = /<!-- ai-reply -->(?:\s*<!-- ai-(?:conceded|closed) -->)*\s*$/;
 
 /** 커밋 status의 context — 사람과 에이전트가 "리뷰 루프가 수렴했는가"를 여기서 읽는다 */
 export const STATUS_CONTEXT = "AI Review";
@@ -362,12 +364,14 @@ export function botThreads(nodes) {
     const comments = n.comments?.nodes || [];
     const head = comments[0];
     if (!head || !isBotLogin(head.author?.login)) continue;
-    // 꼬리표는 본문 맨 끝에 붙는다 — 설명·수정안이 표식을 인용해도 마지막 것을 읽는다
-    const m = [...String(head.body || "").matchAll(FINDING_TAG_RE)].at(-1);
+    // 꼬리표는 본문 맨 끝에 붙는다 — 끝에 있는 것만 읽어, 설명이 인용한 표식이나 같은 계정의 다른
+    // 워크플로가 본문 중간에 적은 표식을 지적으로 오인하지 않는다
+    const m = String(head.body || "").match(FINDING_TAIL_RE);
     if (!m) continue;
     const badge = String(head.body).match(BADGE_RE);
     const botReplies = comments.slice(1).filter((c) => isBotLogin(c.author?.login));
-    const cat = String(head.body).match(/^\*\*[^*]+\*\* · _([^_]+)_/m);
+    // 분류에 밑줄이 들어갈 수 있다(test_gap) — 닫는 _ 뒤의 구분자(" ·" 또는 줄 끝)까지 읽는다
+    const cat = String(head.body).match(/^\*\*[^*]+\*\* · _(.+?)_(?: ·|$)/m);
     out.push({
       threadId: n.id,
       commentId: head.databaseId,
