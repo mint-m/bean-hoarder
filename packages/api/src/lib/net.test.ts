@@ -440,3 +440,17 @@ test("htmlToText: iframe·noscript가 서로의 안에 문구로 들어 있어�
     "에티오피아 게뎁",
   );
 });
+
+test("htmlToText·pageMeta: 시작 태그 속성 따옴표 안의 `>`를 태그 끝으로 읽지 않는다", () => {
+  assert.deepEqual(
+    pageMeta(
+      '<script type="application/ld+json" data-info="a>b">{"@type":"Product","name":"케냐 AA"}</script>',
+    ),
+    ["케냐 AA"],
+  );
+  assert.equal(htmlToText('<iframe title="a>b">대체 문구</iframe><h1>케냐 AA</h1>'), "케냐 AA");
+  assert.equal(
+    htmlToText("<nav data-x=\"a>b\">메뉴</nav><h1>케냐 AA</h1><svg aria-label='x>y'/>"),
+    "케냐 AA",
+  );
+});

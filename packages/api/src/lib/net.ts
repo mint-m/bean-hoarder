@@ -95,6 +95,20 @@ function findClose(low: string, tag: string, from: number): number {
   return -1;
 }
 
+/** 시작 태그 `<tag …>`의 끝 `>` 위치 — 따옴표 안의 `>`(`data-x="a>b"`)는 건너뛴다. 없으면 -1.
+ * 닫히지 않은 따옴표면 끝까지 가서 -1이 되고, 부르는 쪽이 그 종류를 더 찾지 않으므로 선형이 유지된다. */
+function tagEnd(s: string, i: number): number {
+  let q = "";
+  for (let j = i; j < s.length; j++) {
+    const c = s[j];
+    if (q) {
+      if (c === q) q = "";
+    } else if (c === '"' || c === "'") q = c;
+    else if (c === ">") return j;
+  }
+  return -1;
+}
+
 /** `from`부터 이름 경계가 맞는 `<tag`의 위치, 없으면 -1. */
 function findOpen(low: string, tag: string, from: number): number {
   const needle = `<${tag}`;
@@ -125,7 +139,7 @@ function stripBlock(s: string, tag: string): string {
   };
   while (nextOpen >= 0) {
     const i = nextOpen;
-    const gt = low.indexOf(">", i);
+    const gt = tagEnd(low, i);
     if (gt < 0) break;
     let end = -1;
     if (selfClosed(gt)) end = gt + 1;
@@ -137,7 +151,7 @@ function stripBlock(s: string, tag: string): string {
         const c = closeAfter(cur);
         if (c < 0) break;
         if (nextOpen >= 0 && nextOpen < c) {
-          const g = low.indexOf(">", nextOpen);
+          const g = tagEnd(low, nextOpen);
           if (g < 0) break;
           if (!selfClosed(g)) depth++;
           cur = g + 1;
@@ -204,7 +218,7 @@ function stripRawAndComments(
       end = c + 3;
     } else {
       const tag = kind.slice(1);
-      const gt = low.indexOf(">", i);
+      const gt = tagEnd(low, i);
       const close = gt < 0 ? -1 : findClose(low, tag, gt + 1);
       const closeGt = close < 0 ? -1 : low.indexOf(">", close);
       if (closeGt < 0) {
