@@ -443,7 +443,7 @@ export function computeStatus(threads, failOn = "medium") {
   if (blocking.length) {
     return {
       state: "failure",
-      description: `열린 지적 ${open.length}건 — ${failOn.toUpperCase()} 이상 ${blocking.length}건. 고치고 push하거나, 틀린 지적이면 스레드를 resolve`,
+      description: `열린 지적 ${open.length}건 — ${failOn.toUpperCase()} 이상 ${blocking.length}건. 고치고 push하거나, 틀린 지적이면 resolve 후 /gemini status`,
     };
   }
   return {
@@ -1000,7 +1000,7 @@ export function renderFinding(f) {
   // 검증 근거는 읽는 사람이 판단을 뒤집을 수 있게 남긴다 — 봇의 판정을 믿으라는 게 아니다.
   if (f.verifiedWhy) out.push(`\n> 검증: ${f.verifiedWhy}`);
   out.push(
-    "\n<sub>고쳤으면 push — 다음 라운드가 확인하고 닫습니다. 동의하지 않으면 이 스레드에 이유를 답하세요 — 봇이 코드를 다시 보고 수긍·하향·유지 중 하나로 답합니다. 사람이 resolve해도 닫힙니다.</sub>",
+    "\n<sub>고쳤으면 push — 다음 라운드가 확인하고 닫습니다. 동의하지 않으면 이 스레드에 이유를 답하세요 — 봇이 코드를 다시 보고 수긍·하향·유지 중 하나로 답합니다. 사람이 resolve한 뒤 `/gemini status`로도 닫힙니다.</sub>",
   );
   out.push(`\n${FINDING_TAG(fingerprint(f), sevKey(f.severity))}`);
   return out.join("\n");
