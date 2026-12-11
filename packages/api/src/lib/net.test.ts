@@ -583,3 +583,77 @@ test("pageToText: 본문 문단을 줄인 og:description(…)은 본문에 있�
   const html = `<meta property="og:description" content="${para.slice(0, 40)}…"><h1>게뎁 워시드</h1><p>${para}</p>`;
   assert.equal(pageToText(html), `게뎁 워시드\n${para}`);
 });
+
+test("pageToText: 앞부분만 본문과 같은 긴 메타는 뒤의 고유 스펙까지 지키고, 상한에 걸리는 끝 위치도 정확히 잰다", () => {
+  const intro = "가".repeat(120);
+  const ld = `<script type="application/ld+json">{"@type":"Product","description":"${intro} 품종: 74158"}</script>`;
+  assert.ok(pageToText(`${ld}<p>${intro}</p>`).includes("품종: 74158"));
+  const desc = `${intro} 품종: 74158`;
+  const edge = `<meta name="description" content="${desc}"><p>${"나".repeat(875)}</p><p>${desc}</p>`;
+  assert.ok(pageToText(edge, 1000).includes("74158"));
+});
+
+test("pageToText: 짧은 메타(브랜드)가 본문 단어 안에 들어 있다고 본문에 있는 것으로 보지 않는다", () => {
+  const ld = (brand: string) =>
+    `<script type="application/ld+json">{"@type":"Product","name":"에티오피아 게뎁","brand":{"name":"${brand}"}}</script>`;
+  assert.ok(
+    pageToText(`${ld("PRO")}<h1>에티오피아 게뎁</h1><div>PROCESS: Washed</div>`)
+      .split("\n")
+      .includes("PRO"),
+  );
+  assert.ok(
+    pageToText(`${ld("EST")}<h1>에티오피아 게뎁</h1><div>HARVEST: 2025</div>`)
+      .split("\n")
+      .includes("EST"),
+  );
+  // 단어로 온전히 있으면 본문에 있는 것으로 본다
+  assert.ok(
+    !pageToText(`${ld("PRO")}<h1>에티오피아 게뎁</h1><div>by PRO coffee</div>`)
+      .split("\n")
+      .includes("PRO"),
+  );
+});
+
+test("pageToText: 긴 설명을 앞에 붙이다 더 높은 순위의 짧은 스펙을 상한 밖으로 밀어내지 않는다", () => {
+  const filler = (n: number) => `<p>${"가".repeat(n)}</p>`;
+  const og = "설".repeat(1090);
+  const d = "디".repeat(1900);
+  const html =
+    `<script type="application/ld+json">{"@type":"Product","additionalProperty":[{"name":"Origin","value":"Ethiopia"}],"description":"${d}"}</script>` +
+    `<meta property="og:description" content="${og}">` +
+    `${filler(17999)}<div>Origin: Ethiopia</div>${filler(982)}<p>${d}</p>`;
+  const t = pageToText(html);
+  assert.ok(t.includes("Origin: Ethiopia"));
+  assert.ok(t.includes(d));
+});
+
+test("pageMeta: @id만 든 참조 스텁을 본 상품으로 고르지 않고, og:title과 가장 길게 맞는 이름을 고른다", () => {
+  const ld = (o: unknown) => `<script type="application/ld+json">${JSON.stringify(o)}</script>`;
+  const full = {
+    "@type": "Product",
+    "@id": "#p",
+    name: "에티오피아 게뎁",
+    additionalProperty: [{ name: "Origin", value: "Ethiopia" }],
+  };
+  const graph = { "@graph": [{ "@type": "WebPage", mainEntity: { "@type": "Product", "@id": "#p" } }, full] };
+  assert.ok(pageMeta(ld(graph)).includes("Origin: Ethiopia"));
+  const short = {
+    "@type": "Product",
+    name: "에티오피아",
+    additionalProperty: [{ name: "Origin", value: "Kenya" }],
+  };
+  const long = { ...full, name: "에티오피아 게뎁 워시드" };
+  const m = pageMeta(
+    `${ld([short, long])}<meta property="og:title" content="에티오피아 게뎁 워시드 | FRITZ">`,
+  );
+  assert.ok(m.includes("Origin: Ethiopia") && !m.includes("Origin: Kenya"), m.join("|"));
+});
+
+test("pageToText: 줄바꿈이 가득한 메타 설명도 한 줄로 접혀 빠르게 끝난다", () => {
+  const nl = "가\n".repeat(1000);
+  const html = `<meta property="og:description" content="${nl}"><meta name="description" content="${nl}"><p>본문</p>`;
+  const t0 = performance.now();
+  const t = pageToText(html);
+  assert.ok(performance.now() - t0 < 200);
+  assert.equal(t.split("\n").length, 2);
+});

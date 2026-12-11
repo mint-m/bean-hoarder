@@ -388,7 +388,11 @@ function metaTags(html: string): Record<string, string>[] {
 function metaContent(tags: Record<string, string>[], key: string): string {
   for (const t of tags) {
     if (t.property?.toLowerCase() !== key && t.name?.toLowerCase() !== key) continue;
-    const v = decodeEntities(t.content ?? "").trim();
+    // 공백을 접어 한 줄로 — 줄바꿈이 섞인 설명이 수천 줄로 쪼개지면 pageToText의 메타 배치가 줄 수의 세제곱이 된다.
+    // 접으면 메타는 이름·브랜드·속성(META_PROPS_MAX)·og:title·설명 셋으로 많아야 56줄이다.
+    const v = decodeEntities(t.content ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
     if (v) return v;
   }
   return "";
@@ -424,17 +428,30 @@ function topProducts(node: unknown, out: LdNode[] = [], depth = 0): LdNode[] {
 /** 비교용 — 공백을 접고 대소문자를 무시한다. */
 const looseKey = (s: string): string => s.replace(/\s+/g, " ").trim().toLowerCase();
 
-/** 후보 가운데 본 상품 하나 — 이름이 og:title과 겹치는 것, 없으면 처음 것. */
+/** 상품 노드가 실제로 담은 값의 수 — `@id`만 든 참조 스텁(`mainEntity: {"@id": "#p"}`)은 0이다. */
+const filled = (p: LdNode): number =>
+  ["name", "brand", "description", "additionalProperty"].filter((k) => p[k] != null && p[k] !== "").length;
+
+/**
+ * 후보 가운데 본 상품 하나 — 참조 스텁은 빼고, og:title과 이름이 겹치는 것 중 **가장 긴 이름**(짧은 이름은 여러 상품의
+ * 공통 앞부분일 수 있다), 동률이면 값이 많은 쪽. 겹치는 게 없으면 값이 든 첫 후보.
+ */
 function mainProduct(products: LdNode[], title: string): LdNode | undefined {
+  const real = products.filter((p) => filled(p) > 0);
   const t = looseKey(title);
+  let best: LdNode | undefined;
+  let bestLen = 0;
   if (t) {
-    const hit = products.find((p) => {
+    for (const p of real) {
       const n = looseKey(ldText(p.name));
-      return n !== "" && (t.includes(n) || n.includes(t));
-    });
-    if (hit) return hit;
+      if (!n || !(t.includes(n) || n.includes(t))) continue;
+      if (n.length > bestLen || (n.length === bestLen && best && filled(p) > filled(best))) {
+        best = p;
+        bestLen = n.length;
+      }
+    }
   }
-  return products[0];
+  return best ?? real[0];
 }
 
 /** JSON-LD 값을 한 줄 글자로 — 문자열·숫자, 배열(`"value": ["Bourbon", "Caturra"]`)은 쉼표로 잇고,
@@ -512,6 +529,24 @@ export function pageMeta(html: string): string[] {
 export const PAGE_TEXT_MAX = 20_000;
 
 /**
+ * `needle`이 `hay`에 온전히 들어 있는 첫 자리의 **끝** 위치(+1), 없으면 0. 양끝이 영숫자면 단어 중간 일치는 건너뛴다 —
+ * 브랜드 `PRO`가 본문 `PROCESS` 안에 있다고 "본문에 있다"로 보면 로스터리 이름이 사라진다.
+ */
+function findWhole(hay: string, needle: string): number {
+  if (!needle) return 0;
+  const word = /[A-Za-z0-9]/;
+  const edgeL = word.test(needle[0] ?? "");
+  const edgeR = word.test(needle[needle.length - 1] ?? "");
+  for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + 1)) {
+    const end = i + needle.length;
+    if (edgeL && word.test(hay[i - 1] ?? "")) continue;
+    if (edgeR && word.test(hay[end] ?? "")) continue;
+    return end;
+  }
+  return 0;
+}
+
+/**
  * /api/fetch가 돌려줄 텍스트 — 메타에만 있는 상품 정보를 앞에, 본문을 뒤에, 합쳐 `max`자 안에서. 본문에 이미 있는
  * 메타 줄은 빼고 본문은 손대지 않는다: 본문 쪽을 지우면 `Roastery` / `FRITZ` 같은 라벨-값 블록이 갈라져 규칙
  * 파서가 라벨 다음 줄을 엉뚱한 값으로 읽는다. 단 "본문에 있다"는 상한 안에 **실제로 남는** 본문 기준이다 —
@@ -522,30 +557,43 @@ export function pageToText(html: string, max = PAGE_TEXT_MAX): string {
   const body = htmlToText(html);
   const meta = [...new Set(dedupeLines(pageMeta(html).join("\n")).split("\n"))].filter(Boolean);
   // 메타 줄이 상한 안의 본문에서 처음 끝나는 위치 — 줄이 통째로 같을 때만이 아니라 본문 줄 **안에** 있어도 본문에
-  // 있는 것으로 본다(og:description은 대개 본문 문단을 자르고 "…"를 붙인 것이다). 앞부분만 찾아 비용도 묶는다.
+  // 있는 것으로 본다(og:description은 대개 본문 문단을 자르고 "…"를 붙인 것이다). 말줄임표만 떼고 전체를 찾는다 —
+  // 앞부분만 찾으면 뒤에 붙은 본문에 없는 스펙을 버리고, 끝 위치도 실제보다 짧게 재 상한에 걸리는 줄을 놓친다.
   const head = body.slice(0, max);
   const firstEnd = new Map<string, number>();
   for (const l of meta) {
-    const probe = l.replace(/\s*(?:\.{3}|…)$/, "").slice(0, 120);
-    const at = probe ? head.indexOf(probe) : -1;
-    if (at >= 0) firstEnd.set(l, at + probe.length);
+    const at = findWhole(head, l.replace(/\s*(?:\.{3}|…)$/, ""));
+    if (at) firstEnd.set(l, at);
   }
-  // 앞에 둘 메타: 본문에 없는 줄에서 시작해, 앞에 붙는 길이만큼 본문이 밀려 잘려 나갈 줄을 하나씩 더한다.
-  // 더할수록 본문이 더 밀릴 뿐이라(단조) 끝에서부터 한 번 훑으면 고정점에 닿는다. 몫을 넘는 줄은 건너뛴다.
+  // 앞에 둘 메타(front) — 상한 안의 본문에 남지 않는 줄을 **우선순위 순으로**(pageMeta가 짧은 구조화 값을 앞에 둔다)
+  // 하나씩 넣는다. 하나를 넣으면 본문이 그만큼 밀려 더 높은 순위의 줄이 상한 밖으로 나갈 수 있으므로, 그 줄들도 함께
+  // 넣어야 할 몫까지 합쳐 META_FRONT_MAX를 넘으면 그 줄을 포기한다 — 긴 설명이 짧은 스펙을 밀어내지 않게.
+  const rank = new Map(meta.map((l, i) => [l, i]));
   const front = new Set<string>();
+  const dropped = new Set<string>();
   let metaLen = 0;
-  const take = (l: string) => {
-    if (metaLen + l.length + 1 > META_FRONT_MAX) return;
-    front.add(l);
-    metaLen += l.length + 1;
-  };
-  for (const l of meta) if (!firstEnd.has(l)) take(l);
-  const inBody = meta
-    .filter((l) => firstEnd.has(l))
-    .sort((x, y) => (firstEnd.get(y) ?? 0) - (firstEnd.get(x) ?? 0));
-  for (const l of inBody) {
-    if ((firstEnd.get(l) ?? 0) <= max - metaLen) break;
-    take(l);
+  const pushedOut = (l: string, len: number) => !firstEnd.has(l) || (firstEnd.get(l) ?? 0) > max - len;
+  for (;;) {
+    const c = meta.find((l) => !front.has(l) && !dropped.has(l) && pushedOut(l, metaLen));
+    if (c === undefined) break;
+    const adding = [c];
+    let len = metaLen + c.length + 1;
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const l of meta) {
+        if ((rank.get(l) ?? 0) >= (rank.get(c) ?? 0)) break;
+        if (front.has(l) || dropped.has(l) || adding.includes(l) || !firstEnd.has(l) || !pushedOut(l, len))
+          continue;
+        adding.push(l);
+        len += l.length + 1;
+        grew = true;
+      }
+    }
+    if (len > META_FRONT_MAX) dropped.add(c);
+    else {
+      for (const l of adding) front.add(l);
+      metaLen = len;
+    }
   }
   return [...meta.filter((l) => front.has(l)), body].filter(Boolean).join("\n").slice(0, max);
 }
