@@ -268,8 +268,22 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
     }
     return botThreads(nodes);
   };
+  /** 이 커밋에 찍힌 AI Review의 최신 상태 — 없거나 읽지 못하면 null */
+  const currentState = async () => {
+    const res = await gh(`/commits/${headSha}/statuses?per_page=100`);
+    if (!res.ok) return null;
+    const list = await res.json().catch(() => []);
+    return list.find((s) => s.context === STATUS_CONTEXT)?.state ?? null; // 최신이 먼저 온다
+  };
+  // 스레드 이벤트의 재계산은 라운드가 이미 판정한(success·failure) 커밋만 고쳐 쓴다 — 아직 안 봤거나(없음)
+  // 보는 중(pending)·보다 실패한(error) 커밋을 열린 지적이 없다는 이유로 success로 덮으면 안 본 코드가 통과한다
   const refreshStatus = async () => {
     const status = computeStatus(await loadThreads(), failOn);
+    const cur = await currentState();
+    if (cur !== "success" && cur !== "failure") {
+      log(`📍 status를 고쳐 쓰지 않음 — 이 커밋은 아직 판정 전입니다(${cur || "없음"})`);
+      return { state: cur || "none", description: "판정 전 — 그대로 둠" };
+    }
     await setStatus(status.state, status.description);
     return status;
   };
@@ -543,8 +557,11 @@ async function discuss(c) {
     });
     if (!r.ok) warn(`⚠️ 지적 등급 수정 실패(${r.status}) — 답글만 남깁니다`);
   }
-  const status = await c.refreshStatus();
-  log(`💬 대화 ${decision} — status ${status.state}: ${status.description} · ${usageLine(gemini.usage)}`);
+  // 유지는 스레드도 등급도 바꾸지 않는다 — 다시 셀 것이 없다
+  const status = decision === "HOLD" ? null : await c.refreshStatus();
+  log(
+    `💬 대화 ${decision}${status ? ` — status ${status.state}: ${status.description}` : ""} · ${usageLine(gemini.usage)}`,
+  );
   return { mode: "discuss", decision, status, usage: gemini.usage };
 }
 
@@ -614,6 +631,9 @@ async function reviewRound(c) {
   // ── 재확인: 열린 지적이 고쳐졌는가 ──────────────────────────
   const fixed = [];
   const candidates = threads.filter((t) => !t.closed && (effectiveMode === "full" || deltaFiles.has(t.path)));
+  // 코드를 못 가져왔으면 재확인할 수 없다 — 그대로 검토 표식을 남기면 다음 증분이 그 파일을 안 건드리는 한
+  // 고쳐진 지적이 다시는 재확인되지 않는다
+  if (candidates.length && !tree) throw new Error("커밋을 가져오지 못해 열린 지적을 재확인할 수 없음");
   const recheckBodies = candidates.length ? loadBodies([...new Set(candidates.map((t) => t.path))]) : null;
   // 코드를 실은 파일의 지적만 재확인한다 — 크기 한도로 빠진 파일은 코드 없이 "고쳐짐"으로 닫힐 수 있다
   const targets = candidates.filter((t) => recheckBodies?.loadedPaths.has(t.path));
@@ -711,8 +731,12 @@ async function reviewRound(c) {
 
   // 증분 라운드의 nit은 버린다 — 고친 코드에서 다시 nit이 나와 루프가 끝나지 않는다(검증이 nit으로
   // 낮춘 것도 아래에서 한 번 더 거른다)
+  // 생성 문서·lockfile의 지적도 버린다 — 전문을 싣지 않으니 검증·재확인·대화 어디서도 닫을 수 없어
+  // 차단 스레드가 영영 남는다(그 파일들은 CI가 재생성해 대조한다)
   const dropNits = (list) =>
-    effectiveMode === "incremental" ? list.filter((f) => sevKey(f.severity) !== "nit") : list;
+    list.filter(
+      (f) => !isNoiseFile(f.file || "") && (effectiveMode !== "incremental" || sevKey(f.severity) !== "nit"),
+    );
   let findings = dropNits(Array.isArray(review.findings) ? review.findings : []);
 
   // ── 검증 ──────────────────────────────────────────────────
@@ -814,7 +838,12 @@ async function reviewRound(c) {
     // 줄 하나가 틀리면 리뷰 전체가 422 — 줄 지적을 파일 스레드로 내려 다시 올린다.
     // 파일 스레드에는 suggestion을 달 수 없으므로 앵커를 떼어 참고 코드 블록으로 바꾼다.
     warn(`⚠️ 인라인 거절(${postRes.status}) — 파일 스레드로 내립니다: ${await postRes.text()}`);
-    placed.file.push(...placed.inline.map(({ anchor: _a, ...f }) => f));
+    placed.file.push(
+      ...placed.inline.map(({ anchor: _a, ...f }) => ({
+        ...f,
+        noAnchorWhy: "줄 코멘트가 거절돼 파일 스레드라",
+      })),
+    );
     placed.inline = [];
     postRes = await post(`/pulls/${prNumber}/reviews`, {
       commit_id: headSha,

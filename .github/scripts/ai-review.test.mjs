@@ -123,6 +123,28 @@ describe("diff 밖 참조", () => {
     expect(syms).not.toContain("notExported");
   });
 
+  it("여러 줄 목록을 한 줄로 합친 diff도 이름을 읽고, 생성 문서 속 export 예시는 세지 않는다", () => {
+    const diff = [
+      "diff --git a/x.ts b/x.ts",
+      "--- a/x.ts",
+      "+++ b/x.ts",
+      "@@ -1,3 +1,1 @@",
+      "-export {",
+      "+export { alphaOne } from './y';",
+      "-  alphaOne,",
+      "-} from './y';",
+      "diff --git a/HOW_IT_WORKS.html b/HOW_IT_WORKS.html",
+      "--- a/HOW_IT_WORKS.html",
+      "+++ b/HOW_IT_WORKS.html",
+      "@@ -1 +1 @@",
+      "+export function docExample() {}",
+      "",
+    ].join("\n");
+    const syms = changedSymbols(diff);
+    expect(syms).toContain("alphaOne");
+    expect(syms).not.toContain("docExample");
+  });
+
   it("닫는 }가 문맥 줄에 남은 목록은 거기서 닫아 뒤의 export를 놓치지 않는다", () => {
     const diff = [
       "diff --git a/x.ts b/x.ts",
@@ -236,6 +258,15 @@ describe("라운드 판정", () => {
     expect(h).toEqual({ lastReviewedSha: SHA2, rounds: 2 });
   });
 
+  it("요약이 검토 표식을 인용한 미검토 라운드는 라운드로 세지 않는다 — 끝의 표식만 읽는다", () => {
+    const bot = { login: "github-actions[bot]" };
+    const h = roundHistory([
+      { user: bot, body: `요약\n${REVIEWED_TAG(SHA1)}` },
+      { user: bot, body: `요약: \`${REVIEWED_TAG(SHA2)}\` 표식을 다룬 PR\n---\n*model*` },
+    ]);
+    expect(h).toEqual({ lastReviewedSha: SHA1, rounds: 1 });
+  });
+
   it("봇이 아닌 계정이 남긴 검토 표식은 믿지 않는다 — 공개 저장소라 누구나 리뷰를 남길 수 있다", () => {
     const h = roundHistory([
       { body: REVIEWED_TAG(SHA1), user: { login: "github-actions[bot]" } },
@@ -274,6 +305,24 @@ describe("열린 지적과 status", () => {
     expect(threads).toHaveLength(2);
     expect(threads[0]).toMatchObject({ sig, severity: "high", category: "security", closed: false });
     expect(threads[1].severity).toBe("critical");
+  });
+
+  it("답글이 닫힘 표식을 인용만 했으면 닫힌 것으로 세지 않는다 — 표식은 맨 끝에 붙는다", () => {
+    const sig = "cccccccccccc";
+    const comments = (reply) => ({
+      comments: {
+        nodes: [
+          { databaseId: 1, body: `본문\n${FINDING_TAG(sig, "high")}`, author: BOT },
+          { databaseId: 2, body: reply, author: BOT },
+        ],
+      },
+    });
+    const [quoted] = botThreads([
+      node("", comments("✋ 유지 — `<!-- ai-closed -->`를 달면 닫힙니다\n<!-- ai-reply -->")),
+    ]);
+    expect(quoted.closed).toBe(false);
+    const [real] = botThreads([node("", comments(`✅ 해결\n${CLOSED_FALLBACK_TAG}\n`))]);
+    expect(real.closed).toBe(true);
   });
 
   it("본문이 다른 지적의 표식을 인용해도 맨 끝 꼬리표를 읽고, 하향도 그 꼬리표만 고친다", () => {
@@ -512,6 +561,8 @@ function fakeGitHub({ headSha = SHA1, diff = PR_DIFF } = {}) {
       gh.patched.push(Number(patch[1]));
       return json({});
     }
+    const cs = path.match(/^\/commits\/(\w+)\/statuses/);
+    if (cs && method === "GET") return json(gh.statuses.filter((x) => x.sha === cs[1]).reverse());
     const st = path.match(/^\/statuses\/(\w+)$/);
     if (st) {
       gh.statuses.push({ sha: st[1], ...body });
@@ -707,6 +758,7 @@ describe("리뷰 루프", () => {
       line: 1,
       comments: [{ databaseId: 1, body: renderFinding(HIGH) }],
     });
+    gh.statuses.push({ sha: SHA1, context: "AI Review", state: "failure" });
     const gemini = fakeGemini({});
     const r = await harness({ gh, gemini, repo: fakeRepo({}) }).go({
       EVENT_NAME: "pull_request_review_thread",
@@ -715,7 +767,23 @@ describe("리뷰 루프", () => {
     });
     expect(r.status.state).toBe("success");
     expect(gemini.calls).toEqual([]);
-    expect(gh.statuses).toEqual([expect.objectContaining({ state: "success", sha: SHA1 })]);
+    expect(gh.statuses.at(-1)).toMatchObject({ state: "success", sha: SHA1 });
+  });
+
+  it.each([
+    [null, "아직 리뷰하지 않은 커밋"],
+    ["pending", "리뷰 중인 커밋"],
+    ["error", "리뷰가 실패한 커밋"],
+  ])("스레드를 resolve해도 판정 전(%s)인 커밋의 status는 success로 덮지 않는다 — %s", async (prior) => {
+    const gh = fakeGitHub();
+    if (prior) gh.statuses.push({ sha: SHA1, context: "AI Review", state: prior });
+    const r = await harness({ gh, gemini: fakeGemini({}), repo: fakeRepo({}) }).go({
+      EVENT_NAME: "pull_request_review_thread",
+      EVENT_ACTION: "resolved",
+      GEMINI_API_KEY: "",
+    });
+    expect(r.status.state).toBe(prior || "none");
+    expect(gh.statuses.filter((x) => x.state === "success")).toEqual([]);
   });
 
   it("resolve 권한이 없어도 해결 답글로 닫혀 루프가 묶이지 않는다", async () => {
@@ -1067,6 +1135,7 @@ describe("대화 라운드", () => {
   /** medium 지적 하나에 작성자가 반박한 PR */
   const setup = (answer, { priorBotReplies = 0, severity = "medium", repoFiles } = {}) => {
     const gh = fakeGitHub();
+    gh.statuses.push({ sha: SHA1, context: "AI Review", state: "failure" }); // 라운드가 이미 판정한 커밋
     const comments = [{ databaseId: 1, body: renderFinding({ ...HIGH, severity }) }];
     for (let i = 0; i < priorBotReplies; i++) {
       comments.push({ databaseId: 10 + i, body: "반박", author: "me" });
@@ -1127,7 +1196,8 @@ describe("대화 라운드", () => {
     const r = await go();
     expect(r.decision).toBe("HOLD");
     expect(gh.patched).toEqual([]);
-    expect(r.status.state).toBe("failure");
+    expect(r.status).toBeNull(); // 유지는 다시 셀 것이 없다
+    expect(gh.statuses).toHaveLength(1);
   });
 
   it("유지하면 답글만 — 마지막 허용 답글이면 사람에게 넘긴다고 밝힌다", async () => {
@@ -1136,7 +1206,7 @@ describe("대화 라운드", () => {
       { priorBotReplies: 2 },
     );
     const r = await go();
-    expect(r).toMatchObject({ decision: "HOLD", status: { state: "failure" } });
+    expect(r).toMatchObject({ decision: "HOLD", status: null });
     expect(gh.threads[0].comments.at(-1).body).toContain("봇은 더 답하지 않습니다");
   });
 
@@ -1353,6 +1423,105 @@ describe("견고성", () => {
     const r = await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
     expect(r).toMatchObject({ posted: 1 });
     expect(gh.threads).toHaveLength(1);
+  });
+
+  it("커밋을 가져오지 못했는데 열린 지적이 있으면 재확인 없이 표식을 남기지 않고 error로 끝낸다", async () => {
+    const gh = fakeGitHub({ headSha: SHA2 });
+    gh.reviews.push({ body: REVIEWED_TAG(SHA1) });
+    gh.threads.push({
+      id: "TN",
+      isResolved: false,
+      path: HIGH.file,
+      line: 11,
+      comments: [{ databaseId: 80, body: renderFinding(HIGH) }],
+    });
+    const gemini = fakeGemini({});
+    const r = await harness({ gh, gemini, repo: fakeRepo({ [SHA1]: {} }) }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "synchronize",
+    });
+    expect(r.mode).toBe("error");
+    expect(gemini.calls).toEqual([]);
+    expect(gh.statuses.at(-1).state).toBe("error");
+  });
+
+  it("생성 문서·lockfile에 대한 지적은 올리지 않는다 — 코드를 싣지 않아 닫을 길이 없다", async () => {
+    const gh = fakeGitHub();
+    const gen = { ...HIGH, file: "package-lock.json", line: 1, description: "lockfile 미갱신" };
+    const gemini = fakeGemini({
+      review: [{ summary: "s", checklist: [], findings: [gen], verdict: "REQUEST_CHANGES" }],
+    });
+    const r = await harness({ gh, gemini, repo: fakeRepo({ [SHA1]: {} }) }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "opened",
+    });
+    expect(r).toMatchObject({ posted: 0, status: { state: "success" } });
+    expect(gemini.prompts[0]).toContain("CI가 재생성해 대조하므로");
+  });
+
+  it("인라인이 422로 거절되면 수정안은 버튼 없이 파일 스레드로 — 본문도 '수정 제안 포함'이라 하지 않는다", async () => {
+    const gh = fakeGitHub();
+    gh.rejectInline = true;
+    const withFix = { ...HIGH, fix: { start_line: 11, end_line: 11, replacement: "const b = 3;" } };
+    const gemini = fakeGemini({
+      review: [{ summary: "s", checklist: [], findings: [withFix], verdict: "REQUEST_CHANGES" }],
+      verify: [{ checks: [{ index: 0, verdict: "CONFIRMED", reason: "11행", fixOk: true }] }],
+    });
+    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "a\nb\n" } });
+    await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+    expect(gh.threads).toHaveLength(1);
+    const body = gh.threads[0].comments[0].body;
+    expect(gh.threads[0].line).toBeNull(); // 파일 스레드
+    expect(body).not.toContain("```suggestion");
+    expect(body).toContain("줄 코멘트가 거절돼 파일 스레드라");
+    expect(gh.reviews.at(-1).body).not.toContain("수정 제안 포함");
+  });
+
+  it("lockfile만 바뀐 push는 모델 없이 검토 표식을 남기고 열린 지적으로 status를 센다", async () => {
+    const gh = fakeGitHub({ headSha: SHA2 });
+    gh.reviews.push({ body: REVIEWED_TAG(SHA1) });
+    gh.threads.push({
+      id: "TL",
+      isResolved: false,
+      path: "docs/old.md",
+      line: null,
+      comments: [{ databaseId: 90, body: renderFinding({ ...LOW_FILE, severity: "medium" }) }],
+    });
+    const gemini = fakeGemini({});
+    const delta = PR_DIFF.slice(PR_DIFF.indexOf("diff --git a/package-lock.json"));
+    const repo = fakeRepo({ [SHA1]: {}, [SHA2]: {}, delta });
+    const r = await harness({ gh, gemini, repo }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "synchronize",
+    });
+    expect(gemini.calls).toEqual([]);
+    expect(gh.reviews.at(-1).body).toContain(REVIEWED_TAG(SHA2));
+    expect(r.status.state).toBe("failure"); // 열린 medium이 그대로 차단한다
+  });
+
+  it("/gemini review는 👀로 받고, 증분과 무관하게 모든 열린 지적을 재확인한다", async () => {
+    const gh = fakeGitHub({ headSha: SHA2 });
+    gh.reviews.push({ body: REVIEWED_TAG(SHA1) });
+    gh.threads.push({
+      id: "TG1",
+      isResolved: false,
+      path: "docs/old.md", // 이번 증분과 무관한 파일
+      line: null,
+      comments: [{ databaseId: 91, body: renderFinding({ ...LOW_FILE, severity: "medium" }) }],
+    });
+    const gemini = fakeGemini({
+      recheck: [{ checks: [{ index: 0, status: "FIXED", reason: "문서가 지워짐" }] }],
+      review: [{ summary: "s", findings: [], verdict: "APPROVE" }],
+    });
+    const repo = fakeRepo({ [SHA1]: {}, [SHA2]: { "docs/old.md": "x" }, delta: "" });
+    const r = await harness({ gh, gemini, repo }).go({
+      EVENT_NAME: "issue_comment",
+      EVENT_ACTION: "created",
+      TRIGGER_COMMENT_ID: "555",
+    });
+    expect(gh.calls).toContain("POST /issues/comments/555/reactions");
+    expect(r).toMatchObject({ mode: "full", fixed: 1, status: { state: "success" } });
+    expect(gemini.prompts[0]).toContain("docs/old.md");
   });
 
   it("검증 중 연결이 끊겨도 다시 물어 리뷰를 잃지 않는다", async () => {

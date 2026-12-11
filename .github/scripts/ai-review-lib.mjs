@@ -18,7 +18,8 @@ export const FINDING_TAG = (sig, sev) => `<!-- ai-finding:${sig}${sev ? ` sev=${
 export const FINDING_TAG_RE = /<!-- ai-finding:([0-9a-f]{12})(?: sev=([a-z]+))? -->/g;
 /** 라운드가 검토를 마친 커밋 — 다음 push는 여기서부터의 증분만 본다 */
 export const REVIEWED_TAG = (sha) => `<!-- ai-reviewed:${sha} -->`;
-const REVIEWED_TAG_RE = /<!-- ai-reviewed:([0-9a-f]{40}) -->/;
+// 표식은 본문 맨 끝에 붙는다 — 끝에 고정해, 요약·답글이 인용한 표식을 진짜로 읽지 않게
+const REVIEWED_TAG_RE = /<!-- ai-reviewed:([0-9a-f]{40}) -->\s*$/;
 /** 봇이 "고쳐졌다"고 확인한 답글 — 기록용이다. 닫혔는지는 GitHub의 resolve 상태가 정한다. */
 export const FIXED_TAG = (sha) => `<!-- ai-fixed:${sha} -->`;
 /** 봇이 작성자의 반박에 수긍한 답글 — 기록용 */
@@ -28,7 +29,7 @@ export const CONCEDED_TAG = "<!-- ai-conceded -->";
  * 표식만으로 닫으면 봇이 잘못 닫은 스레드를 사람이 Unresolve해도 다시 열리지 않는다.
  */
 export const CLOSED_FALLBACK_TAG = "<!-- ai-closed -->";
-const CLOSED_TAG_RE = /<!-- ai-closed -->/;
+const CLOSED_TAG_RE = /<!-- ai-closed -->\s*$/;
 /** 봇이 스레드 대화에 단 답글 — 스레드당 왕복 횟수를 세는 데 쓴다 */
 export const REPLY_TAG = "<!-- ai-reply -->";
 const REPLY_TAG_RE = /<!-- ai-reply -->/;
@@ -191,10 +192,12 @@ export function changedSymbols(diff) {
   // 재수출 목록은 여러 줄일 수 있다. 열림 상태를 들고 다음 줄로 이어 읽되 헌크가 바뀌면 버린다.
   let openList = false;
   let inHunk = false;
+  let skip = false;
   for (const line of diff.split("\n")) {
     if (line.startsWith("diff --git ")) {
       openList = false;
       inHunk = false;
+      skip = isNoiseFile((line.match(/ b\/(\S+)$/) || [])[1] || ""); // 생성 문서 속 코드 예시는 심볼이 아니다
       continue;
     }
     if (line.startsWith("@@")) {
@@ -202,22 +205,24 @@ export function changedSymbols(diff) {
       inHunk = true;
       continue;
     }
-    if (!inHunk) continue; // 파일 헤더(---/+++)
+    if (!inHunk || skip) continue; // 파일 헤더(---/+++)
     // 닫는 }가 문맥 줄에 남은 목록은 거기서 닫는다 — 안 닫으면 뒤의 export를 목록으로 삼킨다
     if (line.startsWith(" ")) {
       if (openList && line.includes("}")) openList = false;
       continue;
     }
     if (!/^[+-]/.test(line)) continue;
-    if (openList) {
-      addNames(line.slice(1));
-      if (line.includes("}")) openList = false;
-      continue;
-    }
+    // 새 목록이 먼저다 — 지운 여러 줄 목록(-export {)이 연 상태로 한 줄 목록(+export { a })을 읽으면
+    // "export { a"를 이름으로 읽어 버린다
     const open = line.match(EXPORT_OPEN_RE);
     if (open) {
       addNames(open[1]);
       openList = !open[1].includes("}");
+      continue;
+    }
+    if (openList) {
+      addNames(line.slice(1));
+      if (line.includes("}")) openList = false;
       continue;
     }
     for (const re of DECL_PATTERNS) {
@@ -799,7 +804,9 @@ export function reviewPrompt({ rules, pr, mode, diff, skipped, callSites, fileBo
       `## 이번 라운드: 증분 리뷰 (${range})\n직전 라운드가 검토한 커밋 이후 바뀐 부분만 아래 diff에 있다. **이 diff가 새로 만든 문제만** 지적한다 — 앞 라운드에서 본 코드는 다시 평하지 않는다. 대개 앞 라운드 지적을 고친 커밋이므로, **그 수정이 새 버그를 만들지 않았는지**(경계값, 다른 호출부, 테스트가 실제로 불변식을 잡는지)를 특히 본다.`,
     );
   }
-  parts.push(`## Git Diff\n\`\`\`diff\n${diff}\n\`\`\``);
+  parts.push(
+    `## Git Diff\n\`\`\`diff\n${diff}\n\`\`\`\n(생성 문서(STRUCTURE.md·HOW_IT_WORKS.html)와 lockfile은 CI가 재생성해 대조하므로 diff에서 뺐다 — 그 파일들에는 지적하지 않는다)`,
+  );
   if (skipped?.length) {
     parts.push(
       `(토큰 한도로 diff에서 제외된 파일 — 검토하지 못했다고 summary에 밝힐 것: ${skipped.join(", ")})`,
@@ -980,7 +987,7 @@ export function renderFinding(f) {
     const inner = rep === "" ? "" : `${rep}\n`;
     // 앵커가 있으면 GitHub suggestion — "Commit suggestion" 한 번으로 반영된다.
     // 없으면 참고용 코드 블록으로만 — 왜 버튼이 없는지 밝힌다.
-    const why = f.fixOk ? "이 PR이 추가한 줄 밖까지 바꾸므로" : "검증 미확인이라";
+    const why = f.noAnchorWhy || (f.fixOk ? "이 PR이 추가한 줄 밖까지 바꾸므로" : "검증 미확인이라");
     out.push(
       f.anchor
         ? `\n${fence}suggestion\n${inner}${fence}`
