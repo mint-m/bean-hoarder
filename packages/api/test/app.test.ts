@@ -627,6 +627,96 @@ test("rate limit 로그인: 맞힌 로그인은 실패 한도를 깎지 않는�
   expect((await login("9999")).status).toBe(429);
 });
 
+test("rate limit 로그인: IP 한도에 걸린 요청은 계정의 실패 한도를 쓰지 않는다 — 막힌 IP가 남의 계정을 잠그지 못한다", async () => {
+  const victim = await signupUser("1234");
+  const attacker = freshIp();
+  // 공격 IP의 실패 한도(30)를 다른 유저코드로 먼저 채운다
+  for (let i = 0; i < 30; i++) {
+    const code = `X${String(i).padStart(3, "0")}`;
+    expect((await postFrom("/login", { usercode: code, password: "9999" }, attacker)).status).toBe(401);
+  }
+  // 막힌 IP에서 피해자 계정을 두드린다 — 전부 429이고, 검증까지 가지 않았으니 피해자의 몫을 쓰면 안 된다
+  for (let i = 0; i < 15; i++) {
+    expect((await postFrom("/login", { usercode: victim.usercode, password: "9999" }, attacker)).status).toBe(
+      429,
+    );
+  }
+  expect((await postFrom("/login", { usercode: victim.usercode, password: "1234" }, freshIp())).status).toBe(
+    200,
+  );
+});
+
+test("rate limit 로그인: 계정 한도에 걸린 요청은 IP의 실패 한도를 쓰지 않는다", async () => {
+  const locked = await signupUser("1234");
+  const other = await signupUser("5678");
+  for (let i = 0; i < 10; i++) {
+    expect(
+      (await postFrom("/login", { usercode: locked.usercode, password: "9999" }, freshIp())).status,
+    ).toBe(401);
+  }
+  const ip = freshIp();
+  for (let i = 0; i < 35; i++) {
+    expect((await postFrom("/login", { usercode: locked.usercode, password: "1234" }, ip)).status).toBe(429);
+  }
+  // 같은 IP의 다른 계정 로그인은 그대로 된다 — 거절된 35건이 IP 한도(30)를 채우지 않았다
+  expect((await postFrom("/login", { usercode: other.usercode, password: "5678" }, ip)).status).toBe(200);
+});
+
+test("rate limit 로그인: 한도에 걸려 거절된 요청은 세지 않는다 — 9번 틀린 뒤 맞는 PIN을 두 번 눌러도 잠기지 않는다", async () => {
+  const user = await signupUser("1234");
+  const ip = freshIp();
+  const login = (pin: string) => postFrom("/login", { usercode: user.usercode, password: pin }, ip);
+  for (let i = 0; i < 9; i++) expect((await login("9999")).status).toBe(401);
+  const both = (await Promise.all([login("1234"), login("1234")])).map((r) => r.status);
+  expect(both).toContain(200);
+  // 더블클릭 중 한도에 걸린 쪽이 있었더라도 그 거절이 몫을 영영 차지하면 안 된다
+  expect((await login("1234")).status).toBe(200);
+});
+
+test("rate limit: 한도에 닿은 예약은 증가시키지 않고 거절한다 — 맞힌 예약을 돌려주면 다시 열린다", async () => {
+  const { reserveAttempt, reserveAttempts } = await import("../src/lib/ratelimit");
+  const { createDb } = await import("../src/db");
+  const db = createDb(env.DB);
+  const bucket = `test-cap:${freshIp()}`;
+  const countOf = async () =>
+    (
+      await env.DB.prepare("SELECT count FROM auth_attempts WHERE bucket = ?")
+        .bind(bucket)
+        .first<{ count: number }>()
+    )?.count;
+  const first = await reserveAttempts(db, [[bucket, 3]]);
+  for (let i = 0; i < 2; i++) expect(await reserveAttempt(db, bucket, 3)).toBe(true);
+  for (let i = 0; i < 5; i++) expect(await reserveAttempt(db, bucket, 3)).toBe(false);
+  expect(await countOf()).toBe(3); // 거절 다섯 번은 세지 않았다
+  await first?.release();
+  expect(await reserveAttempt(db, bucket, 3)).toBe(true);
+});
+
+test("rate limit: 예약을 돌려줄 때 그 사이 윈도우가 바뀌었으면 새 윈도우의 실패를 지우지 않는다", async () => {
+  const { reserveAttempt, reserveAttempts } = await import("../src/lib/ratelimit");
+  const { createDb } = await import("../src/db");
+  const db = createDb(env.DB);
+  const bucket = `test-window:${freshIp()}`;
+  // 옛 윈도우는 5분 전에 열린 것으로 — 같은 초에 두 윈도우가 열려 reset_at이 같아지는 일이 없게
+  await env.DB.prepare(
+    "INSERT INTO auth_attempts (bucket, count, reset_at) VALUES (?, 0, datetime('now', '+300 seconds'))",
+  )
+    .bind(bucket)
+    .run();
+  const reservation = await reserveAttempts(db, [[bucket, 10]]);
+  expect(reservation).not.toBeNull();
+  // 검증하는 사이 윈도우가 끝났고, 새 윈도우에 실패가 하나 기록됐다
+  await env.DB.prepare("UPDATE auth_attempts SET reset_at = datetime('now', '-1 second') WHERE bucket = ?")
+    .bind(bucket)
+    .run();
+  expect(await reserveAttempt(db, bucket, 10)).toBe(true);
+  await reservation?.release(); // 옛 윈도우의 예약 — 새 행을 깎으면 안 된다
+  const row = await env.DB.prepare("SELECT count FROM auth_attempts WHERE bucket = ?")
+    .bind(bucket)
+    .first<{ count: number }>();
+  expect(row?.count).toBe(1);
+});
+
 test("rate limit 초대코드: 한도에 걸리면 맞는 코드도 429 — 맞고 틀림이 응답으로 갈리지 않는다", async () => {
   const ip = freshIp();
   for (let i = 0; i < 30; i++) {
@@ -671,6 +761,20 @@ test("rate limit 복구키: 틀린 복구키 40건을 동시에 보내도 IP당 
   ).map((r) => r.status);
   expect(count(statuses, 404)).toBe(30);
   expect(count(statuses, 429)).toBe(10);
+});
+
+test("rate limit 복구키: 맞는 복구키로 복구해도 오답 한도를 깎지 않는다", async () => {
+  const user = await signupUser("1234");
+  const ip = freshIp();
+  const key = (i: number) => `${String(i).padStart(4, "0")}-1111-1111-1111-1111`;
+  for (let i = 0; i < 29; i++) {
+    expect((await postFrom("/recover", { recovery_key: key(i), password: "5678" }, ip)).status).toBe(404);
+  }
+  expect((await postFrom("/recover", { recovery_key: user.recovery, password: "5678" }, ip)).status).toBe(
+    200,
+  );
+  expect((await postFrom("/recover", { recovery_key: key(99), password: "5678" }, ip)).status).toBe(404);
+  expect((await postFrom("/recover", { recovery_key: key(98), password: "5678" }, ip)).status).toBe(429);
 });
 
 test("rate limit: 만료된 auth_attempts 버킷은 다음 시도 기록 때 지워진다 (#41)", async () => {
@@ -943,6 +1047,32 @@ test("관리 잠금 해제: 맞힌 시도는 실패 한도를 깎지 않는다",
   expect(
     (await api("/admin/unlock", { ...jsonBody({ key: "nope" }), headers: user.session }, env2)).status,
   ).toBe(429);
+});
+
+test("관리 잠금 해제: IP 한도에 걸린 요청은 계정 한도를 쓰지 않고, 계정 한도에 걸린 요청은 IP 한도를 쓰지 않는다", async () => {
+  const victim = await signupUser();
+  const other = await signupUser();
+  const env2 = adminEnv(`${victim.usercode},${other.usercode}`);
+  const unlock = (user: SignupResult, key: string, ip: string) =>
+    api(
+      "/admin/unlock",
+      { ...jsonBody({ key }), headers: { ...user.session, "CF-Connecting-IP": ip } },
+      env2,
+    );
+  // (1) IP 한도(30)가 찬 IP에서 피해자를 두드려도 피해자의 몫(5)은 그대로 — 막힌 IP가 관리자를 잠그지 못한다
+  const busy = `203.0.114.${Math.floor(Math.random() * 250)}`;
+  await env.DB.prepare(
+    "INSERT OR REPLACE INTO auth_attempts (bucket, count, reset_at) VALUES (?, 30, datetime('now', '+600 seconds'))",
+  )
+    .bind(`admin-ip:${busy}`)
+    .run();
+  for (let i = 0; i < 10; i++) expect((await unlock(victim, "nope", busy)).status).toBe(429);
+  expect((await unlock(victim, ADMIN_KEY, freshIp())).status).toBe(200);
+  // (2) 피해자 계정 한도를 다른 IP에서 채운 뒤, 같은 IP의 다른 관리자는 그대로 열 수 있다
+  for (let i = 0; i < 5; i++) expect((await unlock(victim, "nope", freshIp())).status).toBe(403);
+  const ip = freshIp();
+  for (let i = 0; i < 35; i++) expect((await unlock(victim, ADMIN_KEY, ip)).status).toBe(429);
+  expect((await unlock(other, ADMIN_KEY, ip)).status).toBe(200); // 거절된 35건이 이 IP의 몫(30)을 채우지 않았다
 });
 
 test("관리 잠금 IP 버킷은 로그인 IP 버킷과 분리된 키를 쓴다 — 서로의 실패가 섞이지 않는다", async () => {

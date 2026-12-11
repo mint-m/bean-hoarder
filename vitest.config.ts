@@ -21,6 +21,8 @@ export default defineConfig({
             "packages/api/src/**/*.test.ts",
             "apps/web/src/**/*.test.ts",
             "apps/lab/src/**/*.test.ts",
+            // AI 리뷰 루프 — 워크플로 스크립트도 루프가 조용히 멈추지 않게 테스트한다
+            ".github/scripts/**/*.test.mjs",
           ],
         },
       },

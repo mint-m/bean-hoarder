@@ -6,7 +6,7 @@ import { and, eq } from "drizzle-orm";
 import { createDb, schema } from "./db";
 import type { AuthedUser, Env } from "./env";
 import { DUMMY_PASS_HASH, hashPassword, verifyPassword } from "./lib/crypto";
-import { clientIp, IP_BUCKET_LIMIT, PW_BUCKET_LIMIT, releaseAttempt, reserveAttempt } from "./lib/ratelimit";
+import { clientIp, IP_BUCKET_LIMIT, PW_BUCKET_LIMIT, reserveAttempts } from "./lib/ratelimit";
 import { lookupSession, SESSION_TOKEN_RE } from "./lib/session";
 
 const LEGACY_RE = /^Bearer\s+([A-Z0-9]{4}):(\d{4})$/i;
@@ -30,9 +30,12 @@ export async function verifyCredentials(
   const ipBucket = `ip:${ip}`;
   // 검증 **전에** 시도를 예약한다(판정과 기록을 한 문장으로 — ratelimit.ts 머리 주석). 예약이 곧 실패
   // 기록이고, 맞히면 아래에서 돌려준다 — 정상 로그인이 실패 한도를 깎지 않게.
-  const pwOk = await reserveAttempt(db, pwBucket, PW_BUCKET_LIMIT);
-  const ipOk = await reserveAttempt(db, ipBucket, IP_BUCKET_LIMIT);
-  if (!pwOk || !ipOk) return { kind: "limited" };
+  // 두 버킷을 함께 잡는다 — 한쪽에 걸리면 다른 쪽 몫도 쓰지 않는다(막힌 IP가 남의 계정을 잠그지 못하게).
+  const reservation = await reserveAttempts(db, [
+    [ipBucket, IP_BUCKET_LIMIT],
+    [pwBucket, PW_BUCKET_LIMIT],
+  ]);
+  if (!reservation) return { kind: "limited" };
 
   const row = await db
     .select({ usercode: schema.users.usercode, pass_hash: schema.users.pass_hash })
@@ -42,8 +45,7 @@ export async function verifyCredentials(
   // 미존재 유저코드도 더미 해시로 같은 PBKDF2 비용을 치른다 — 타이밍 기반 유저코드 열거 방지
   const v = await verifyPassword(row?.pass_hash ?? DUMMY_PASS_HASH, usercode, pin);
   if (!row || !v.ok) return { kind: "fail" }; // 예약이 곧 실패 기록이다
-  await releaseAttempt(db, pwBucket);
-  await releaseAttempt(db, ipBucket);
+  await reservation.release();
 
   // 구형(단일 SHA-256) 해시는 로그인 성공 시점에 PBKDF2로 무중단 업그레이드
   if (v.legacy) {
