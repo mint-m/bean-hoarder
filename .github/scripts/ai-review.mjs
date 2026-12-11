@@ -27,6 +27,7 @@ import {
   botThreads,
   callSiteBlock,
   changedSymbols,
+  changedTables,
   computeStatus,
   DISCUSS_SCHEMA,
   decideMode,
@@ -554,14 +555,18 @@ async function reviewRound(c) {
 
   // ── 리뷰 ──────────────────────────────────────────────────
   const open = threads.filter((t) => !t.closed);
-  const symbols = changedSymbols(reviewDiff);
+  // 심볼이 먼저, 테이블은 남는 예산으로 — 테이블은 "행의 의미가 바뀐" 변경을 잡는 보조 신호다
+  const lookups = [
+    ...changedSymbols(reviewDiff).map((name) => ({ name, label: name })),
+    ...changedTables(reviewDiff).map((name) => ({ name, label: `테이블 ${name}` })),
+  ];
   let callSites = "";
-  if (tree && symbols.length) {
+  if (tree && lookups.length) {
     const blocks = [];
-    for (const sym of symbols) {
-      const block = callSiteBlock(sym, repo.grep(sym, tree), prFiles);
+    for (const { name, label } of lookups) {
+      const block = callSiteBlock(name, repo.grep(name, tree), prFiles, { label });
       if (!block) continue;
-      if (blocks.join("\n\n").length + block.length > MAX_CALLSITE_CHARS) break;
+      if (blocks.join("\n\n").length + block.length > MAX_CALLSITE_CHARS) continue; // 큰 블록 하나가 뒤의 작은 것까지 막지 않게
       blocks.push(block);
     }
     callSites = blocks.join("\n\n");

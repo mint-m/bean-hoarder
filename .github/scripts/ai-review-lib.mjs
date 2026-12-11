@@ -126,8 +126,14 @@ export function diffFiles(diff) {
   return new Set([...diff.matchAll(/^diff --git a\/\S+ b\/(\S+)$/gm)].map((m) => m[1]));
 }
 
-/** lockfile·vendor처럼 읽어 봐야 지적이 나올 수 없는 파일 */
-const NOISE_FILE_RE = /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$|(^|\/)vendor\//;
+/**
+ * 읽어 봐야 지적이 나올 수 없는 파일 — lockfile·vendor, 그리고 이 저장소의 **생성 문서**.
+ * 생성 문서는 원본 `.md`의 사본이라 같은 변경을 두 번 싣고(동기 여부는 `npm run check`가 본다),
+ * 크기도 커서 #127 재현에서는 HOW_IT_WORKS.html 하나가 프롬프트의 47%를 차지했다 — 그 사이 모델은
+ * 실제로 실린 ratelimit.ts를 "잘렸다"고 읽었다.
+ */
+const NOISE_FILE_RE =
+  /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$|(^|\/)vendor\/|^(HOW_IT_WORKS\.html|STRUCTURE\.md)$/;
 export const isNoiseFile = (path) => NOISE_FILE_RE.test(path);
 
 /**
@@ -203,21 +209,53 @@ export function changedSymbols(diff) {
   return [...symbols].filter((s) => s.length >= 3).sort(); // id·fn 같은 이름은 노이즈만 만든다
 }
 
+/** SQL 키워드 뒤의 테이블 이름 — 이 저장소의 SQL은 키워드를 대문자로 쓴다(소문자 산문 "from x"를 피하려고) */
+const SQL_TABLE_RE =
+  /\b(?:FROM|INTO|UPDATE|JOIN|TABLE(?:\s+IF\s+(?:NOT\s+)?EXISTS)?)\s+["`]?([a-z_][a-z0-9_]*)/g;
+const TEST_FILE_RE = /(^|\/)(test|e2e)\/|\.test\.[cm]?[jt]sx?$|\.spec\.[jt]s$/;
+
+/**
+ * 이 diff의 헌크(바뀐 줄과 앞뒤 문맥)에 나오는 SQL 테이블 — diff 밖에서 **같은 행을 읽는 곳**을 찾는 데 쓴다.
+ * 이름이 바뀐 심볼만 찾으면 "함수는 그대로인데 행의 의미가 바뀐" 변경을 놓친다: #127은 시도를 검증
+ * 전에 예약하도록 바꿔 성공한 로그인도 auth_attempts에 행을 남겼고, 그 행을 세는 관리 통계
+ * (routes/admin.ts)는 diff 밖이라 리뷰어가 보지 못했다. 테스트·생성 문서의 SQL은 세지 않는다.
+ */
+export function changedTables(diff) {
+  const tables = new Set();
+  let skip = true;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      const file = (line.match(/ b\/(\S+)$/) || [])[1] || "";
+      skip = !file || isNoiseFile(file) || TEST_FILE_RE.test(file);
+      continue;
+    }
+    if (skip || /^(\+\+\+|---|@@)/.test(line) || !/^[+\- ]/.test(line)) continue;
+    for (const m of line.matchAll(SQL_TABLE_RE)) tables.add(m[1]);
+  }
+  return [...tables].sort();
+}
+
 /**
  * `git grep -n` 결과(`path:line:content`)를 심볼별 블록으로 묶는다 — 변경된 파일은 빼고(모델이 이미
  * 본다), 실제 호출처럼 보이는 줄을 주석보다 앞에 둔다. 이 저장소는 주석에 심볼 이름을 자주 적어,
  * 그대로 자르면 여덟 줄이 전부 주석으로 찬다(normalizeRoastery에서 실제로 그랬다).
  */
-export function callSiteBlock(sym, hits, changedFiles, { perSymbol = 8, tooCommon = 40 } = {}) {
+export function callSiteBlock(sym, hits, changedFiles, { perSymbol = 8, tooCommon = 40, label = sym } = {}) {
   if (hits.length > tooCommon) return ""; // 이 PR의 심볼이 아니라 그냥 흔한 이름이다
-  const outside = hits.filter((h) => !changedFiles.has(h.slice(0, h.indexOf(":"))));
+  const outside = hits.filter((h) => {
+    const path = h.slice(0, h.indexOf(":"));
+    return !changedFiles.has(path) && !isNoiseFile(path); // 생성 문서는 원본의 사본일 뿐이다
+  });
   if (!outside.length) return "";
   const escaped = sym.replace(/\$/g, "\\$");
-  const USE_RE = new RegExp(`\\b${escaped}\\s*[(,;.)\\]]|\\b${escaped}\\s*=[^=]|^import\\b|\\bfrom\\s`);
+  // 마지막 갈래는 테이블 — `FROM auth_attempts WHERE`처럼 SQL 키워드 뒤에 오면 실제 쿼리다
+  const USE_RE = new RegExp(
+    `\\b${escaped}\\s*[(,;.)\\]]|\\b${escaped}\\s*=[^=]|^import\\b|\\bfrom\\s|\\b(?:FROM|INTO|UPDATE|JOIN)\\s+["\`]?${escaped}\\b`,
+  );
   const rank = (h) => {
     const body = h.slice(h.indexOf(":", h.indexOf(":") + 1) + 1).trim();
     if (/\.(md|css):/.test(h)) return 2; // 그 심볼을 부를 수 없는 파일 — 산문이거나 우연이다
-    if (/^(\*|\/\/|\/\*|#|<!--)/.test(body)) return 2;
+    if (/^(\*|\/\/|\/\*|#|<!--|--)/.test(body)) return 2; // -- 는 SQL 주석
     return USE_RE.test(body) ? 0 : 1;
   };
   const shown = outside
@@ -226,7 +264,7 @@ export function callSiteBlock(sym, hits, changedFiles, { perSymbol = 8, tooCommo
     .slice(0, perSymbol)
     .map(([, , h]) => h);
   const more = outside.length > shown.length ? ` (외부 참조 ${outside.length}곳 중 ${shown.length}곳)` : "";
-  return `#### ${sym}${more}\n${shown.join("\n")}`;
+  return `#### ${label}${more}\n${shown.join("\n")}`;
 }
 
 /** 파일 전문에 줄 번호를 붙인다 — 검증·재확인이 정확한 줄을 짚을 수 있게 */
@@ -731,7 +769,7 @@ export function reviewPrompt({ rules, pr, mode, diff, skipped, callSites, fileBo
   }
   if (callSites) {
     parts.push(
-      `## diff 밖에서 이 PR의 심볼을 참조하는 곳 (파일:줄:내용)\n변경되지 않은 파일에서 이름으로 검색한 결과다. 시그니처·반환형·정규화 시점이 바뀐 심볼은 여기 나온 호출부가 그 변화를 견디는지 반드시 따진다. 목록에 없다고 호출부가 없는 것은 아니다.\n\n${callSites}`,
+      `## diff 밖에서 이 PR의 심볼·테이블을 참조하는 곳 (파일:줄:내용)\n변경되지 않은 파일에서 이름으로 검색한 결과다. 시그니처·반환형·정규화 시점이 바뀐 심볼은 여기 나온 호출부가 그 변화를 견디는지 반드시 따진다. "테이블"로 표시된 것은 이 PR이 읽거나 쓰는 테이블을 다른 곳이 쓰는 자리다 — 이 PR이 그 테이블에 남기는 행(언제 생기고, 어떤 값이며, 언제 지워지는지)이 바뀌었다면 그 행을 세거나 해석하는 곳이 여전히 맞는지 따진다. 목록에 없다고 호출부가 없는 것은 아니다.\n\n${callSites}`,
     );
   }
   if (openFindings?.length) {

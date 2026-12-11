@@ -9,6 +9,8 @@ import { run } from "./ai-review.mjs";
 import {
   applyVerification,
   botThreads,
+  callSiteBlock,
+  changedTables,
   computeStatus,
   decideMode,
   diffFiles,
@@ -18,6 +20,7 @@ import {
   fingerprint,
   isHardQuota,
   isNearDuplicate,
+  isNoiseFile,
   packDiff,
   placeFindings,
   REVIEWED_TAG,
@@ -74,6 +77,59 @@ describe("diff 해석", () => {
     expect(text).not.toContain("package-lock.json");
     expect(text).toContain("auth.ts");
     expect(skipped).toEqual(["docs/old.md"]);
+  });
+});
+
+describe("diff 밖 참조", () => {
+  // #127 재현: 함수 이름은 그대로인데 auth_attempts에 남는 행의 의미가 바뀌었다
+  const RATE_DIFF = [
+    "diff --git a/packages/api/src/lib/ratelimit.ts b/packages/api/src/lib/ratelimit.ts",
+    "--- a/packages/api/src/lib/ratelimit.ts",
+    "+++ b/packages/api/src/lib/ratelimit.ts",
+    "@@ -28,4 +28,4 @@",
+    "-  // 실패할 때만 돈다 — read from cache",
+    "+  // 시도마다 돈다",
+    "   await db.run(sql`DELETE FROM auth_attempts WHERE reset_at <= datetime('now')`);",
+    "   const row = await db.get(sql`INSERT INTO auth_attempts (bucket) VALUES (?)`);",
+    "diff --git a/packages/api/test/app.test.ts b/packages/api/test/app.test.ts",
+    "--- a/packages/api/test/app.test.ts",
+    "+++ b/packages/api/test/app.test.ts",
+    "@@ -1,1 +1,1 @@",
+    '+  await env.DB.prepare("UPDATE sessions SET x = 1")',
+    "diff --git a/HOW_IT_WORKS.html b/HOW_IT_WORKS.html",
+    "--- a/HOW_IT_WORKS.html",
+    "+++ b/HOW_IT_WORKS.html",
+    "@@ -1,1 +1,1 @@",
+    "+<code>SELECT * FROM users</code>",
+    "",
+  ].join("\n");
+
+  it("헌크의 SQL 테이블을 문맥 줄까지 뽑되, 테스트·생성 문서·소문자 산문은 세지 않는다", () => {
+    expect(changedTables(RATE_DIFF)).toEqual(["auth_attempts"]);
+  });
+
+  it("생성 문서는 lockfile처럼 싣지 않는다 — 원본 .md의 사본이다", () => {
+    expect(isNoiseFile("HOW_IT_WORKS.html")).toBe(true);
+    expect(isNoiseFile("STRUCTURE.md")).toBe(true);
+    expect(isNoiseFile("README.md")).toBe(false);
+    expect(isNoiseFile("docs/HOW_IT_WORKS.html")).toBe(false);
+  });
+
+  it("테이블 블록은 라벨로 구분하고, 바뀐 파일·생성 문서의 참조는 빼며, 실제 쿼리를 주석보다 앞에 둔다", () => {
+    const hits = [
+      "db/schema.sql:60:-- auth_attempts는 실패 기록",
+      "STRUCTURE.md:95:| `auth_attempts` | `bucket` |",
+      "packages/api/src/routes/admin.ts:43:  db.get(sql`SELECT count(*) AS n FROM auth_attempts WHERE reset_at > now`),",
+      "packages/api/src/lib/ratelimit.ts:30:  await db.run(sql`DELETE FROM auth_attempts`);",
+    ];
+    const block = callSiteBlock("auth_attempts", hits, new Set(["packages/api/src/lib/ratelimit.ts"]), {
+      label: "테이블 auth_attempts",
+    });
+    expect(block.split("\n")).toEqual([
+      "#### 테이블 auth_attempts",
+      "packages/api/src/routes/admin.ts:43:  db.get(sql`SELECT count(*) AS n FROM auth_attempts WHERE reset_at > now`),",
+      "db/schema.sql:60:-- auth_attempts는 실패 기록",
+    ]);
   });
 });
 
@@ -205,7 +261,7 @@ describe("모델 순위", () => {
 // ── 라운드 전체 ─────────────────────────────────────────────────
 
 /** 상태를 들고 있는 가짜 GitHub — 리뷰 코멘트를 스레드로 쌓는다 */
-function fakeGitHub({ headSha = SHA1 } = {}) {
+function fakeGitHub({ headSha = SHA1, diff = PR_DIFF } = {}) {
   const gh = {
     headSha,
     reviews: [],
@@ -247,7 +303,7 @@ function fakeGitHub({ headSha = SHA1 } = {}) {
       });
     }
     if (path === "/pulls/7" && method === "GET") {
-      if (init.headers?.Accept?.includes("diff")) return json(PR_DIFF);
+      if (init.headers?.Accept?.includes("diff")) return json(diff);
       return json({ title: "fix: 인증", body: "설명", head: { sha: gh.headSha } });
     }
     if (path.startsWith("/pulls/7/reviews") && method === "GET") return json(gh.reviews);
@@ -551,6 +607,33 @@ describe("리뷰 루프", () => {
     await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "synchronize" });
     expect(gemini.prompts[0]).not.toContain("LOCKFILE");
     expect(gemini.prompts[0]).toContain("AUTH_BODY");
+  });
+
+  it("행의 의미만 바뀐 PR에도 그 테이블을 세는 diff 밖 코드를 리뷰어에게 보여 준다 (#127)", async () => {
+    const diff = [
+      "diff --git a/packages/api/src/lib/ratelimit.ts b/packages/api/src/lib/ratelimit.ts",
+      "--- a/packages/api/src/lib/ratelimit.ts",
+      "+++ b/packages/api/src/lib/ratelimit.ts",
+      "@@ -1,2 +1,2 @@",
+      "-// 실패만 기록",
+      "+// 시도마다 기록",
+      " await db.run(sql`INSERT INTO auth_attempts (bucket) VALUES (?)`);",
+      "",
+    ].join("\n");
+    const gh = fakeGitHub({ headSha: SHA1, diff });
+    const gemini = fakeGemini({ review: [{ summary: "s", findings: [], verdict: "APPROVE" }] });
+    const repo = {
+      ...fakeRepo({ [SHA1]: { "packages/api/src/lib/ratelimit.ts": "x" } }),
+      grep: (name) =>
+        name === "auth_attempts"
+          ? [
+              "packages/api/src/routes/admin.ts:43:SELECT count(*) AS n FROM auth_attempts WHERE reset_at > now",
+            ]
+          : [],
+    };
+    await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+    expect(gemini.prompts[0]).toContain("#### 테이블 auth_attempts");
+    expect(gemini.prompts[0]).toContain("routes/admin.ts:43:SELECT count(*)");
   });
 
   it("force-push로 직전 커밋을 못 가져오면 전체 리뷰로 바꾼다", async () => {
