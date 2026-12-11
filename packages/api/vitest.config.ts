@@ -1,7 +1,7 @@
 // 통합 테스트 — 실제 workerd 런타임 + 실제 D1(miniflare)로 API 전 경로를 검증한다.
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { cloudflareTest } from "@cloudflare/vitest-pool-workers";
+import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
 const dbDir = fileURLToPath(new URL("../../db/", import.meta.url));
