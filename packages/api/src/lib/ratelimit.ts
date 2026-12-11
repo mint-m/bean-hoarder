@@ -1,7 +1,7 @@
 // D1 기반 고정 윈도우 rate limit — 인증 시도(로그인·초대코드·복구키·관리 잠금)와 열린 가입에 쓴다.
 // 판정과 기록은 언제나 **한 문장**(reserveAttempt의 UPSERT … RETURNING)이다. "읽어서 검사 → 검증 →
 // 실패면 기록"으로 나누면 동시에 보낸 요청이 전부 검사를 통과해 한도가 없는 것과 같아진다 — 그래서
-// 검사만 하는 함수를 두지 않는다. 맞힌 시도는 releaseAttempt로 돌려준다.
+// 검사만 하는 함수를 두지 않는다. 맞힌 시도는 reserveAttempts가 준 release()로 돌려준다(그 안이 releaseAttempt).
 // Workers Rate Limiting binding은 Pages Functions에서 지원되지 않아 D1 카운터로 구현.
 // 정확한 슬라이딩 윈도우가 아니어도 무차별 대입(4자리 PIN 전수 시도) 차단 목적엔 충분하다.
 import { sql } from "drizzle-orm";
@@ -51,7 +51,7 @@ async function tryReserve(db: Db, bucket: string, limit: number): Promise<string
  * 시도 1회를 **먼저 예약**한다 — 한도 안이면 true. "검사 → 검증 → 기록"으로 나누면 동시 요청이 전부
  * 검사를 통과한 뒤에야 기록돼 한도가 무력해진다(200건 병렬에 429가 0건). 판정과 기록을 UPSERT … RETURNING
  * 하나로 묶어(ai-quota.ts의 reserveAiCall과 같은 방식) 몇 개가 동시에 와도 limit개만 통과한다.
- * 성공을 세지 않을 경로는 성공 뒤 releaseAttempt로 되돌린다.
+ * 성공을 세지 않을 경로는 reserveAttempts를 쓰고 성공 뒤 release()로 되돌린다.
  */
 export async function reserveAttempt(db: Db, bucket: string, limit: number): Promise<boolean> {
   return (await tryReserve(db, bucket, limit)) !== null;
@@ -85,14 +85,13 @@ export async function reserveAttempts(
 }
 
 /**
- * 예약을 1회 되돌린다 — 성공한 시도는 실패 한도를 깎지 않게. resetAt을 주면 그 윈도우의 행만 —
- * 검증하는 사이 윈도우가 바뀌었다면 새 윈도우의 실패 기록을 지우지 않는다.
+ * 예약을 1회 되돌린다 — 성공한 시도는 실패 한도를 깎지 않게. 잡은 윈도우(resetAt)의 행만 줄인다:
+ * 검증하는 사이 윈도우가 바뀌었다면 새 윈도우의 실패 기록을 지우지 않는다. 그래서 바깥에서는
+ * reserveAttempts가 돌려준 release()로만 부른다.
  */
-export async function releaseAttempt(db: Db, bucket: string, resetAt?: string): Promise<void> {
+async function releaseAttempt(db: Db, bucket: string, resetAt: string): Promise<void> {
   await db.run(
-    resetAt === undefined
-      ? sql`UPDATE auth_attempts SET count = MAX(count - 1, 0) WHERE bucket = ${bucket}`
-      : sql`UPDATE auth_attempts SET count = MAX(count - 1, 0) WHERE bucket = ${bucket} AND reset_at = ${resetAt}`,
+    sql`UPDATE auth_attempts SET count = MAX(count - 1, 0) WHERE bucket = ${bucket} AND reset_at = ${resetAt}`,
   );
 }
 
