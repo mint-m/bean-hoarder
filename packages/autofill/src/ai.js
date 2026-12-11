@@ -165,7 +165,15 @@ JSON 객체만 출력하라.`;
  * 본문 속 표지를 지운다 — 페이지가 "=== 페이지 끝 ==="을 품고 있으면 그 뒤를 지시로 읽힐 수 있다.
  */
 function stripMarkers(text) {
-  return text.split(PAGE_START).join("").split(PAGE_END).join("");
+  // 한 번만 지우면 "=== 페이지 === 페이지 끝 ===끝 ==="처럼 겹쳐 넣은 표지가 지운 자리에서 다시 붙는다 —
+  // 더 지울 게 없을 때까지 반복한다(매번 줄어들므로 끝난다).
+  let prev;
+  let s = text;
+  do {
+    prev = s;
+    s = s.split(PAGE_START).join("").split(PAGE_END).join("");
+  } while (s !== prev);
+  return s;
 }
 
 /**
