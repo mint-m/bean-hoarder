@@ -69,7 +69,7 @@ function decodeEntities(s: string): string {
  * `header`·`aside`·`form`·`select`는 남긴다 — 상품명이 `<header>` 안에, 용량 옵션(200g/500g)이
  * `<select>` 안에 있는 페이지가 있어 버리면 정작 필요한 값이 사라진다.
  */
-const NOISE_BLOCKS = ["noscript", "template", "svg", "iframe", "canvas", "nav", "footer"];
+const NOISE_BLOCKS = ["template", "svg", "canvas", "nav", "footer"];
 
 /*
  * 블록 제거는 정규식이 아니라 indexOf로 앞으로만 훑는다. `<(nav)\b[\s\S]*?<\/\1>` 같은 정규식은 닫는 태그가
@@ -109,14 +109,10 @@ function findOpen(low: string, tag: string, from: number): number {
  * (위쪽 `<nav>`가 닫히지 않은 깨진 페이지) 지우지 않고 멈춘다: 첫 `</nav>`까지 지우면 그 사이 상품 본문이 사라진다.
  * svg만 `<svg … />`를 닫힌 것으로 본다 — HTML 파서는 SVG·MathML(외래 요소) 밖에서는 `/>`를 무시하므로
  * `<iframe />`은 열린 태그이고, 닫힐 때까지가 그려지지 않는 내용이다.
- * `iframe`·`noscript`는 안을 글자로만 읽는 요소(RAWTEXT)라 중첩이 없다 — 안의 `<iframe>` 문구는 태그가 아니므로
- * 세지 않고 첫 닫는 태그에서 닫는다.
+ * (`iframe`·`noscript`는 안을 글자로만 읽어 중첩이 없으므로 여기가 아니라 `stripRawAndComments`가 맡는다.)
  */
-const RAWTEXT_NOISE = new Set(["iframe", "noscript"]);
-
 function stripBlock(s: string, tag: string): string {
   const low = asciiLower(s);
-  const nests = !RAWTEXT_NOISE.has(tag);
   const selfClosed = (gt: number) => tag === "svg" && low[gt - 1] === "/";
   let out = "";
   let pos = 0;
@@ -140,7 +136,7 @@ function stripBlock(s: string, tag: string): string {
         if (nextOpen !== -1 && nextOpen < cur) nextOpen = findOpen(low, tag, cur);
         const c = closeAfter(cur);
         if (c < 0) break;
-        if (nests && nextOpen >= 0 && nextOpen < c) {
+        if (nextOpen >= 0 && nextOpen < c) {
           const g = low.indexOf(">", nextOpen);
           if (g < 0) break;
           if (!selfClosed(g)) depth++;
@@ -166,27 +162,31 @@ function stripBlock(s: string, tag: string): string {
  * 주석과 raw text 요소(`script`·`style` — 안의 글자를 마크업으로 읽지 않는다)를 **문서 순서대로** 한 번에 걷어 낸다.
  * 둘을 따로 돌리면 어느 쪽을 먼저 해도 반대쪽이 깨진다: 스크립트 속 `"<!--"`가 뒤 주석과 짝지어지거나,
  * 주석 속 `<script src=…>`가 뒤 `</script>`까지 본문을 삼킨다. 브라우저처럼 먼저 나온 것이 이긴다.
- * JSON-LD 스크립트의 내용은 `ldJson`으로 따로 모은다(메타 추출용).
+ * JSON-LD 스크립트의 내용은 `ldJson`으로 따로 모은다(메타 추출용). `extraRaw`는 같은 방식으로 걷어 낼 RAWTEXT 요소다
+ * (본문 추출은 iframe·noscript를 넘기고, 메타 추출은 `<noscript>` 안의 `<meta>`도 읽도록 넘기지 않는다).
  */
-function stripRawAndComments(html: string): { rest: string; ldJson: string[] } {
+function stripRawAndComments(
+  html: string,
+  extraRaw: readonly string[] = [],
+): { rest: string; ldJson: string[] } {
   const low = asciiLower(html);
   const ldJson: string[] = [];
   let out = "";
   let pos = 0;
   // 종류마다 다음 위치를 기억해 두고 지나친 것만 다시 찾는다 — 매번 새로 찾으면 먼 쪽 종류를 거듭 훑어 O(N²)이다.
   // 닫힘이 더는 없는 종류는 -1로 꺼 둔다.
-  const kinds = ["<!--", "<script", "<style"] as const;
-  type Kind = (typeof kinds)[number];
-  const at: Record<Kind, number> = { "<!--": -2, "<script": -2, "<style": -2 };
-  const next = (from: number): [number, Kind] | null => {
-    let best: [number, Kind] | null = null;
+  const kinds = ["<!--", "<script", "<style", ...extraRaw.map((t) => `<${t}`)];
+  const at = new Map(kinds.map((k) => [k, -2]));
+  const next = (from: number): [number, string] | null => {
+    let best: [number, string] | null = null;
     for (const k of kinds) {
-      if (at[k] !== -1 && at[k] < from) {
+      const cached = at.get(k) ?? -1;
+      if (cached !== -1 && cached < from) {
         let i = low.indexOf(k, from);
         while (i >= 0 && k !== "<!--" && !nameEnds(low, i + k.length)) i = low.indexOf(k, i + 1);
-        at[k] = i;
+        at.set(k, i);
       }
-      const i = at[k];
+      const i = at.get(k) ?? -1;
       if (i >= 0 && (!best || i < best[0])) best = [i, k];
     }
     return best;
@@ -198,7 +198,7 @@ function stripRawAndComments(html: string): { rest: string; ldJson: string[] } {
       const c = low.indexOf("-->", i + 4);
       if (c < 0) {
         // 닫히지 않은 주석 — 브라우저는 끝까지 주석으로 보지만, 깨진 페이지의 `<!--` 하나로 본문을 다 잃지 않게 남긴다
-        at[kind] = -1;
+        at.set(kind, -1);
         continue;
       }
       end = c + 3;
@@ -208,7 +208,7 @@ function stripRawAndComments(html: string): { rest: string; ldJson: string[] } {
       const close = gt < 0 ? -1 : findClose(low, tag, gt + 1);
       const closeGt = close < 0 ? -1 : low.indexOf(">", close);
       if (closeGt < 0) {
-        at[kind] = -1;
+        at.set(kind, -1);
         continue;
       }
       if (tag === "script" && LD_TYPE_RE.test(html.slice(i, gt))) ldJson.push(html.slice(gt + 1, close));
@@ -223,9 +223,13 @@ function stripRawAndComments(html: string): { rest: string; ldJson: string[] } {
 /** `type`이 JSON-LD인 `<script …>` 시작 태그 — `; charset=…`이 붙거나 따옴표가 없어도, `data-type`은 아니게. */
 const LD_TYPE_RE = /\stype\s*=\s*["']?application\/ld\+json(?=[\s"';>]|$)/i;
 
+/** 안을 글자로만 읽는(RAWTEXT) 잡음 요소 — 중첩이 없고, 주석·script·style과 같은 문서 순서 스캔에서 먼저 열린 쪽이
+ * 이긴다. 따로 돌면 `<iframe>` 대체 문구 속 `<noscript>`가 뒤 `</noscript>`까지 본문을 삼킨다. */
+const RAWTEXT_NOISE = ["iframe", "noscript"] as const;
+
 /** 잡음 제거 순서: 주석·raw text(문서 순서) → 나머지 블록. */
 function stripNoise(html: string): string {
-  let s = stripRawAndComments(html).rest;
+  let s = stripRawAndComments(html, RAWTEXT_NOISE).rest;
   for (const t of NOISE_BLOCKS) s = stripBlock(s, t);
   return s;
 }

@@ -423,3 +423,20 @@ test("pageToText: 앞에 붙는 메타가 본문을 밀어 잘려 나갈 겹침 
   const exact = `<meta name="description" content="끝줄"><p>${"나".repeat(10)}</p><p>끝줄</p>`;
   assert.equal(pageToText(exact, 12), `끝줄\n${"나".repeat(9)}`);
 });
+
+test("htmlToText: iframe·noscript가 서로의 안에 문구로 들어 있어도 먼저 열린 쪽이 이겨 본문을 삼키지 않는다", () => {
+  assert.equal(
+    htmlToText(
+      '<iframe src="https://youtu.be/x">fallback <noscript></iframe><h1>에티오피아 게뎁</h1><noscript>JS 필요</noscript>',
+    ),
+    "에티오피아 게뎁",
+  );
+  assert.equal(
+    htmlToText('<iframe title="<noscript>"></iframe><h1>에티오피아 게뎁</h1><noscript>JS 필요</noscript>'),
+    "에티오피아 게뎁",
+  );
+  assert.equal(
+    htmlToText("<noscript>앱을 켜세요 <iframe></noscript><h1>에티오피아 게뎁</h1><iframe>광고</iframe>"),
+    "에티오피아 게뎁",
+  );
+});
