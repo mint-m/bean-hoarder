@@ -361,6 +361,11 @@ function dedupeLines(s: string): string {
 const META_DESC_MAX = 2000;
 /** 상품 하나의 추가 속성 줄 수 상한 — 원두 스펙은 열 줄 남짓이다. 본문과 겹치는지 줄마다 찾으므로 비용도 묶는다. */
 const META_PROPS_MAX = 50;
+/** 설명이 아닌 메타 한 줄(이름·브랜드·속성)의 상한 — 상품명·스펙 한 줄은 이만하면 넉넉하다. 외부 JSON이 정하는 길이라 묶는다. */
+const META_LINE_MAX = 300;
+
+/** `n`자를 넘으면 자르고 `…`를 붙인다 — pageToText가 "끝이 잘린 줄"로 알아보고, AI도 잘렸음을 안다. */
+const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n).trimEnd()}…` : s);
 /**
  * 본문 앞에 붙이는 메타의 몫 — 메타는 2만 자 상한 안에서 본문과 자리를 나눠 쓴다. 설명 셋(JSON-LD·og·description)이
  * 다 붙으면 6천 자까지 차지해, 2만 자에 가까운 본문의 끝(흔히 스펙 표)을 상한 밖으로 밀어낸다.
@@ -429,25 +434,49 @@ function topProducts(node: unknown, out: LdNode[] = [], depth = 0): LdNode[] {
 const looseKey = (s: string): string => s.replace(/\s+/g, " ").trim().toLowerCase();
 
 /** 상품 노드가 실제로 담은 값의 수 — `@id`만 든 참조 스텁(`mainEntity: {"@id": "#p"}`)은 0이다. */
+/** 상품의 추가 속성을 `이름: 값` 줄로 — 값이 나오는 것만, META_PROPS_MAX개까지. schema.org는 하나를 배열 없이 써도 된다. */
+function propLines(p: LdNode): string[] {
+  const raw = p.additionalProperty;
+  const props = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? [raw] : [];
+  const out: string[] = [];
+  for (const prop of (props as LdNode[]).slice(0, META_PROPS_MAX)) {
+    const k = ldText(prop?.name);
+    // 단위(unitText)를 붙여야 프롬프트의 ft→m·kg→g 환산과 규칙 파서가 숫자를 바로 읽는다
+    const v = withUnit(prop?.value, prop?.unitText);
+    if (k && v) out.push(clip(`${k}: ${v}`, META_LINE_MAX));
+  }
+  return out;
+}
+
+/** 상품 노드에서 실제로 글자가 나오는 필드 수 — `@id`만 든 참조 스텁, `brand: {"@id": "#org"}`, 빈 배열은 0이다. */
 const filled = (p: LdNode): number =>
-  ["name", "brand", "description", "additionalProperty"].filter((k) => p[k] != null && p[k] !== "").length;
+  ["name", "brand", "description"].filter((k) => ldText(p[k]) !== "").length +
+  (propLines(p).length > 0 ? 1 : 0);
+
+/** 사전순 비교 — 앞 항목이 같을 때만 다음 항목을 본다. */
+const lexGreater = (a: number[], b: number[]): boolean => {
+  for (let i = 0; i < a.length; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+  return false;
+};
 
 /**
- * 후보 가운데 본 상품 하나 — 참조 스텁은 빼고, og:title과 이름이 겹치는 것 중 **가장 긴 이름**(짧은 이름은 여러 상품의
- * 공통 앞부분일 수 있다), 동률이면 값이 많은 쪽. 겹치는 게 없으면 값이 든 첫 후보.
+ * 후보 가운데 본 상품 하나 — 값이 없는 스텁은 빼고, og:title과 이름이 겹치는 것 중에서 (1) 실제로 겹친 길이가 긴 것
+ * (짧은 이름은 여러 상품의 공통 앞부분일 수 있다), (2) og:title과 길이 차가 작은 것(제목을 품은 더 긴 이름은 세트·
+ * 디카페인 같은 다른 상품일 수 있다 — 완전 일치가 0으로 가장 앞선다), (3) 값이 많은 것. 겹치는 게 없으면 값이 든 첫 후보.
  */
 function mainProduct(products: LdNode[], title: string): LdNode | undefined {
   const real = products.filter((p) => filled(p) > 0);
   const t = looseKey(title);
   let best: LdNode | undefined;
-  let bestLen = 0;
+  let bestScore: number[] = [];
   if (t) {
     for (const p of real) {
       const n = looseKey(ldText(p.name));
       if (!n || !(t.includes(n) || n.includes(t))) continue;
-      if (n.length > bestLen || (n.length === bestLen && best && filled(p) > filled(best))) {
+      const score = [Math.min(n.length, t.length), -Math.abs(n.length - t.length), filled(p)];
+      if (!best || lexGreater(score, bestScore)) {
         best = p;
-        bestLen = n.length;
+        bestScore = score;
       }
     }
   }
@@ -505,22 +534,14 @@ export function pageMeta(html: string): string[] {
   const descs: string[] = [];
   const main = mainProduct(products, metaContent(tags, "og:title"));
   if (main) {
-    for (const v of [ldText(main.name), ldText(main.brand)]) if (v) lines.push(v);
-    // schema.org는 값 하나를 배열 없이 객체로 쓰는 것도 허용한다. 개수는 외부 JSON이 정하므로 묶는다
-    const raw = main.additionalProperty;
-    const props = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? [raw] : [];
-    for (const prop of (props as LdNode[]).slice(0, META_PROPS_MAX)) {
-      const k = ldText(prop?.name);
-      // 단위(unitText)를 붙여야 프롬프트의 ft→m·kg→g 환산과 규칙 파서가 숫자를 바로 읽는다
-      const v = withUnit(prop?.value, prop?.unitText);
-      if (k && v) lines.push(`${k}: ${v}`);
-    }
-    descs.push(ldText(main.description).slice(0, META_DESC_MAX));
+    for (const v of [ldText(main.name), ldText(main.brand)]) if (v) lines.push(clip(v, META_LINE_MAX));
+    lines.push(...propLines(main));
+    descs.push(clip(ldText(main.description), META_DESC_MAX));
   }
-  const title = metaContent(tags, "og:title").slice(0, META_DESC_MAX);
+  const title = clip(metaContent(tags, "og:title"), META_LINE_MAX);
   if (title) lines.push(title);
   for (const key of ["og:description", "description"])
-    descs.push(metaContent(tags, key).slice(0, META_DESC_MAX));
+    descs.push(clip(metaContent(tags, key), META_DESC_MAX));
   lines.push(...descs.filter(Boolean));
   return lines;
 }
@@ -528,20 +549,36 @@ export function pageMeta(html: string): string[] {
 /** /api/fetch가 돌려주는 텍스트의 상한. */
 export const PAGE_TEXT_MAX = 20_000;
 
+/** 단어를 이루는 글자 — 한글·악센트 라틴 문자도 포함해야 `나무`가 `소나무` 안에서 "본문에 있다"로 잡히지 않는다. */
+const WORD = /[\p{L}\p{N}]/u;
+
 /**
- * `needle`이 `hay`에 온전히 들어 있는 첫 자리의 **끝** 위치(+1), 없으면 0. 양끝이 영숫자면 단어 중간 일치는 건너뛴다 —
- * 브랜드 `PRO`가 본문 `PROCESS` 안에 있다고 "본문에 있다"로 보면 로스터리 이름이 사라진다.
+ * `needle`이 `hay`에 온전히 들어 있는 첫 자리의 **끝** 위치(+1), 없으면 0. 양끝이 글자면 단어 중간 일치는 건너뛴다 —
+ * 브랜드 `PRO`가 본문 `PROCESS` 안에 있다고 "본문에 있다"로 보면 로스터리 이름이 사라진다. `openRight`면 오른쪽
+ * 경계는 보지 않는다(말줄임표로 잘린 설명은 단어 중간에서 끝난다). KMP로 한 번만 훑는다 — 경계에 걸릴 때마다
+ * `indexOf`를 다시 부르면 반복 문자열로 짠 페이지에서 O(|hay|·|needle|)이 된다.
  */
-function findWhole(hay: string, needle: string): number {
-  if (!needle) return 0;
-  const word = /[A-Za-z0-9]/;
-  const edgeL = word.test(needle[0] ?? "");
-  const edgeR = word.test(needle[needle.length - 1] ?? "");
-  for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + 1)) {
-    const end = i + needle.length;
-    if (edgeL && word.test(hay[i - 1] ?? "")) continue;
-    if (edgeR && word.test(hay[end] ?? "")) continue;
-    return end;
+function findWhole(hay: string, needle: string, openRight = false): number {
+  const m = needle.length;
+  if (m === 0 || m > hay.length) return 0;
+  const edgeL = WORD.test(needle[0] ?? "");
+  const edgeR = !openRight && WORD.test(needle[m - 1] ?? "");
+  const fail = new Int32Array(m);
+  for (let i = 1, k = 0; i < m; i++) {
+    while (k > 0 && needle[i] !== needle[k]) k = fail[k - 1] ?? 0;
+    if (needle[i] === needle[k]) k++;
+    fail[i] = k;
+  }
+  for (let i = 0, k = 0; i < hay.length; i++) {
+    while (k > 0 && hay[i] !== needle[k]) k = fail[k - 1] ?? 0;
+    if (hay[i] === needle[k]) k++;
+    if (k === m) {
+      const start = i - m + 1;
+      const okL = !edgeL || !WORD.test(hay[start - 1] ?? "");
+      const okR = !edgeR || !WORD.test(hay[i + 1] ?? "");
+      if (okL && okR) return i + 1;
+      k = fail[k - 1] ?? 0;
+    }
   }
   return 0;
 }
@@ -562,7 +599,8 @@ export function pageToText(html: string, max = PAGE_TEXT_MAX): string {
   const head = body.slice(0, max);
   const firstEnd = new Map<string, number>();
   for (const l of meta) {
-    const at = findWhole(head, l.replace(/\s*(?:\.{3}|…)$/, ""));
+    const probe = l.replace(/\s*(?:\.{3}|…)$/, "");
+    const at = findWhole(head, probe, probe.length < l.length);
     if (at) firstEnd.set(l, at);
   }
   // 앞에 둘 메타(front) — 상한 안의 본문에 남지 않는 줄을 **우선순위 순으로**(pageMeta가 짧은 구조화 값을 앞에 둔다)

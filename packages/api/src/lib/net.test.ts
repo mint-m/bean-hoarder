@@ -657,3 +657,86 @@ test("pageToText: 줄바꿈이 가득한 메타 설명도 한 줄로 접혀 빠�
   assert.ok(performance.now() - t0 < 200);
   assert.equal(t.split("\n").length, 2);
 });
+
+test("pageMeta: og:title과 완전히 같은 이름이 그 제목을 품은 더 긴 이름(세트·디카페인)보다 앞선다", () => {
+  const ld = (o: unknown) => `<script type="application/ld+json">${JSON.stringify(o)}</script>`;
+  const exact = {
+    "@type": "Product",
+    name: "에티오피아 게뎁",
+    additionalProperty: [{ name: "Process", value: "Washed" }],
+  };
+  const set = {
+    "@type": "Product",
+    name: "에티오피아 게뎁 디카페인 500g 선물세트",
+    additionalProperty: [{ name: "Process", value: "Decaf Natural" }],
+  };
+  const m = pageMeta(`${ld([exact, set])}<meta property="og:title" content="에티오피아 게뎁">`);
+  assert.ok(m.includes("Process: Washed") && !m.includes("Process: Decaf Natural"), m.join("|"));
+  // 이름이 같으면 값이 많은 쪽
+  const sparse = { "@type": "Product", name: "에티오피아 게뎁", brand: { name: "FRITZ" } };
+  const rich = { ...sparse, additionalProperty: [{ name: "Origin", value: "Ethiopia" }] };
+  assert.ok(
+    pageMeta(`${ld([sparse, rich])}<meta property="og:title" content="에티오피아 게뎁">`).includes(
+      "Origin: Ethiopia",
+    ),
+  );
+});
+
+test("pageMeta: 글자가 나오지 않는 필드(@id 브랜드 참조·빈 배열·태그만)는 값으로 세지 않는다", () => {
+  const ld = (o: unknown) => `<script type="application/ld+json">${JSON.stringify(o)}</script>`;
+  const stub = {
+    "@type": "Product",
+    "@id": "#p",
+    brand: { "@id": "#org" },
+    additionalProperty: [],
+    description: "<br>",
+  };
+  const full = {
+    "@type": "Product",
+    name: "Gedeb",
+    additionalProperty: [{ name: "Origin", value: "Ethiopia" }],
+  };
+  assert.deepEqual(pageMeta(ld({ "@graph": [{ "@type": "WebPage", mainEntity: stub }, full] })), [
+    "Gedeb",
+    "Origin: Ethiopia",
+  ]);
+  // 이름이 같은 두 후보 — 빈 필드를 많이 단 스텁이 이기지 않는다
+  const sameName = { ...stub, name: "Gedeb" };
+  assert.ok(
+    pageMeta(`${ld([sameName, full])}<meta property="og:title" content="Gedeb">`).includes(
+      "Origin: Ethiopia",
+    ),
+  );
+});
+
+test("pageToText: 영문 단어 중간에서 잘린 og:description(…)도 본문에 있는 것으로 본다", () => {
+  const para = "Washed coffee grown at 2,000m elevation with jasmine and peach notes.";
+  assert.equal(
+    pageToText(
+      `<meta property="og:description" content="${para.slice(0, 35)}…"><h1>Gedeb</h1><p>${para}</p>`,
+    ),
+    `Gedeb\n${para}`,
+  );
+});
+
+test("pageToText: 한글·악센트 단어 안에 든 짧은 메타도 본문에 있는 것으로 보지 않는다", () => {
+  const ld = (brand: string) =>
+    `<script type="application/ld+json">{"@type":"Product","name":"에티오피아 게뎁","brand":{"name":"${brand}"}}</script>`;
+  const lines = (brand: string, body: string) =>
+    pageToText(`${ld(brand)}<h1>에티오피아 게뎁</h1><p>${body}</p>`).split("\n");
+  assert.ok(lines("나무", "소나무 향이 감도는 워시드").includes("나무"));
+  assert.ok(lines("on", "Cañon blend").includes("on"));
+  assert.ok(!lines("나무", "나무 로스터스의 워시드").includes("나무"));
+});
+
+test("pageToText: 긴 메타 값은 잘리고 `…`가 붙으며, 반복 문자열로 짠 페이지에서도 선형으로 끝난다", () => {
+  const props = Array.from({ length: 50 }, (_, k) => ({ name: "a", value: `a${"a: a".repeat(2400 + k)}` }));
+  const html =
+    `<script type="application/ld+json">${JSON.stringify({ "@type": "Product", name: "a".repeat(10_000), additionalProperty: props })}</script>` +
+    `<body><p>${"a: a".repeat(5000)}</p><p>${"a".repeat(20_000)}</p></body>`;
+  const t0 = performance.now();
+  const m = pageMeta(html);
+  pageToText(html);
+  assert.ok(performance.now() - t0 < 500, String(performance.now() - t0));
+  assert.ok(m.every((l) => l.length <= 301) && m[0]?.endsWith("…"));
+});
