@@ -371,7 +371,7 @@ export function botThreads(nodes) {
     const badge = String(head.body).match(BADGE_RE);
     const botReplies = comments.slice(1).filter((c) => isBotLogin(c.author?.login));
     // 분류에 밑줄이 들어갈 수 있다(test_gap) — 닫는 _ 뒤의 구분자(" ·" 또는 줄 끝)까지 읽는다
-    const cat = String(head.body).match(/^\*\*[^*]+\*\* · _(.+?)_(?: ·|$)/m);
+    const cat = String(head.body).match(/^\*\*[^*]+\*\* · _(.+?)_(?: ·|\r?$)/m);
     out.push({
       threadId: n.id,
       commentId: head.databaseId,

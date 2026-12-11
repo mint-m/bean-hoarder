@@ -278,10 +278,11 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
   };
   // 스레드 이벤트의 재계산은 라운드가 이미 판정한(success·failure) 커밋만 고쳐 쓴다 — 아직 안 봤거나(없음)
   // 보는 중(pending)·보다 실패한(error) 커밋을 열린 지적이 없다는 이유로 success로 덮으면 안 본 코드가 통과한다
-  const refreshStatus = async () => {
+  // force: 이 커밋을 검토한 표식이 있을 때(같은 커밋 재실행) — 등록 뒤 status만 못 찍고 끝난 라운드를 복구한다
+  const refreshStatus = async ({ force = false } = {}) => {
     const status = computeStatus(await loadThreads(), failOn);
-    const cur = await currentState();
-    if (cur !== "success" && cur !== "failure") {
+    const cur = force ? null : await currentState();
+    if (!force && cur !== "success" && cur !== "failure") {
       log(`📍 status를 고쳐 쓰지 않음 — 이 커밋은 아직 판정 전입니다(${cur || "없음"})`);
       return { state: cur || "none", description: "판정 전 — 그대로 둠" };
     }
@@ -318,7 +319,8 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
 
     // ── status: 모델 없이 다시 센다 ──────────────────────────────
     if (mode === "status") {
-      const status = await refreshStatus();
+      // 스레드 이벤트가 아닌 status는 같은 커밋 재실행이다 — 그 커밋의 검토 표식이 이미 있다(decideMode)
+      const status = await refreshStatus({ force: !threadEvent });
       log(`📍 status ${status.state}: ${status.description}`);
       return { mode, status };
     }
@@ -344,11 +346,12 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
      * 파일 전문 묶음 — 넘치는 파일만 건너뛴다(앞의 큰 파일 하나가 뒤의 작은 파일까지 막지 않게).
      * loaded는 실제로 실은 파일 수(삭제됐다는 사실도 센다) — 크기 한도 안내만 있는 묶음은 "코드 없음"이다.
      */
-    const loadBodies = (paths, limit = MAX_FILE_CONTEXT_CHARS) => {
-      if (!tree) return { text: "", loaded: 0, loadedPaths: new Set() };
+    const loadBodies = (paths, limit = MAX_FILE_CONTEXT_CHARS, { notes = true } = {}) => {
+      if (!tree) return { text: "", loaded: 0, loadedPaths: new Set(), oversize: new Set() };
       const blocks = [];
       let used = 0;
       const loadedPaths = new Set();
+      const oversize = new Set(); // 혼자서도 한도를 넘는 파일
       for (const p of paths) {
         if (isNoiseFile(p)) continue;
         const text = repo.show(tree, p);
@@ -356,17 +359,18 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
           ? `### ${p}\n\`\`\`\n${numbered(text)}\n\`\`\``
           : `### ${p}\n(이 커밋에 없음 — 삭제·이동됨)`;
         // 넘치는 파일은 빼되 뺐다고 적는다 — 말없이 빠지면 모델이 "그 코드는 없다"고 읽는다
+        // 안내는 예산에 세지 않는다 — 세면 큰 파일 뒤의 한도에 꼭 맞는 파일이 안내 몇십 자에 밀려난다
         if (used + block.length > limit) {
-          const note = `### ${p}\n(크기 한도로 전문을 싣지 못함 — 이 파일에 대해서는 단정하지 말 것)`;
-          blocks.push(note);
-          used += note.length;
+          if (notes)
+            blocks.push(`### ${p}\n(크기 한도로 전문을 싣지 못함 — 이 파일에 대해서는 단정하지 말 것)`);
+          if (block.length > limit) oversize.add(p);
           continue;
         }
         blocks.push(block);
         used += block.length;
         loadedPaths.add(p);
       }
-      return { text: blocks.join("\n\n"), loaded: loadedPaths.size, loadedPaths };
+      return { text: blocks.join("\n\n"), loaded: loadedPaths.size, loadedPaths, oversize };
     };
     const fileBodies = (paths, limit) => loadBodies(paths, limit).text;
     // 한도에 다 안 들어가는 파일 묶음은 여러 번에 나눠 싣는다 — 한 번에 몰면 뒤 파일이 말없이 빠져, 고친
@@ -375,10 +379,11 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
       const batches = [];
       let rest = [...new Set(paths.filter(Boolean))];
       while (rest.length) {
-        const b = loadBodies(rest);
+        // 묶음에는 다른 묶음 파일의 "못 실음" 안내를 넣지 않는다 — 실은 파일의 지적만 묻는다
+        const b = loadBodies(rest, MAX_FILE_CONTEXT_CHARS, { notes: false });
         if (!b.loaded) break;
         batches.push(b);
-        rest = rest.filter((p) => !b.loadedPaths.has(p));
+        rest = rest.filter((p) => !b.loadedPaths.has(p) && !b.oversize.has(p));
       }
       return batches;
     };
@@ -496,13 +501,18 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
               .filter((p) => !p.thought && p.text)
               .map((p) => p.text)
               .join("");
+            let parsed = null;
             try {
-              return { model, json: JSON.parse(out) };
+              parsed = JSON.parse(out);
             } catch (_e) {
-              warn(`⚠️ ${model} 응답이 JSON이 아닙니다 — 다음 후보로`);
-              lastError = "응답 파싱 실패";
-              break;
+              parsed = null;
             }
+            // 스키마는 늘 객체다 — null·배열·문자열은 폴백 모델이 스키마를 어긴 것이니 다음 후보로
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+              return { model, json: parsed };
+            warn(`⚠️ ${model} 응답이 JSON 객체가 아닙니다 — 다음 후보로`);
+            lastError = "응답 파싱 실패";
+            break;
           }
           lastError = `${res.status} ${errorLine(errText)}`;
           // 400이면 우리가 보낸 사고 설정 형식부터 의심한다 — 시도 횟수를 쓰지 않고 같은 모델로 다시
@@ -567,6 +577,15 @@ async function discuss(c) {
     return { mode: "discuss", error: res.error };
   }
   let { decision, severity } = res.json;
+  // 스키마를 어긴 답은 올리지 않는다 — "undefined"가 PR 답글로 올라간다
+  if (
+    !["CONCEDE", "DOWNGRADE", "HOLD"].includes(decision) ||
+    typeof res.json.reply !== "string" ||
+    !res.json.reply.trim()
+  ) {
+    warn(`⚠️ 대화 응답 형식이 맞지 않습니다: ${JSON.stringify(res.json).slice(0, 200)}`);
+    return { mode: "discuss", error: "invalid-response" };
+  }
   // 하향은 실제로 낮아질 때만 — 같거나 높은 등급은 유지로 본다(대화로 등급이 오르지는 않는다)
   if (decision === "DOWNGRADE") {
     // 미분류는 medium으로 센다(sevRank) — -1로 두면 비교를 건너뛰어 "하향"이 상향이 된다
@@ -596,23 +615,7 @@ async function discuss(c) {
 
 /** 리뷰 라운드 — 재확인 → 리뷰 → 검증 → 등록 → status */
 async function reviewRound(c) {
-  const {
-    env,
-    pr,
-    prNumber,
-    headSha,
-    rules,
-    now,
-    log,
-    warn,
-    repo,
-    tree,
-    fileBodies,
-    loadBodies,
-    gh,
-    post,
-    gemini,
-  } = c;
+  const { env, pr, prNumber, headSha, rules, now, log, warn, repo, tree, fileBodies, gh, post, gemini } = c;
   const { mode, reviews, history, failOn } = c;
   await c.setStatus(
     "pending",
@@ -683,7 +686,10 @@ async function reviewRound(c) {
     );
     // 재확인이 실패한 채 검토 표식을 남기면, 다음 증분이 그 파일을 안 건드리는 한 고쳐진 지적이
     // 다시는 재확인되지 않아 status가 failure에 묶인다 — 라운드를 error로 끝내 표식을 남기지 않는다
-    if (!res.json) throw new Error(`재확인 실패 — 모든 Gemini 모델 호출 실패. 마지막 오류: ${res.error}`);
+    // 빈 checks도 실패다 — 대상이 있는데 판정이 없으면 고친 지적을 하나도 못 닫은 채 표식만 남는다
+    if (!Array.isArray(res.json?.checks) || !res.json.checks.length) {
+      throw new Error(`재확인 실패 — 판정을 받지 못함. 마지막 오류: ${res.error || "빈 checks"}`);
+    }
     gemini.prefer(res.model);
     for (const { thread: t, reason } of fixedFromRecheck(targets, res.json.checks)) {
       const reply = await post(`/pulls/${prNumber}/comments/${t.commentId}/replies`, {
@@ -789,7 +795,7 @@ async function reviewRound(c) {
         limit: 2, // 쿼터가 말랐으면 아래로 더 내려가 봐야 같은 답이다
       },
     );
-    if (res.json?.checks?.length) {
+    if (Array.isArray(res.json?.checks) && res.json.checks.length) {
       const v = applyVerification(subset, res.json.checks);
       kept.push(...v.kept);
       refutedCount += v.refuted;

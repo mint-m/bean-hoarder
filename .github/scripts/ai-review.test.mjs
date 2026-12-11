@@ -804,6 +804,21 @@ describe("리뷰 루프", () => {
     expect(gh.statuses.at(-1)).toMatchObject({ state: "success", sha: SHA1 });
   });
 
+  it.each([["pending"], ["error"]])(
+    "검토 표식이 있는 같은 커밋 재실행은 %s로 남은 status를 열린 지적으로 복구한다",
+    async (prior) => {
+      const gh = fakeGitHub();
+      gh.reviews.push({ body: REVIEWED_TAG(SHA1) });
+      gh.statuses.push({ sha: SHA1, context: "AI Review", state: prior });
+      const r = await harness({ gh, gemini: fakeGemini({}), repo: fakeRepo({}) }).go({
+        EVENT_NAME: "pull_request",
+        EVENT_ACTION: "synchronize",
+      });
+      expect(r).toMatchObject({ mode: "status", status: { state: "success" } });
+      expect(gh.statuses.at(-1).state).toBe("success");
+    },
+  );
+
   it("재계산 중 스레드 조회가 실패해도 판정된 status를 error로 덮지 않는다", async () => {
     const gh = fakeGitHub();
     gh.statuses.push({ sha: SHA1, context: "AI Review", state: "success" });
@@ -1229,6 +1244,21 @@ describe("대화 라운드", () => {
     },
   );
 
+  it("대화 중 예외가 나도 판정된 status를 error로 덮지 않는다", async () => {
+    const { gh, go } = setup({ reason: "r", decision: "CONCEDE", reply: "맞습니다." });
+    gh.failThreadQuery = true;
+    const r = await go();
+    expect(r.mode).toBe("error");
+    expect(gh.statuses).toHaveLength(1);
+  });
+
+  it("형식이 맞지 않는 대화 응답은 올리지 않는다", async () => {
+    const { gh, go } = setup({ reason: "r", decision: "CONCEDE" }); // reply 없음
+    const r = await go();
+    expect(r).toMatchObject({ mode: "discuss", error: "invalid-response" });
+    expect(gh.threads[0].comments.at(-1).body).toBe("이건 의도된 동작입니다");
+  });
+
   it("수긍하면 답글을 달고 스레드를 닫아 status가 풀린다", async () => {
     const { gh, gemini, go } = setup({ reason: "12행", decision: "CONCEDE", reply: "맞습니다." });
     const r = await go();
@@ -1624,6 +1654,92 @@ describe("견고성", () => {
     expect(gemini.calls).toEqual(["recheck", "recheck", "review", "verify", "verify"]);
     expect(gh.threads.slice(0, 2).every((t) => t.isResolved)).toBe(true);
     expect(r).toMatchObject({ fixed: 2, posted: 1 }); // 둘째 묶음의 검증이 하나를 폐기했다
+  });
+
+  it("재확인이 빈 판정을 돌려주면 표식을 남기지 않고 error로 끝낸다", async () => {
+    const gh = fakeGitHub({ headSha: SHA2 });
+    gh.reviews.push({ body: REVIEWED_TAG(SHA1) });
+    gh.threads.push({
+      id: "TE",
+      isResolved: false,
+      path: HIGH.file,
+      line: 11,
+      comments: [{ databaseId: 71, body: renderFinding(HIGH) }],
+    });
+    const gemini = fakeGemini({
+      recheck: [{ checks: [] }],
+      review: [{ summary: "s", findings: [], verdict: "APPROVE" }], // 리뷰가 성공해도 표식은 없어야 한다
+    });
+    const repo = fakeRepo({
+      [SHA1]: {},
+      [SHA2]: { [HIGH.file]: "a\nb2\n" },
+      delta: PR_DIFF.split("diff --git a/docs")[0],
+    });
+    const r = await harness({ gh, gemini, repo }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "synchronize",
+    });
+    expect(r.mode).toBe("error");
+    expect(gh.reviews.some((x) => String(x.body).includes(REVIEWED_TAG(SHA2)))).toBe(false);
+  });
+
+  it("객체가 아닌 JSON(null 등)은 스키마 위반으로 보고 다음 모델에 묻는다", async () => {
+    const gh = fakeGitHub();
+    const gemini = fakeGemini(
+      {
+        review: [
+          { __parts: [{ text: "null" }] },
+          { summary: "s", checklist: [], findings: [], verdict: "APPROVE" },
+        ],
+      },
+      { models: ["gemini-3.8-flash", "gemini-3.5-pro"] },
+    );
+    const r = await harness({ gh, gemini, repo: fakeRepo({ [SHA1]: {} }) }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "opened",
+    });
+    expect(gemini.calls).toEqual(["review", "review"]);
+    expect(r.status.state).toBe("success");
+  });
+
+  it("혼자 한도를 넘는 파일 뒤에 한도에 꼭 맞는 파일이 와도 재확인한다", async () => {
+    const gh = fakeGitHub({ headSha: SHA2 });
+    gh.reviews.push({ body: REVIEWED_TAG(SHA1) });
+    const files = ["packages/api/src/huge.ts", "packages/api/src/near.ts"];
+    for (const [i, f] of files.entries()) {
+      gh.threads.push({
+        id: `TH${i}`,
+        isResolved: false,
+        path: f,
+        line: 2,
+        comments: [
+          { databaseId: 400 + i, body: renderFinding({ ...HIGH, file: f, line: 2, description: f }) },
+        ],
+      });
+    }
+    const gemini = fakeGemini({
+      recheck: [{ checks: [{ index: 0, status: "FIXED", reason: "고침" }] }],
+      review: [{ summary: "s", findings: [], verdict: "APPROVE" }],
+    });
+    // near.ts는 줄 번호·머리를 붙여 한도 바로 아래가 되게 — 앞 파일의 안내 몇십 자에 밀리면 안 된다
+    // 블록 = "### 경로\n```\n" + 줄 번호 붙은 본문 + "\n```" = 119,990자
+    const near = `${"y".repeat(119_948)}\n`;
+    const delta = files
+      .map((f) => `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -1 +1 @@\n-a\n+b\n`)
+      .join("");
+    const repo = fakeRepo({
+      [SHA1]: {},
+      [SHA2]: { [files[0]]: "x".repeat(130_000), [files[1]]: near },
+      delta,
+    });
+    const r = await harness({ gh, gemini, repo }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "synchronize",
+    });
+    expect(gemini.calls[0]).toBe("recheck");
+    expect(gemini.prompts[0]).toContain("near.ts:2");
+    expect(gemini.prompts[0]).not.toContain("huge.ts:2");
+    expect(r.fixed).toBe(1);
   });
 
   it("검증 중 연결이 끊겨도 다시 물어 리뷰를 잃지 않는다", async () => {
