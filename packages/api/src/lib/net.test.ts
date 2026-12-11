@@ -106,13 +106,20 @@ test("pageMeta: 메타가 없는 페이지는 빈 목록", () => {
   assert.deepEqual(pageMeta("<html><body><p>원두</p></body></html>"), []);
 });
 
-test("pageToText: 메타를 앞에 두고 본문과 겹치는 줄은 한 번만", () => {
+test("pageToText: 메타에만 있는 줄을 앞에 두고, 본문에 이미 있는 줄은 본문 자리에 한 번만", () => {
   const t = pageToText(SHOP);
   const lines = t.split("\n");
-  assert.equal(lines[0], "에티오피아 게뎁 워시드 200g");
-  assert.equal(lines[1], "FRITZ COFFEE COMPANY");
+  assert.equal(lines[0], "FRITZ COFFEE COMPANY");
   assert.equal(lines.filter((l) => l === "에티오피아 게뎁 워시드 200g").length, 1);
+  assert.ok(lines.indexOf("에티오피아 게뎁 워시드 200g") > lines.indexOf("가공방식: Washed"));
   assert.ok(t.includes("품종: 74158"));
+});
+
+test("pageToText: 메타와 겹쳐도 본문의 라벨-값 블록은 갈라지지 않는다", () => {
+  const html =
+    '<script type="application/ld+json">{"@type":"Product","name":"에티오피아 게뎁","brand":{"@type":"Brand","name":"FRITZ"}}</script>' +
+    "<body><div>FRITZ</div><h1>에티오피아 게뎁</h1><div>Roastery</div><div>FRITZ</div><div>29,000원</div></body>";
+  assert.equal(pageToText(html), "FRITZ\n에티오피아 게뎁\nRoastery\nFRITZ\n29,000원");
 });
 
 test("pageToText: 잡음이 대부분인 페이지는 크게 줄어든다", () => {
@@ -180,4 +187,90 @@ test("htmlToText: svg 밖의 잡음 블록은 HTML 파서처럼 `/>`를 무시�
     "<h1>르완다 니야마셰케</h1><iframe src=a /><p>숨은 글자</p></iframe><p>컵노트 체리</p>",
   );
   assert.equal(t, "르완다 니야마셰케\n컵노트 체리");
+});
+
+test("pageMeta: 배열 value는 쉼표로 잇고, QuantitativeValue 같은 {value} 객체도 읽는다", () => {
+  const ld = {
+    "@type": "Product",
+    name: "파나마 게이샤",
+    additionalProperty: [
+      { name: "품종", value: ["Geisha", "Caturra"] },
+      { name: "고도", value: { "@type": "QuantitativeValue", value: 1700, unitText: "m" } },
+    ],
+  };
+  const html = `<script type="application/ld+json">${JSON.stringify(ld)}</script>`;
+  assert.deepEqual(pageMeta(html), ["파나마 게이샤", "품종: Geisha, Caturra", "고도: 1700 m"]);
+});
+
+test("htmlToText: 하이픈 커스텀 요소(<footer-note>·<svg-icon>)는 잡음 블록의 시작으로 오인하지 않는다", () => {
+  assert.equal(
+    htmlToText(
+      "<footer-note>워시드</footer-note><h1>에티오피아 게뎁</h1><p>품종: 74158</p><footer>사업자정보</footer>",
+    ),
+    "워시드 에티오피아 게뎁\n품종: 74158",
+  );
+  assert.equal(
+    htmlToText('<svg-icon name="cart"></svg-icon><h1>에티오피아 게뎁</h1><svg><path d="M0 0"/></svg>'),
+    "에티오피아 게뎁",
+  );
+});
+
+test("htmlToText: 스크립트 안의 `<!--`가 뒤쪽 주석과 짝지어져 본문을 삼키지 않는다", () => {
+  assert.equal(
+    htmlToText(
+      "<script>const r = /<!--/;</script><h1>에티오피아 게뎁</h1><p>품종: 74158</p><!-- footer --><footer>약관</footer>",
+    ),
+    "에티오피아 게뎁\n품종: 74158",
+  );
+});
+
+test("htmlToText·pageMeta: 닫히지 않은 태그가 반복된 큰 페이지도 선형 시간에 끝난다", () => {
+  const t0 = performance.now();
+  for (const junk of ["<nav>", "<svg ", "<!--", "<", "<script>", "<meta content='"]) {
+    const html = `<h1>케냐 AA</h1>${junk.repeat(200_000)}`;
+    htmlToText(html);
+    pageMeta(html);
+  }
+  // 정규식(O(N²))이면 한 줄에 수십 초가 걸린다 — 여유를 크게 둔 상한
+  assert.ok(performance.now() - t0 < 3000, `${Math.round(performance.now() - t0)}ms`);
+});
+
+test("pageMeta: additionalProperty·QuantitativeValue의 unitText를 값 뒤에 붙인다", () => {
+  const ld = {
+    "@type": "Product",
+    name: "에티오피아",
+    additionalProperty: [
+      { name: "고도", value: 6200, unitText: "ft" },
+      { name: "용량", value: 1, unitText: "kg" },
+    ],
+  };
+  assert.deepEqual(pageMeta(`<script type="application/ld+json">${JSON.stringify(ld)}</script>`), [
+    "에티오피아",
+    "고도: 6200 ft",
+    "용량: 1 kg",
+  ]);
+});
+
+test("pageMeta: meta 태그 — 따옴표 안 `>`, 빈 앞 태그, data-* 속성, 따옴표 없는 값", () => {
+  assert.deepEqual(pageMeta('<meta property="og:title" content="원두 > 에티오피아 게뎁">'), [
+    "원두 > 에티오피아 게뎁",
+  ]);
+  assert.deepEqual(
+    pageMeta('<meta property="og:title" content=""><meta property="og:title" content="에티오피아 게뎁">'),
+    ["에티오피아 게뎁"],
+  );
+  assert.deepEqual(pageMeta('<meta name="description" data-content="noise" content="꽃향">'), ["꽃향"]);
+  assert.deepEqual(pageMeta('<meta data-name="x" name="description" content="꽃향">'), ["꽃향"]);
+  assert.deepEqual(pageMeta("<meta name=description content=꽃향>"), ["꽃향"]);
+});
+
+test("pageMeta: JSON-LD script — charset이 붙거나 따옴표가 없어도 읽고, 주석 속·data-type은 건너뛴다", () => {
+  const ld = (name: string) => JSON.stringify({ "@type": "Product", name });
+  assert.deepEqual(pageMeta(`<script type="application/ld+json; charset=utf-8">${ld("가")}</script >`), [
+    "가",
+  ]);
+  assert.deepEqual(pageMeta(`<script type=application/ld+json>${ld("나")}</script>`), ["나"]);
+  assert.deepEqual(pageMeta(`<!-- <script type="application/ld+json">${ld("옛 상품")}</script> -->`), []);
+  assert.deepEqual(pageMeta(`<script data-type="application/ld+json">${ld("다")}</script>`), []);
+  assert.deepEqual(pageMeta('<!-- <meta property="og:title" content="옛 제목"> -->'), []);
 });
