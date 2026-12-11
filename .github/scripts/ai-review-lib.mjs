@@ -344,7 +344,8 @@ export function botThreads(nodes) {
     const comments = n.comments?.nodes || [];
     const head = comments[0];
     if (!head || !isBotLogin(head.author?.login)) continue;
-    const m = [...String(head.body || "").matchAll(FINDING_TAG_RE)][0];
+    // 꼬리표는 본문 맨 끝에 붙는다 — 설명·수정안이 표식을 인용해도 마지막 것을 읽는다
+    const m = [...String(head.body || "").matchAll(FINDING_TAG_RE)].at(-1);
     if (!m) continue;
     const badge = String(head.body).match(BADGE_RE);
     const botReplies = comments.slice(1).filter((c) => isBotLogin(c.author?.login));
@@ -478,9 +479,13 @@ export function discussTarget(threads, commentId, maxReplies = MAX_BOT_REPLIES) 
  */
 export function regradeFindingBody(body, newSev) {
   const sev = sevKey(newSev);
-  return String(body)
-    .replace(/\*\*(?:🔴|🟠|🟡|🔵|⚪|⚫) [^*]+\*\*/, `**${SEV_LABEL[sev]}**`)
-    .replace(/<!-- ai-finding:([0-9a-f]{12})(?: sev=[a-z]+)? -->/, `<!-- ai-finding:$1 sev=${sev} -->`);
+  // 배지는 첫 줄, 꼬리표는 마지막 것 — 본문이 표식을 인용해도 엉뚱한 곳을 고치지 않게
+  const tags = [...String(body).matchAll(/<!-- ai-finding:([0-9a-f]{12})(?: sev=[a-z]+)? -->/g)];
+  const last = tags.at(-1);
+  const out = String(body).replace(/\*\*(?:🔴|🟠|🟡|🔵|⚪|⚫) [^*]+\*\*/, `**${SEV_LABEL[sev]}**`);
+  if (!last) return out;
+  const at = out.lastIndexOf(last[0]);
+  return `${out.slice(0, at)}<!-- ai-finding:${last[1]} sev=${sev} -->${out.slice(at + last[0].length)}`;
 }
 
 // ── 모델 선택 ────────────────────────────────────────────────────
@@ -1070,7 +1075,8 @@ export function renderBody({
     out.push(`- 해결 확인 **${fixed.length}건** (스레드를 닫았습니다):`);
     for (const t of fixed) out.push(`  - \`${t.path}${t.line != null ? `:${t.line}` : ""}\` — ${t.reason}`);
   }
-  out.push(`- 상태: **${status.state === "failure" ? "❌ 미수렴" : "✅ 수렴"}** — ${status.description}`);
+  const label = { failure: "❌ 미수렴", error: "⚠️ 미검토" }[status.state] || "✅ 수렴";
+  out.push(`- 상태: **${label}** — ${status.description}`);
 
   if (placed.body.length) {
     out.push("\n#### 이 PR 밖의 파일에 대한 참고 (스레드 없음 — status에 세지 않습니다)");

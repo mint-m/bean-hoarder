@@ -220,14 +220,18 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
    * 방금 단 답글에 닫힘 표식을 덧붙여 루프가 묶이지 않게 한다.
    */
   const closeThread = async (t, replyRes) => {
-    if (await resolveThread(t)) return;
+    if (await resolveThread(t)) return true;
     const reply = await replyRes.json().catch(() => null);
-    if (!reply?.id) return warn("⚠️ 답글 id를 몰라 닫힘 표식을 붙이지 못했습니다 — 스레드는 열려 있습니다");
+    if (!reply?.id) {
+      warn("⚠️ 답글 id를 몰라 닫힘 표식을 붙이지 못했습니다 — 스레드는 열려 있습니다");
+      return false;
+    }
     const r = await gh(`/pulls/comments/${reply.id}`, {
       method: "PATCH",
       body: JSON.stringify({ body: `${reply.body ?? ""}\n${CLOSED_FALLBACK_TAG}` }),
     });
     if (!r.ok) warn(`⚠️ 닫힘 표식 실패(${r.status}) — 스레드는 열려 있습니다`);
+    return r.ok;
   };
 
   let headSha = null;
@@ -321,10 +325,10 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
      * loaded는 실제로 실은 파일 수(삭제됐다는 사실도 센다) — 크기 한도 안내만 있는 묶음은 "코드 없음"이다.
      */
     const loadBodies = (paths, limit = MAX_FILE_CONTEXT_CHARS) => {
-      if (!tree) return { text: "", loaded: 0 };
+      if (!tree) return { text: "", loaded: 0, loadedPaths: new Set() };
       const blocks = [];
       let used = 0;
-      let loaded = 0;
+      const loadedPaths = new Set();
       for (const p of paths) {
         if (isNoiseFile(p)) continue;
         const text = repo.show(tree, p);
@@ -340,9 +344,9 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
         }
         blocks.push(block);
         used += block.length;
-        loaded += 1;
+        loadedPaths.add(p);
       }
-      return { text: blocks.join("\n\n"), loaded };
+      return { text: blocks.join("\n\n"), loaded: loadedPaths.size, loadedPaths };
     };
     const fileBodies = (paths, limit) => loadBodies(paths, limit).text;
 
@@ -604,13 +608,19 @@ async function reviewRound(c) {
 
   // ── 재확인: 열린 지적이 고쳐졌는가 ──────────────────────────
   const fixed = [];
-  const targets = threads.filter((t) => !t.closed && (effectiveMode === "full" || deltaFiles.has(t.path)));
+  const candidates = threads.filter((t) => !t.closed && (effectiveMode === "full" || deltaFiles.has(t.path)));
+  const recheckBodies = candidates.length ? loadBodies([...new Set(candidates.map((t) => t.path))]) : null;
+  // 코드를 실은 파일의 지적만 재확인한다 — 크기 한도로 빠진 파일은 코드 없이 "고쳐짐"으로 닫힐 수 있다
+  const targets = candidates.filter((t) => recheckBodies?.loadedPaths.has(t.path));
+  if (candidates.length > targets.length) {
+    log(`🔄 코드를 싣지 못해 재확인에서 뺀 지적 ${candidates.length - targets.length}건 — 열어 둡니다`);
+  }
   // push든 명령이든 고쳐진 것부터 닫고 시작한다(첫 라운드에는 대상이 없다)
-  if (targets.length && tree) {
+  if (targets.length) {
     const res = await gemini.ask(
       recheckPrompt({
         targets,
-        fileBodies: fileBodies([...new Set(targets.map((t) => t.path))]),
+        fileBodies: recheckBodies.text,
         range: range || headSha.slice(0, 7),
       }),
       RECHECK_SCHEMA,
@@ -625,7 +635,8 @@ async function reviewRound(c) {
         warn(`⚠️ 해결 답글 실패(${reply.status}) — 스레드를 열어 둡니다: ${t.path}`);
         continue;
       }
-      await c.closeThread(t, reply);
+      // 닫지 못했으면 해결로 세지 않는다 — 본문은 "수렴", status는 failure로 어긋난다
+      if (!(await c.closeThread(t, reply))) continue;
       t.closed = true;
       fixed.push({ ...t, reason }); // 본문의 "해결 확인" 목록이 사유를 적는다
     }
@@ -690,8 +701,11 @@ async function reviewRound(c) {
     }
   }
 
-  let findings = Array.isArray(review.findings) ? review.findings : [];
-  if (effectiveMode === "incremental") findings = findings.filter((f) => f.severity !== "nit");
+  // 증분 라운드의 nit은 버린다 — 고친 코드에서 다시 nit이 나와 루프가 끝나지 않는다(검증이 nit으로
+  // 낮춘 것도 아래에서 한 번 더 거른다)
+  const dropNits = (list) =>
+    effectiveMode === "incremental" ? list.filter((f) => sevKey(f.severity) !== "nit") : list;
+  let findings = dropNits(Array.isArray(review.findings) ? review.findings : []);
 
   // ── 검증 ──────────────────────────────────────────────────
   let refutedCount = 0;
@@ -701,9 +715,12 @@ async function reviewRound(c) {
   if (cited && !cited.loaded) {
     log("🔬 지적한 파일을 하나도 싣지 못해 검증을 건너뜁니다 — 코드 없이 폐기하지 않습니다.");
   }
-  if (cited?.loaded) {
+  // 코드를 실은 파일의 지적만 검증한다 — 나머지는 그대로 둔다(코드 없이 폐기·버튼 부여를 하지 않게)
+  const verifiable = cited?.loaded ? findings.filter((f) => cited.loadedPaths.has(f.file)) : [];
+  const unverifiable = findings.filter((f) => !verifiable.includes(f));
+  if (verifiable.length) {
     const res = await gemini.ask(
-      verifyPrompt({ rules, findings, fileBodies: cited.text }),
+      verifyPrompt({ rules, findings: verifiable, fileBodies: cited.text }),
       VERIFY_SCHEMA,
       "검증",
       {
@@ -711,8 +728,8 @@ async function reviewRound(c) {
       },
     );
     if (res.json?.checks?.length) {
-      const v = applyVerification(findings, res.json.checks);
-      findings = v.kept;
+      const v = applyVerification(verifiable, res.json.checks);
+      findings = dropNits([...v.kept, ...unverifiable]);
       refutedCount = v.refuted;
       log(`🔬 검증 — 유지 ${findings.length} · 폐기 ${refutedCount}`);
     } else {
