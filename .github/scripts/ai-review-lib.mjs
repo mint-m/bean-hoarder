@@ -182,7 +182,9 @@ const EXPORT_OPEN_RE = /^[+-]\s*export\s*\{(.*)$/;
 export function changedSymbols(diff) {
   const symbols = new Set();
   const addNames = (segment) => {
-    for (const part of segment.split("}")[0].split(",")) {
+    // 주석을 먼저 뗀다 — 쉼표 없이 주석이 붙은 마지막 이름("gamma // 설명")이 식별자 검사에서 떨어진다
+    const code = segment.replace(/\/\*.*?\*\//g, " ").replace(/\/\/.*$/, "");
+    for (const part of code.split("}")[0].split(",")) {
       const name = part
         .trim()
         .split(/\s+as\s+/)

@@ -123,6 +123,22 @@ describe("diff 밖 참조", () => {
     expect(syms).not.toContain("notExported");
   });
 
+  it("목록 이름 뒤의 주석은 떼고 읽는다 — 쉼표 없이 주석이 붙은 마지막 이름도 잡는다", () => {
+    const diff = [
+      "diff --git a/x.ts b/x.ts",
+      "--- a/x.ts",
+      "+++ b/x.ts",
+      "@@ -1 +1,5 @@",
+      "+export {",
+      "+  alphaOne as betaTwo, // note",
+      "+  /* block */ deltaFour /* inline */,",
+      "+  gammaThree // trailing",
+      "+} from './y';",
+      "",
+    ].join("\n");
+    expect(changedSymbols(diff)).toEqual(["betaTwo", "deltaFour", "gammaThree"]);
+  });
+
   it("여러 줄 목록을 한 줄로 합친 diff도 이름을 읽고, 생성 문서 속 export 예시는 세지 않는다", () => {
     const diff = [
       "diff --git a/x.ts b/x.ts",
