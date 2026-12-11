@@ -47,7 +47,33 @@ async function bump(db: Db, bucket: string): Promise<number> {
  * 성공을 세지 않을 경로는 성공 뒤 releaseAttempt로 되돌린다.
  */
 export async function reserveAttempt(db: Db, bucket: string, limit: number): Promise<boolean> {
-  return (await bump(db, bucket)) <= limit;
+  if ((await bump(db, bucket)) <= limit) return true;
+  // 거절된 시도는 세지 않는다 — 검증까지 가지 않았으니 시도가 아니다. 남겨 두면 한도에 걸린 순간의
+  // 더블클릭 하나가 몫을 영영 차지해, 다음 맞는 PIN까지 429가 된다. 되돌려도 한도는 지켜진다: 통과는
+  // "증가 직후 값 ≤ limit"일 때뿐이고, 되돌림은 그 거절이 더한 1만 뺀다. (되돌리기 전 찰나에 들어온 요청은
+  // 보수적으로 거절될 수 있다 — 한도를 넘겨 통과하는 쪽으로는 틀리지 않는다.)
+  await releaseAttempt(db, bucket);
+  return false;
+}
+
+/**
+ * 여러 버킷을 차례로 예약한다 — 하나라도 거절되면 앞서 잡은 예약을 돌려주고 false. 한쪽 한도에 걸린
+ * 요청이 다른 쪽 몫을 쓰면, 막힌 IP가 남의 계정을 잠그거나(계정 몫) 잠긴 계정이 그 IP의 다른 로그인을
+ * 막는다(IP 몫). 거절된 쪽은 reserveAttempt가 스스로 되돌린다.
+ */
+export async function reserveAttempts(
+  db: Db,
+  buckets: readonly [bucket: string, limit: number][],
+): Promise<boolean> {
+  const held: string[] = [];
+  for (const [bucket, limit] of buckets) {
+    if (!(await reserveAttempt(db, bucket, limit))) {
+      for (const b of held) await releaseAttempt(db, b);
+      return false;
+    }
+    held.push(bucket);
+  }
+  return true;
 }
 
 /** 예약을 1회 되돌린다 — 성공한 시도는 실패 한도를 깎지 않게. */

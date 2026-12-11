@@ -627,6 +627,52 @@ test("rate limit 로그인: 맞힌 로그인은 실패 한도를 깎지 않는�
   expect((await login("9999")).status).toBe(429);
 });
 
+test("rate limit 로그인: IP 한도에 걸린 요청은 계정의 실패 한도를 쓰지 않는다 — 막힌 IP가 남의 계정을 잠그지 못한다", async () => {
+  const victim = await signupUser("1234");
+  const attacker = freshIp();
+  // 공격 IP의 실패 한도(30)를 다른 유저코드로 먼저 채운다
+  for (let i = 0; i < 30; i++) {
+    const code = `X${String(i).padStart(3, "0")}`;
+    expect((await postFrom("/login", { usercode: code, password: "9999" }, attacker)).status).toBe(401);
+  }
+  // 막힌 IP에서 피해자 계정을 두드린다 — 전부 429이고, 검증까지 가지 않았으니 피해자의 몫을 쓰면 안 된다
+  for (let i = 0; i < 15; i++) {
+    expect((await postFrom("/login", { usercode: victim.usercode, password: "9999" }, attacker)).status).toBe(
+      429,
+    );
+  }
+  expect((await postFrom("/login", { usercode: victim.usercode, password: "1234" }, freshIp())).status).toBe(
+    200,
+  );
+});
+
+test("rate limit 로그인: 계정 한도에 걸린 요청은 IP의 실패 한도를 쓰지 않는다", async () => {
+  const locked = await signupUser("1234");
+  const other = await signupUser("5678");
+  for (let i = 0; i < 10; i++) {
+    expect(
+      (await postFrom("/login", { usercode: locked.usercode, password: "9999" }, freshIp())).status,
+    ).toBe(401);
+  }
+  const ip = freshIp();
+  for (let i = 0; i < 35; i++) {
+    expect((await postFrom("/login", { usercode: locked.usercode, password: "1234" }, ip)).status).toBe(429);
+  }
+  // 같은 IP의 다른 계정 로그인은 그대로 된다 — 거절된 35건이 IP 한도(30)를 채우지 않았다
+  expect((await postFrom("/login", { usercode: other.usercode, password: "5678" }, ip)).status).toBe(200);
+});
+
+test("rate limit 로그인: 한도에 걸려 거절된 요청은 세지 않는다 — 9번 틀린 뒤 맞는 PIN을 두 번 눌러도 잠기지 않는다", async () => {
+  const user = await signupUser("1234");
+  const ip = freshIp();
+  const login = (pin: string) => postFrom("/login", { usercode: user.usercode, password: pin }, ip);
+  for (let i = 0; i < 9; i++) expect((await login("9999")).status).toBe(401);
+  const both = (await Promise.all([login("1234"), login("1234")])).map((r) => r.status);
+  expect(both).toContain(200);
+  // 더블클릭 중 한도에 걸린 쪽이 있었더라도 그 거절이 몫을 영영 차지하면 안 된다
+  expect((await login("1234")).status).toBe(200);
+});
+
 test("rate limit 초대코드: 한도에 걸리면 맞는 코드도 429 — 맞고 틀림이 응답으로 갈리지 않는다", async () => {
   const ip = freshIp();
   for (let i = 0; i < 30; i++) {
