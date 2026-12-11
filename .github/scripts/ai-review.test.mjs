@@ -310,6 +310,9 @@ describe("열린 지적과 status", () => {
   it("밑줄이 든 분류도 온전히 읽고, 본문 중간에만 표식이 있는 봇 코멘트는 지적 스레드가 아니다", () => {
     const body = renderFinding({ ...HIGH, category: "test_gap", verifiedAs: "CONFIRMED" });
     expect(botThreads([node(body)])[0].category).toBe("test_gap");
+    // 검증 배지가 없어 분류가 줄 끝에 오고, 줄바꿈이 CRLF인 본문
+    const crlf = renderFinding({ ...HIGH, category: "test_gap" }).replaceAll("\n", "\r\n");
+    expect(botThreads([node(crlf)])[0].category).toBe("test_gap");
     const other = `다른 워크플로의 안내: ${FINDING_TAG("dddddddddddd", "high")} 같은 표식을 씁니다\n끝`;
     expect(botThreads([node(other)])).toEqual([]);
   });
@@ -1739,7 +1742,11 @@ describe("견고성", () => {
     expect(gemini.calls[0]).toBe("recheck");
     expect(gemini.prompts[0]).toContain("near.ts:2");
     expect(gemini.prompts[0]).not.toContain("huge.ts:2");
+    expect(gemini.prompts[0]).not.toContain("크기 한도로 전문을 싣지 못함"); // 묶음에는 안내를 넣지 않는다
     expect(r.fixed).toBe(1);
+    // 리뷰 프롬프트는 안내를 넣되(notes) 그 안내가 near.ts를 밀어내지 않는다
+    expect(gemini.prompts[1]).toContain("### packages/api/src/huge.ts\n(크기 한도로 전문을 싣지 못함");
+    expect(gemini.prompts[1]).toContain("### packages/api/src/near.ts\n```\n1\tyyyy");
   });
 
   it("검증 중 연결이 끊겨도 다시 물어 리뷰를 잃지 않는다", async () => {
