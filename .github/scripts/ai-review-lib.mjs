@@ -49,7 +49,7 @@ export const sevKey = (s) => {
   return SEV_ORDER.includes(k) ? k : "unknown";
 };
 /** 심각도 순위 — 작을수록 심각하다. 미분류는 medium과 같게 본다(모른다고 가볍게 치지 않는다). */
-const sevRank = (s) => {
+export const sevRank = (s) => {
   const k = sevKey(s);
   return k === "unknown" ? SEV_ORDER.indexOf("medium") : SEV_ORDER.indexOf(k);
 };
@@ -241,12 +241,12 @@ export function changedTables(diff) {
  * 그대로 자르면 여덟 줄이 전부 주석으로 찬다(normalizeRoastery에서 실제로 그랬다).
  */
 export function callSiteBlock(sym, hits, changedFiles, { perSymbol = 8, tooCommon = 40, label = sym } = {}) {
-  if (hits.length > tooCommon) return ""; // 이 PR의 심볼이 아니라 그냥 흔한 이름이다
   const outside = hits.filter((h) => {
     const path = h.slice(0, h.indexOf(":"));
     return !changedFiles.has(path) && !isNoiseFile(path); // 생성 문서는 원본의 사본일 뿐이다
   });
-  if (!outside.length) return "";
+  // 흔한 이름인지는 걸러 낸 뒤에 센다 — 생성 문서·바뀐 파일의 매치가 실제 참조 몇 곳을 통째로 버리게 하지 않게
+  if (!outside.length || outside.length > tooCommon) return "";
   const escaped = sym.replace(/\$/g, "\\$");
   // 마지막 갈래는 테이블 — `FROM auth_attempts WHERE`처럼 SQL 키워드 뒤에 오면 실제 쿼리다
   const USE_RE = new RegExp(
@@ -256,6 +256,8 @@ export function callSiteBlock(sym, hits, changedFiles, { perSymbol = 8, tooCommo
     const body = h.slice(h.indexOf(":", h.indexOf(":") + 1) + 1).trim();
     if (/\.(md|css):/.test(h)) return 2; // 그 심볼을 부를 수 없는 파일 — 산문이거나 우연이다
     if (/^(\*|\/\/|\/\*|#|<!--|--)/.test(body)) return 2; // -- 는 SQL 주석
+    // 테스트의 사용은 운영 코드의 사용 뒤로 — 앞에 오면 여덟 칸이 테스트로 차 실제 소비처가 밀려난다
+    if (TEST_FILE_RE.test(h.slice(0, h.indexOf(":")))) return 1;
     return USE_RE.test(body) ? 0 : 1;
   };
   const shown = outside
@@ -300,6 +302,7 @@ export function roundHistory(reviews) {
   let last = null;
   let rounds = 0;
   for (const r of reviews) {
+    if (!isBotLogin(r.user?.login)) continue; // 남이 남긴 표식으로 라운드를 건너뛰게 하지 않는다
     const m = String(r.body || "").match(REVIEWED_TAG_RE);
     if (!m) continue;
     rounds += 1;
@@ -309,6 +312,15 @@ export function roundHistory(reviews) {
 }
 
 const BADGE_RE = /\*\*(?:🔴|🟠|🟡|🔵|⚪|⚫) (CRITICAL|HIGH|MEDIUM|LOW|NIT)\*\*/;
+
+/**
+ * 이 봇이 쓰는 계정 — GITHUB_TOKEN으로 올린 글은 GraphQL에서 `github-actions`, REST에서
+ * `github-actions[bot]`으로 보인다. **표식은 이 계정이 쓴 글에서만 믿는다.** 공개 저장소라 아무나
+ * 리뷰 코멘트를 달 수 있어, 작성자를 보지 않으면 `<!-- ai-conceded -->` 한 줄로 차단 스레드를 닫거나
+ * `<!-- ai-reviewed:… -->`로 라운드를 건너뛰게 할 수 있다(표식을 인용한 정상 답글도 실수로 닫는다).
+ */
+export const BOT_LOGINS = new Set(["github-actions", "github-actions[bot]"]);
+export const isBotLogin = (login) => BOT_LOGINS.has(String(login || ""));
 
 /**
  * GraphQL reviewThreads 노드에서 **봇이 올린 지적 스레드**만 골라 루프가 쓸 모양으로 바꾼다.
@@ -322,10 +334,11 @@ export function botThreads(nodes) {
   for (const n of nodes || []) {
     const comments = n.comments?.nodes || [];
     const head = comments[0];
-    if (!head) continue;
+    if (!head || !isBotLogin(head.author?.login)) continue;
     const m = [...String(head.body || "").matchAll(FINDING_TAG_RE)][0];
     if (!m) continue;
     const badge = String(head.body).match(BADGE_RE);
+    const botReplies = comments.slice(1).filter((c) => isBotLogin(c.author?.login));
     const cat = String(head.body).match(/^\*\*[^*]+\*\* · _([^_]+)_/m);
     out.push({
       threadId: n.id,
@@ -337,14 +350,12 @@ export function botThreads(nodes) {
       category: cat ? cat[1] : "",
       text: stripTags(head.body),
       body: String(head.body),
-      closed:
-        Boolean(n.isResolved) || comments.slice(1).some((c) => CLOSED_TAG_RE.test(String(c.body || ""))),
-      botReplies: comments.slice(1).filter((c) => REPLY_TAG_RE.test(String(c.body || ""))).length,
+      closed: Boolean(n.isResolved) || botReplies.some((c) => CLOSED_TAG_RE.test(String(c.body || ""))),
+      botReplies: botReplies.filter((c) => REPLY_TAG_RE.test(String(c.body || ""))).length,
       conversation: comments.map((c) => ({
         id: c.databaseId,
         author: c.author?.login || "?",
-        bot:
-          c === head || REPLY_TAG_RE.test(String(c.body || "")) || CLOSED_TAG_RE.test(String(c.body || "")),
+        bot: isBotLogin(c.author?.login),
         text: stripTags(c.body),
       })),
     });
@@ -717,6 +728,8 @@ export function applyVerification(findings, checks) {
       // 커밋 버튼은 "확인됨"이고 수정안까지 맞다고 한 것에만 — 가능성 단계의 지적에 버튼을 주면
       // 고칠 필요가 없을지도 모르는 코드를 한 번의 클릭으로 바꾸게 된다
       fixOk: c.verdict === "CONFIRMED" && c.fixOk === true,
+      // 검증이 수정안을 **틀렸다고** 한 것은 참고용으로도 싣지 않는다 — 깨진 코드를 보여 주는 셈이다
+      fix: c.fixOk === false ? null : f.fix,
     });
   }
   return { kept, refuted };
@@ -725,10 +738,13 @@ export function applyVerification(findings, checks) {
 /** 재확인 판정에서 고쳐진 스레드만 — 판정이 없거나 OPEN이면 열린 채로 둔다 */
 export function fixedFromRecheck(targets, checks) {
   const byIndex = new Map((checks || []).map((c) => [Number(c.index), c]));
-  return targets
-    .map((t, i) => ({ t, c: byIndex.get(i) }))
-    .filter(({ c }) => c?.status === "FIXED")
-    .map(({ t, c }) => ({ ...t, reason: c.reason }));
+  return (
+    targets
+      .map((t, i) => ({ t, c: byIndex.get(i) }))
+      .filter(({ c }) => c?.status === "FIXED")
+      // 원본 스레드를 그대로 돌려준다 — 복사본에 closed를 적으면 이어지는 집계(열린 지적·status)에 안 닿는다
+      .map(({ t, c }) => ({ thread: t, reason: c.reason }))
+  );
 }
 
 // ── 프롬프트 ─────────────────────────────────────────────────────
@@ -790,7 +806,9 @@ ${
 ${CHECKLIST.map((c, i) => `    ${i + 1}. ${c}`).join("\n")}`
 }
 - findings: 버그·보안 취약점·규칙 위반·놓친 엣지 케이스·**빠진 테스트**·**설계와 유지보수성 문제**. 없으면 빈 배열. 각 항목:
-    - file: diff에 나온 경로 그대로 / line: 변경 후 파일의 줄 번호(모르면 null)
+    - file: diff에 나온 경로 그대로 / line: 변경 후 파일의 줄 번호(모르면 null). diff 밖 파일(호출부·
+      테이블을 읽는 곳)이 깨지는 결함도 file·line은 **원인이 된 이 PR의 diff 줄**에 걸고, 깨지는 바깥
+      \`파일:줄\`은 description에 적는다 — 그래야 스레드로 추적되고 고쳐질 때까지 병합을 막는다.
     - severity: critical(데이터 손실·보안 사고·인쇄된 QR 파손) / high(사용자가 겪는 오동작) /
       medium(특정 조건의 오동작·계약 위반 가능성·**바뀐 동작을 지키는 테스트가 없음**) / low(견고성·유지보수성) /
       nit(취향 — ${incremental ? "**증분 라운드에서는 쓰지 않는다**" : "꼭 필요할 때만"})
@@ -928,13 +946,18 @@ export function renderFinding(f) {
   out.push(f.description || "");
   if (f.suggestion) out.push(`\n> 제안: ${f.suggestion}`);
   if (f.fix && typeof f.fix.replacement === "string") {
-    const fence = fenceFor(f.fix.replacement);
+    // 끝 줄바꿈 하나는 줄의 끝일 뿐이다 — 그대로 두면 suggestion이 빈 줄을 하나 더 커밋한다.
+    // 빈 교체(줄 삭제)는 울타리 사이를 비워야 한다 — 빈 줄 하나를 넣으면 "빈 줄로 바꾸기"가 된다.
+    const rep = f.fix.replacement.replace(/\r?\n$/, "");
+    const fence = fenceFor(rep);
+    const inner = rep === "" ? "" : `${rep}\n`;
     // 앵커가 있으면 GitHub suggestion — "Commit suggestion" 한 번으로 반영된다.
-    // 없으면(검증이 수정안을 확인하지 못했거나, 이 PR이 안 건드린 줄) 참고용 코드 블록으로만.
+    // 없으면 참고용 코드 블록으로만 — 왜 버튼이 없는지 밝힌다.
+    const why = f.fixOk ? "이 PR이 추가한 줄 밖까지 바꾸므로" : "검증 미확인이라";
     out.push(
       f.anchor
-        ? `\n${fence}suggestion\n${f.fix.replacement}\n${fence}`
-        : `\n<sub>참고 수정안 (${f.fix.start_line}~${f.fix.end_line}행 · 검증 미확인이라 버튼 없음)</sub>\n\n${fence}\n${f.fix.replacement}\n${fence}`,
+        ? `\n${fence}suggestion\n${inner}${fence}`
+        : `\n<sub>참고 수정안 (${f.fix.start_line}~${f.fix.end_line}행 · ${why} 버튼 없음)</sub>\n\n${fence}\n${inner}${fence}`,
     );
   }
   // 검증 근거는 읽는 사람이 판단을 뒤집을 수 있게 남긴다 — 봇의 판정을 믿으라는 게 아니다.

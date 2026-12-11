@@ -62,6 +62,7 @@ import {
   SEV_ORDER,
   STATUS_CONTEXT,
   sevKey,
+  sevRank,
   thinkingVariants,
   usageLine,
   VERIFY_SCHEMA,
@@ -254,7 +255,13 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
   try {
     const pr = await ghJson(`/pulls/${prNumber}`);
     headSha = pr.head.sha;
-    const reviews = await ghJson(`/pulls/${prNumber}/reviews?per_page=100`);
+    // 리뷰는 오래된 것부터 온다 — 100건을 넘는 PR에서 첫 쪽만 읽으면 라운드 기록이 옛 커밋에 멈춘다
+    const reviews = [];
+    for (let page = 1; page <= 10; page += 1) {
+      const batch = await ghJson(`/pulls/${prNumber}/reviews?per_page=100&page=${page}`);
+      reviews.push(...batch);
+      if (batch.length < 100) break;
+    }
     const history = roundHistory(reviews);
     mode = decideMode({
       eventName: env.EVENT_NAME,
@@ -301,7 +308,13 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
         const block = text
           ? `### ${p}\n\`\`\`\n${numbered(text)}\n\`\`\``
           : `### ${p}\n(이 커밋에 없음 — 삭제·이동됨)`;
-        if (used + block.length > limit) continue;
+        // 넘치는 파일은 빼되 뺐다고 적는다 — 말없이 빠지면 모델이 "그 코드는 없다"고 읽는다
+        if (used + block.length > limit) {
+          const note = `### ${p}\n(크기 한도로 전문을 싣지 못함 — 이 파일에 대해서는 단정하지 말 것)`;
+          blocks.push(note);
+          used += note.length;
+          continue;
+        }
         blocks.push(block);
         used += block.length;
       }
@@ -374,23 +387,38 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
           attempt += 1;
           const vi = thinkingIdx.get(model) || 0;
           log(`🤖 ${label} — ${model}${attempt > 1 ? ` (${attempt}/${budget})` : ""}`);
-          const res = await fetch(`${GEMINI}/models/${model}:generateContent`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text }] }],
-              generationConfig: {
-                temperature: 0.2,
-                responseMimeType: "application/json",
-                responseSchema: schema,
-                ...variants[vi],
-              },
-            }),
-          });
+          // 네트워크가 끊기면 fetch가 던진다 — 5xx처럼 재시도·다음 후보로 가야지, 이미 끝낸 리뷰까지
+          // 통째로 잃으면 안 된다(이 함수는 실패를 던지지 않고 json: null로 돌려준다는 약속이다)
+          let res;
+          let data;
+          let errText = "";
+          try {
+            res = await fetch(`${GEMINI}/models/${model}:generateContent`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text }] }],
+                generationConfig: {
+                  temperature: 0.2,
+                  responseMimeType: "application/json",
+                  responseSchema: schema,
+                  ...variants[vi],
+                },
+              }),
+            });
+            if (res.ok) data = await res.json();
+            else errText = await res.text();
+          } catch (e) {
+            res = { ok: false, status: 599 }; // 연결 실패 — 서버 오류처럼 다룬다
+            errText = String(e?.message || e);
+          }
           if (res.ok) {
-            const data = await res.json();
             addUsage(usage, data?.usageMetadata);
-            const out = data?.candidates?.[0]?.content?.parts?.find((p) => !p.thought && p.text)?.text || "";
+            // 응답 텍스트가 여러 파트로 나뉘어 올 수 있다 — 생각 파트만 빼고 이어 붙인다
+            const out = (data?.candidates?.[0]?.content?.parts || [])
+              .filter((p) => !p.thought && p.text)
+              .map((p) => p.text)
+              .join("");
             try {
               return { model, json: JSON.parse(out) };
             } catch (_e) {
@@ -399,7 +427,6 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
               break;
             }
           }
-          const errText = await res.text();
           lastError = `${res.status} ${errorLine(errText)}`;
           // 400이면 우리가 보낸 사고 설정 형식부터 의심한다 — 시도 횟수를 쓰지 않고 같은 모델로 다시
           if (res.status === 400 && vi < variants.length - 1) {
@@ -444,11 +471,17 @@ async function discuss(c) {
     return { mode: "discuss", skipped: target.skip };
   }
   const t = target.thread;
+  // 코드 없이 판정하면 작성자 주장의 어조만 보고 수긍·하향하게 된다 — 그럴 바엔 사람에게 둔다
+  const bodies = fileBodies([t.path]);
+  if (!bodies) {
+    warn("⚠️ 지적한 파일을 읽지 못해 대화를 건너뜁니다 — 코드 없이 판정하지 않습니다.");
+    return { mode: "discuss", skipped: "no-code" };
+  }
   // 접수 신호 — 판단에는 몇십 초가 걸린다
   await post(`/pulls/comments/${commentId}/reactions`, { content: "eyes" }).catch(() => {});
 
   const res = await gemini.ask(
-    discussPrompt({ rules, thread: t, fileBodies: fileBodies([t.path]), headSha }),
+    discussPrompt({ rules, thread: t, fileBodies: bodies, headSha }),
     DISCUSS_SCHEMA,
     `대화 ${t.path}:${t.line ?? "파일"}`,
   );
@@ -459,9 +492,9 @@ async function discuss(c) {
   let { decision, severity } = res.json;
   // 하향은 실제로 낮아질 때만 — 같거나 높은 등급은 유지로 본다(대화로 등급이 오르지는 않는다)
   if (decision === "DOWNGRADE") {
-    const now = SEV_ORDER.indexOf(sevKey(t.severity));
+    // 미분류는 medium으로 센다(sevRank) — -1로 두면 비교를 건너뛰어 "하향"이 상향이 된다
     const next = SEV_ORDER.indexOf(sevKey(severity));
-    if (next < 0 || (now >= 0 && next <= now)) decision = "HOLD";
+    if (next < 0 || next <= sevRank(t.severity)) decision = "HOLD";
   }
   const last = t.botReplies + 1 >= MAX_BOT_REPLIES;
   const reply = await post(`/pulls/${prNumber}/comments/${t.commentId}/replies`, {
@@ -502,12 +535,18 @@ async function reviewRound(c) {
   const prFiles = diffFiles(prDiff);
   const lineMap = diffLineMap(prDiff);
 
+  let threads = await c.loadThreads();
   let effectiveMode = mode;
   let reviewDiff = prDiff;
   let range = "";
   if (mode === "incremental") {
+    // 범위에 열린 지적의 파일도 넣는다 — 지적받은 파일을 되돌리거나 지우면 PR 파일에서 빠져, 범위를
+    // PR 파일로만 잡으면 그 지적은 재확인되지 못하고 영원히 열려 있다
+    const openPaths = threads.filter((t) => !t.closed).map((t) => t.path);
+    const scope = [...new Set([...prFiles, ...openPaths])];
     const prev = tree && repo.fetch(history.lastReviewedSha);
-    const delta = prev ? repo.diff(history.lastReviewedSha, headSha, [...prFiles]) : null;
+    // 범위가 비면 경로 없이 diff하지 않는다 — 그러면 merge로 들어온 무관한 파일이 전부 딸려 온다
+    const delta = !prev ? null : scope.length ? repo.diff(history.lastReviewedSha, headSha, scope) : "";
     if (delta == null) {
       warn("⚠️ 직전 검토 커밋을 가져오지 못해(force-push?) 전체 리뷰로 바꿉니다.");
       effectiveMode = "full";
@@ -523,11 +562,10 @@ async function reviewRound(c) {
   );
 
   // ── 재확인: 열린 지적이 고쳐졌는가 ──────────────────────────
-  let threads = await c.loadThreads();
   const fixed = [];
   const targets = threads.filter((t) => !t.closed && (effectiveMode === "full" || deltaFiles.has(t.path)));
-  // 첫 라운드에는 열린 지적이 없다. 그 뒤로는 push든 명령이든 고쳐진 것부터 닫고 시작한다.
-  if (targets.length && tree && history.rounds > 0) {
+  // push든 명령이든 고쳐진 것부터 닫고 시작한다(첫 라운드에는 대상이 없다)
+  if (targets.length && tree) {
     const res = await gemini.ask(
       recheckPrompt({
         targets,
@@ -538,9 +576,9 @@ async function reviewRound(c) {
       `재확인 ${targets.length}건`,
     );
     gemini.prefer(res.model);
-    for (const t of fixedFromRecheck(targets, res.json?.checks)) {
+    for (const { thread: t, reason } of fixedFromRecheck(targets, res.json?.checks)) {
       const reply = await post(`/pulls/${prNumber}/comments/${t.commentId}/replies`, {
-        body: renderFixedReply(headSha, t.reason),
+        body: renderFixedReply(headSha, reason),
       });
       if (!reply.ok) {
         warn(`⚠️ 해결 답글 실패(${reply.status}) — 스레드를 열어 둡니다: ${t.path}`);
@@ -564,7 +602,8 @@ async function reviewRound(c) {
   if (tree && lookups.length) {
     const blocks = [];
     for (const { name, label } of lookups) {
-      const block = callSiteBlock(name, repo.grep(name, tree), prFiles, { label });
+      // 증분 라운드의 리뷰어는 이번에 바뀐 파일만 본다 — 그 밖의 PR 파일도 "바깥"으로 보여 줘야 한다
+      const block = callSiteBlock(name, repo.grep(name, tree), deltaFiles, { label });
       if (!block) continue;
       if (blocks.join("\n\n").length + block.length > MAX_CALLSITE_CHARS) continue; // 큰 블록 하나가 뒤의 작은 것까지 막지 않게
       blocks.push(block);
@@ -599,8 +638,13 @@ async function reviewRound(c) {
     reviewModel = res.model;
     gemini.prefer(res.model);
   } else {
-    log("ℹ️ 이 PR의 파일에 바뀐 내용이 없어(merge·rebase·lockfile만?) 리뷰를 건너뜁니다.");
-    review.summary = "리뷰할 소스 변경이 없습니다(lockfile·merge·rebase만 바뀜).";
+    if (packed.skipped.length) {
+      warn(`⚠️ diff가 한도(${MAX_DIFF_CHARS}자)를 넘어 실을 파일이 없습니다: ${packed.skipped.join(", ")}`);
+      review.summary = `diff가 커서 리뷰하지 못했습니다(제외: ${packed.skipped.join(", ")}). PR을 나누거나 \`/gemini review\`로 다시 요청하세요.`;
+    } else {
+      log("ℹ️ 이 PR의 파일에 바뀐 내용이 없어(merge·rebase·lockfile만?) 리뷰를 건너뜁니다.");
+      review.summary = "리뷰할 소스 변경이 없습니다(lockfile·merge·rebase만 바뀜).";
+    }
   }
 
   let findings = Array.isArray(review.findings) ? review.findings : [];
@@ -608,10 +652,14 @@ async function reviewRound(c) {
 
   // ── 검증 ──────────────────────────────────────────────────
   let refutedCount = 0;
-  if (findings.length && tree) {
-    const cited = [...new Set(findings.map((f) => f.file).filter(Boolean))];
+  const citedBodies =
+    findings.length && tree ? fileBodies([...new Set(findings.map((f) => f.file).filter(Boolean))]) : "";
+  if (findings.length && tree && !citedBodies) {
+    log("🔬 지적한 파일을 하나도 싣지 못해 검증을 건너뜁니다 — 코드 없이 폐기하지 않습니다.");
+  }
+  if (citedBodies) {
     const res = await gemini.ask(
-      verifyPrompt({ rules, findings, fileBodies: fileBodies(cited) }),
+      verifyPrompt({ rules, findings, fileBodies: citedBodies }),
       VERIFY_SCHEMA,
       "검증",
       {
@@ -694,6 +742,7 @@ async function reviewRound(c) {
   }
   if (!postRes.ok) throw new Error(`리뷰 등록 실패: ${postRes.status} ${await postRes.text()}`);
 
+  const lost = [];
   for (const f of placed.file) {
     const r = await post(`/pulls/${prNumber}/comments`, {
       body: renderFinding(f),
@@ -701,7 +750,19 @@ async function reviewRound(c) {
       path: f.file,
       subject_type: "file",
     });
-    if (!r.ok) warn(`⚠️ 파일 스레드 실패(${r.status}) ${f.file}: ${await r.text()}`);
+    if (!r.ok) {
+      warn(`⚠️ 파일 스레드 실패(${r.status}) ${f.file}: ${await r.text()}`);
+      lost.push(f);
+    }
+  }
+  // 스레드로 못 올린 지적은 PR 코멘트로라도 남긴다 — 로그에만 남으면 아무도 못 본다(status에는 안 잡힌다)
+  if (lost.length) {
+    const body = [
+      `⚠️ 아래 ${lost.length}건은 파일 스레드로 올리지 못해 여기 남깁니다 — status 집계에는 들어가지 않습니다.`,
+      ...lost.map((f) => `---\n\`${f.file}\`\n\n${renderFinding(f).replace(/<!--[\s\S]*?-->/g, "")}`),
+    ].join("\n\n");
+    const r = await post(`/issues/${prNumber}/comments`, { body });
+    if (!r.ok) warn(`⚠️ 대체 코멘트도 실패(${r.status}) — 위 지적은 로그에만 남습니다.`);
   }
 
   // 실제로 올라간 것으로 다시 센다 — 파일 스레드가 거절됐다면 그만큼 빠진다
