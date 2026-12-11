@@ -43,6 +43,27 @@ test("데모: API를 전부 끊어도 덱과 카드가 그대로 뜬다", async 
   await expect(page.locator("body")).toContainText(key as string);
 });
 
+// 랜딩 간결화(#134): 데모 링크와 소개 문구(.tagline)는 지우고, 조회 입력과 덱·랩 링크만 남긴다.
+// 데모 카드(DEMO26-001) 조회와 빈 칸 조회(/demo 이동)는 그대로 동작한다.
+test("랜딩: 데모 링크와 소개 문구가 없고, DEMO26-001·빈 칸 조회는 그대로 동작한다", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator("#landing")).toBeVisible();
+  await expect(page.locator(".tagline")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "데모 둘러보기" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "내 원두 덱" })).toBeVisible();
+  await expect(page.getByRole("link", { name: /랩/ })).toBeVisible();
+
+  await page.locator("#code-input").fill("DEMO26-001");
+  await page.getByRole("button", { name: "조회" }).click();
+  await expect(page).toHaveURL(/\/DEMO26-001$/);
+  await expect(page.locator("#bean")).toBeVisible();
+  await expect(page.locator("body")).toContainText("DEMO26-001");
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "조회" }).click();
+  await expect(page).toHaveURL(/\/demo$/);
+});
+
 test("랩: 로그인 → 순차 검증 입력 → 등록 → QR 발급 → 덱에서 카드 확인", async ({ page }) => {
   // 같은 원두를 다시 등록하면 확인 창이 뜬다(식별 필드가 전부 일치). e2e DB는 실행 간 유지되므로
   // 두 번째 실행부터 실제로 걸린다 — 계속 진행을 선택해 원래 동선을 그대로 검증한다.
