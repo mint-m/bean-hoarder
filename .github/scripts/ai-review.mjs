@@ -25,6 +25,7 @@ import {
   applyVerification,
   bodyFingerprints,
   botThreads,
+  CLOSED_FALLBACK_TAG,
   callSiteBlock,
   changedSymbols,
   changedTables,
@@ -40,6 +41,7 @@ import {
   FALLBACK_MODELS,
   fingerprint,
   fixedFromRecheck,
+  isBotLogin,
   isHardQuota,
   isNearDuplicate,
   isNoiseFile,
@@ -114,7 +116,9 @@ export const gitRepo = {
   },
   diff(a, b, paths) {
     try {
-      return execFileSync("git", ["diff", "--no-color", a, b, "--", ...paths], {
+      // --no-renames: 이름을 바꾼 파일을 삭제+추가로 푼다 — rename으로 보이면 diff 헤더에 새 경로만 남아
+      // 옛 경로에 걸린 열린 지적이 재확인 대상에서 빠진다
+      return execFileSync("git", ["diff", "--no-color", "--no-renames", a, b, "--", ...paths], {
         encoding: "utf8",
         maxBuffer: 32 << 20,
       });
@@ -205,10 +209,25 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
       await graphql("mutation($id:ID!){ resolveReviewThread(input:{threadId:$id}){ thread{ id } } }", {
         id: t.threadId,
       });
+      return true;
     } catch (e) {
-      // 답글의 닫힘 표식으로 이미 닫힌 것으로 센다 — 루프는 멈추지 않는다
-      warn(`⚠️ 스레드 resolve 실패(답글로 닫힘 처리): ${e.message}`);
+      warn(`⚠️ 스레드 resolve 실패(답글에 닫힘 표식을 붙입니다): ${e.message}`);
+      return false;
     }
+  };
+  /**
+   * 스레드를 닫는다 — resolve가 되면 그것으로 끝(사람이 Unresolve하면 다시 열린다). 권한이 없어 거절되면
+   * 방금 단 답글에 닫힘 표식을 덧붙여 루프가 묶이지 않게 한다.
+   */
+  const closeThread = async (t, replyRes) => {
+    if (await resolveThread(t)) return;
+    const reply = await replyRes.json().catch(() => null);
+    if (!reply?.id) return warn("⚠️ 답글 id를 몰라 닫힘 표식을 붙이지 못했습니다 — 스레드는 열려 있습니다");
+    const r = await gh(`/pulls/comments/${reply.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ body: `${reply.body ?? ""}\n${CLOSED_FALLBACK_TAG}` }),
+    });
+    if (!r.ok) warn(`⚠️ 닫힘 표식 실패(${r.status}) — 스레드는 열려 있습니다`);
   };
 
   let headSha = null;
@@ -297,11 +316,15 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
     // 오면 쓰지 않는다.
     const tree = repo.fetch(headSha) || repo.fetch(`refs/pull/${prNumber}/head`) === headSha ? headSha : null;
     if (!tree) warn("⚠️ head 커밋을 가져오지 못해 파일 전문·호출부 없이 진행합니다.");
-    /** 파일 전문 묶음 — 넘치는 파일만 건너뛴다(앞의 큰 파일 하나가 뒤의 작은 파일까지 막지 않게) */
-    const fileBodies = (paths, limit = MAX_FILE_CONTEXT_CHARS) => {
-      if (!tree) return "";
+    /**
+     * 파일 전문 묶음 — 넘치는 파일만 건너뛴다(앞의 큰 파일 하나가 뒤의 작은 파일까지 막지 않게).
+     * loaded는 실제로 실은 파일 수(삭제됐다는 사실도 센다) — 크기 한도 안내만 있는 묶음은 "코드 없음"이다.
+     */
+    const loadBodies = (paths, limit = MAX_FILE_CONTEXT_CHARS) => {
+      if (!tree) return { text: "", loaded: 0 };
       const blocks = [];
       let used = 0;
+      let loaded = 0;
       for (const p of paths) {
         if (isNoiseFile(p)) continue;
         const text = repo.show(tree, p);
@@ -317,12 +340,14 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
         }
         blocks.push(block);
         used += block.length;
+        loaded += 1;
       }
-      return blocks.join("\n\n");
+      return { text: blocks.join("\n\n"), loaded };
     };
+    const fileBodies = (paths, limit) => loadBodies(paths, limit).text;
 
-    const shared = { env, pr, prNumber, headSha, rules, now, log, warn, repo, tree, fileBodies };
-    const io = { gh, post, loadThreads, resolveThread, setStatus, refreshStatus, failOn };
+    const shared = { env, pr, prNumber, headSha, rules, now, log, warn, repo, tree, fileBodies, loadBodies };
+    const io = { gh, post, loadThreads, closeThread, setStatus, refreshStatus, failOn };
     if (mode === "discuss") return await discuss({ ...shared, ...io, gemini });
     return await reviewRound({ ...shared, ...io, gemini, mode, reviews, history });
   } catch (err) {
@@ -463,7 +488,7 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
 
 /** 대화 — 작성자가 지적 스레드에 답했다. 코드를 다시 보고 수긍·하향·유지 중 하나로 답한다. */
 async function discuss(c) {
-  const { env, prNumber, headSha, rules, log, warn, gh, post, gemini, fileBodies } = c;
+  const { env, prNumber, headSha, rules, log, warn, gh, post, gemini, loadBodies } = c;
   const commentId = Number(env.COMMENT_ID);
   const target = discussTarget(await c.loadThreads(), commentId);
   if (target.skip) {
@@ -472,8 +497,8 @@ async function discuss(c) {
   }
   const t = target.thread;
   // 코드 없이 판정하면 작성자 주장의 어조만 보고 수긍·하향하게 된다 — 그럴 바엔 사람에게 둔다
-  const bodies = fileBodies([t.path]);
-  if (!bodies) {
+  const { text: bodies, loaded } = loadBodies([t.path]);
+  if (!loaded) {
     warn("⚠️ 지적한 파일을 읽지 못해 대화를 건너뜁니다 — 코드 없이 판정하지 않습니다.");
     return { mode: "discuss", skipped: "no-code" };
   }
@@ -501,7 +526,7 @@ async function discuss(c) {
     body: renderDiscussReply({ decision, severity, reply: res.json.reply, last }),
   });
   if (!reply.ok) throw new Error(`대화 답글 실패: ${reply.status} ${await reply.text()}`);
-  if (decision === "CONCEDE") await c.resolveThread(t);
+  if (decision === "CONCEDE") await c.closeThread(t, reply);
   if (decision === "DOWNGRADE") {
     const r = await gh(`/pulls/comments/${t.commentId}`, {
       method: "PATCH",
@@ -516,7 +541,23 @@ async function discuss(c) {
 
 /** 리뷰 라운드 — 재확인 → 리뷰 → 검증 → 등록 → status */
 async function reviewRound(c) {
-  const { env, pr, prNumber, headSha, rules, now, log, warn, repo, tree, fileBodies, gh, post, gemini } = c;
+  const {
+    env,
+    pr,
+    prNumber,
+    headSha,
+    rules,
+    now,
+    log,
+    warn,
+    repo,
+    tree,
+    fileBodies,
+    loadBodies,
+    gh,
+    post,
+    gemini,
+  } = c;
   const { mode, reviews, history, failOn } = c;
   await c.setStatus(
     "pending",
@@ -584,9 +625,9 @@ async function reviewRound(c) {
         warn(`⚠️ 해결 답글 실패(${reply.status}) — 스레드를 열어 둡니다: ${t.path}`);
         continue;
       }
-      await c.resolveThread(t);
+      await c.closeThread(t, reply);
       t.closed = true;
-      fixed.push(t);
+      fixed.push({ ...t, reason }); // 본문의 "해결 확인" 목록이 사유를 적는다
     }
     log(`🔄 재확인 ${targets.length}건 — 해결 ${fixed.length}`);
   }
@@ -612,6 +653,7 @@ async function reviewRound(c) {
   }
 
   let review = { summary: "", findings: [], verdict: "COMMENT" };
+  let unreviewed = false; // 실을 diff가 없어서가 아니라 너무 커서 못 봤다
   let reviewModel = null;
   if (packed.text.trim()) {
     const res = await gemini.ask(
@@ -639,6 +681,7 @@ async function reviewRound(c) {
     gemini.prefer(res.model);
   } else {
     if (packed.skipped.length) {
+      unreviewed = true;
       warn(`⚠️ diff가 한도(${MAX_DIFF_CHARS}자)를 넘어 실을 파일이 없습니다: ${packed.skipped.join(", ")}`);
       review.summary = `diff가 커서 리뷰하지 못했습니다(제외: ${packed.skipped.join(", ")}). PR을 나누거나 \`/gemini review\`로 다시 요청하세요.`;
     } else {
@@ -652,14 +695,15 @@ async function reviewRound(c) {
 
   // ── 검증 ──────────────────────────────────────────────────
   let refutedCount = 0;
-  const citedBodies =
-    findings.length && tree ? fileBodies([...new Set(findings.map((f) => f.file).filter(Boolean))]) : "";
-  if (findings.length && tree && !citedBodies) {
+  const cited = findings.length
+    ? loadBodies([...new Set(findings.map((f) => f.file).filter(Boolean))])
+    : null;
+  if (cited && !cited.loaded) {
     log("🔬 지적한 파일을 하나도 싣지 못해 검증을 건너뜁니다 — 코드 없이 폐기하지 않습니다.");
   }
-  if (citedBodies) {
+  if (cited?.loaded) {
     const res = await gemini.ask(
-      verifyPrompt({ rules, findings, fileBodies: citedBodies }),
+      verifyPrompt({ rules, findings, fileBodies: cited.text }),
       VERIFY_SCHEMA,
       "검증",
       {
@@ -677,7 +721,9 @@ async function reviewRound(c) {
   }
 
   // ── 중복 제거·배치 ─────────────────────────────────────────
-  const seen = new Set([...threads.map((t) => t.sig), ...bodyFingerprints(reviews.map((r) => r.body))]);
+  // 본문 지문은 봇의 리뷰에서만 — 남의 리뷰에 지문을 미리 적어 두면 진짜 지적이 "중복"으로 버려진다
+  const botBodies = reviews.filter((r) => isBotLogin(r.user?.login)).map((r) => r.body);
+  const seen = new Set([...threads.map((t) => t.sig), ...bodyFingerprints(botBodies)]);
   const fresh = findings.filter((f) => !seen.has(fingerprint(f)) && !isNearDuplicate(f, open));
   const dupCount = findings.length - fresh.length;
   const placed = placeFindings(fresh, lineMap, prFiles);
@@ -690,7 +736,12 @@ async function reviewRound(c) {
     [...threads, ...[...placed.inline, ...placed.file].map((f) => ({ severity: f.severity, closed: false }))],
     failOn,
   );
+  if (unreviewed) {
+    projected.state = "error";
+    projected.description = "diff가 커서 리뷰하지 못함 — PR을 나누거나 /gemini review";
+  }
   const renderArgs = {
+    reviewed: !unreviewed,
     review,
     mode: effectiveMode,
     round: history.rounds + 1,
@@ -767,7 +818,7 @@ async function reviewRound(c) {
 
   // 실제로 올라간 것으로 다시 센다 — 파일 스레드가 거절됐다면 그만큼 빠진다
   threads = await c.loadThreads();
-  const status = computeStatus(threads, failOn);
+  const status = unreviewed ? projected : computeStatus(threads, failOn);
   await c.setStatus(status.state, status.description);
   log(
     `✅ 라운드 ${history.rounds + 1} 완료 — status ${status.state}: ${status.description} · ${usageLine(gemini.usage)}`,

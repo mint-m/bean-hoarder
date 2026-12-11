@@ -19,11 +19,16 @@ export const FINDING_TAG_RE = /<!-- ai-finding:([0-9a-f]{12})(?: sev=([a-z]+))? 
 /** 라운드가 검토를 마친 커밋 — 다음 push는 여기서부터의 증분만 본다 */
 export const REVIEWED_TAG = (sha) => `<!-- ai-reviewed:${sha} -->`;
 const REVIEWED_TAG_RE = /<!-- ai-reviewed:([0-9a-f]{40}) -->/;
-/** 봇이 "고쳐졌다"고 확인한 답글 — resolve API가 거절돼도 이 답글로 닫힌 것으로 센다 */
+/** 봇이 "고쳐졌다"고 확인한 답글 — 기록용이다. 닫혔는지는 GitHub의 resolve 상태가 정한다. */
 export const FIXED_TAG = (sha) => `<!-- ai-fixed:${sha} -->`;
-/** 봇이 작성자의 반박에 수긍한 답글 — 고쳐진 것과 같이 닫힌 것으로 센다 */
+/** 봇이 작성자의 반박에 수긍한 답글 — 기록용 */
 export const CONCEDED_TAG = "<!-- ai-conceded -->";
-const CLOSED_TAG_RE = /<!-- ai-(?:fixed:[0-9a-f]{7,40}|conceded) -->/;
+/**
+ * resolve API가 거절됐을 때만 답글에 덧붙이는 닫힘 표식. 평소에는 GitHub의 resolve 상태가 단일 소스다 —
+ * 표식만으로 닫으면 봇이 잘못 닫은 스레드를 사람이 Unresolve해도 다시 열리지 않는다.
+ */
+export const CLOSED_FALLBACK_TAG = "<!-- ai-closed -->";
+const CLOSED_TAG_RE = /<!-- ai-closed -->/;
 /** 봇이 스레드 대화에 단 답글 — 스레드당 왕복 횟수를 세는 데 쓴다 */
 export const REPLY_TAG = "<!-- ai-reply -->";
 const REPLY_TAG_RE = /<!-- ai-reply -->/;
@@ -93,13 +98,16 @@ export function diffLineMap(diff) {
   const map = new Map();
   let path = null;
   let newLine = 0;
+  // 헤더(---/+++)는 헌크 밖에서만 읽는다 — "++ x"를 추가한 줄은 diff에서 "+++ x"로 보인다
+  let inHunk = false;
   for (const raw of diff.split("\n")) {
     if (raw.startsWith("diff --git ")) {
       path = (raw.match(/ b\/(.+)$/) || [])[1] || null;
+      inHunk = false;
       continue;
     }
-    if (raw.startsWith("--- ")) continue;
-    if (raw.startsWith("+++ ")) {
+    if (!inHunk && raw.startsWith("--- ")) continue;
+    if (!inHunk && raw.startsWith("+++ ")) {
       const plus = raw.match(/^\+\+\+ b\/(.+)$/);
       path = plus ? plus[1] : null; // +++ /dev/null — 삭제된 파일에는 달 줄이 없다
       continue;
@@ -107,6 +115,7 @@ export function diffLineMap(diff) {
     const hunk = raw.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
     if (hunk) {
       newLine = Number(hunk[1]);
+      inHunk = true;
       continue;
     }
     if (!path) continue;
@@ -1001,6 +1010,7 @@ export function usageLine(u) {
  * 다음에 할 일을 안다.
  */
 export function renderBody({
+  reviewed = true,
   review,
   mode,
   round,
@@ -1082,6 +1092,7 @@ export function renderBody({
   if (degraded) {
     out.push(`> ⚠️ 1순위 \`${intendedModel}\`이 끝내 열리지 않아 아래 세대가 검토했습니다.`);
   }
-  out.push(REVIEWED_TAG(headSha));
+  // 실제로 보지 못한 커밋에는 검토 표식을 남기지 않는다 — 남기면 다음 push가 증분만 보고 영영 건너뛴다
+  if (reviewed) out.push(REVIEWED_TAG(headSha));
   return out.join("\n");
 }

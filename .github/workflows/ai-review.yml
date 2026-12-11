@@ -23,9 +23,11 @@ on:
 
 # 같은 PR의 리뷰 라운드는 하나만 — 연달아 push하면 앞 라운드를 취소하고 최신 커밋만 본다.
 # status 재계산과 대화는 따로 줄을 세운다. 같은 그룹이면 스레드 하나 닫거나 답할 때마다 진행 중인
-# 리뷰가 죽는다. 대화는 답글마다 그룹이 달라 서로 취소하지 않는다.
+# 리뷰가 죽는다. 대화는 스레드(루트 코멘트)마다 한 그룹 — 같은 스레드에 연달아 답하면 앞 실행을 취소하고
+# 마지막 답글에 한 번만 답한다(앞 답글도 대화 기록으로 읽는다). 답글마다 따로 돌면 둘 다 "작성자 차례"로
+# 읽어 봇 답글이 겹치고 왕복 한도를 넘는다. 다른 스레드끼리는 서로 취소하지 않는다.
 concurrency:
-  group: ai-review-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event_name == 'pull_request_review_thread' && 'status' || github.event_name == 'pull_request_review_comment' && format('discuss-{0}', github.event.comment.id) || 'review' }}
+  group: ai-review-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event_name == 'pull_request_review_thread' && 'status' || github.event_name == 'pull_request_review_comment' && format('discuss-{0}', github.event.comment.in_reply_to_id || github.event.comment.id) || 'review' }}
   cancel-in-progress: true
 
 # pull-requests:write — 리뷰·스레드 등록, 답글, 하향 시 지적 수정, 스레드 resolve.

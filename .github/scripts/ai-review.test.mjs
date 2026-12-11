@@ -4,11 +4,16 @@
 // → 틀린 지적 resolve(status만 재계산). 가짜 GitHub는 올라온 리뷰 코멘트를 스레드로 쌓아, 다음
 // 라운드가 실제처럼 그 스레드를 읽고 이어 가게 한다.
 
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { run } from "./ai-review.mjs";
+import { gitRepo, run } from "./ai-review.mjs";
 import {
   applyVerification,
   botThreads,
+  CLOSED_FALLBACK_TAG,
   callSiteBlock,
   changedTables,
   computeStatus,
@@ -64,6 +69,20 @@ describe("diff 해석", () => {
     const map = diffLineMap(PR_DIFF);
     expect([...map.get("packages/api/src/auth.ts")]).toEqual([11, 12]);
     expect(map.has("docs/old.md")).toBe(false);
+  });
+
+  it("헌크 안에서 '+++'로 시작하는 줄(추가된 '++ x')을 파일 헤더로 읽지 않는다", () => {
+    const diff = [
+      "diff --git a/n.md b/n.md",
+      "--- a/n.md",
+      "+++ b/n.md",
+      "@@ -1,1 +1,3 @@",
+      " 첫 줄",
+      "+++ count",
+      "+끝",
+      "",
+    ].join("\n");
+    expect([...diffLineMap(diff).get("n.md")]).toEqual([2, 3]);
   });
 
   it("지운 파일도 PR 파일로 센다", () => {
@@ -218,7 +237,7 @@ describe("열린 지적과 status", () => {
     expect(threads[1].severity).toBe("critical");
   });
 
-  it("resolve됐거나 봇의 해결 답글이 있으면 닫힌 것으로 센다", () => {
+  it("resolve됐거나, resolve가 거절돼 봇이 닫힘 표식을 붙였으면 닫힌 것으로 센다", () => {
     const tag = FINDING_TAG("abcdef012345", "high");
     const [a, b] = botThreads([
       node(tag, { isResolved: true }),
@@ -226,13 +245,30 @@ describe("열린 지적과 status", () => {
         comments: {
           nodes: [
             { databaseId: 1, body: tag, author: BOT },
-            { databaseId: 2, body: `ok <!-- ai-fixed:${SHA2} -->`, author: BOT },
+            { databaseId: 2, body: `ok <!-- ai-fixed:${SHA2} -->\n${CLOSED_FALLBACK_TAG}`, author: BOT },
           ],
         },
       }),
     ]);
     expect(a.closed).toBe(true);
     expect(b.closed).toBe(true);
+  });
+
+  it("봇이 닫은 스레드를 사람이 Unresolve하면 다시 열린다 — 해결 답글은 기록일 뿐이다", () => {
+    const tag = FINDING_TAG("abcdef012345", "high");
+    const [t] = botThreads([
+      node(tag, {
+        isResolved: false,
+        comments: {
+          nodes: [
+            { databaseId: 1, body: tag, author: BOT },
+            { databaseId: 2, body: `ok <!-- ai-fixed:${SHA2} -->`, author: BOT },
+            { databaseId: 3, body: "🙆 수긍 <!-- ai-reply -->\n<!-- ai-conceded -->", author: BOT },
+          ],
+        },
+      }),
+    ]);
+    expect(t.closed).toBe(false);
   });
 
   it("사람이 단 해결·수긍 표식은 스레드를 닫지 않고, 봇 답글 수에도 들지 않는다", () => {
@@ -330,6 +366,9 @@ function fakeGitHub({ headSha = SHA1, diff = PR_DIFF } = {}) {
     statuses: [],
     calls: [],
     failResolve: false,
+    rejectInline: false, // 리뷰 API가 인라인 줄 하나 때문에 리뷰 전체를 422로 거절하는 경우
+    failFileThread: false,
+    issueComments: [],
     nextId: 100,
     posted: [], // 리뷰 인라인 코멘트 페이로드 그대로
     patched: [],
@@ -370,6 +409,8 @@ function fakeGitHub({ headSha = SHA1, diff = PR_DIFF } = {}) {
     if (path.startsWith("/pulls/7/reviews") && method === "GET")
       return json(gh.reviews.map((r) => ({ user: { login: "github-actions[bot]" }, ...r })));
     if (path === "/pulls/7/reviews" && method === "POST") {
+      if (gh.rejectInline && body.comments?.length)
+        return json({ message: "line must be part of the diff" }, 422);
       gh.reviews.push({ body: body.body, commit_id: body.commit_id });
       for (const c of body.comments || []) {
         gh.posted.push(c);
@@ -384,6 +425,7 @@ function fakeGitHub({ headSha = SHA1, diff = PR_DIFF } = {}) {
       return json({ id: 1 });
     }
     if (path === "/pulls/7/comments" && method === "POST") {
+      if (gh.failFileThread) return json({ message: "Validation Failed" }, 422);
       gh.threads.push({
         id: `T${gh.nextId}`,
         isResolved: false,
@@ -395,10 +437,11 @@ function fakeGitHub({ headSha = SHA1, diff = PR_DIFF } = {}) {
     }
     const reply = path.match(/^\/pulls\/7\/comments\/(\d+)\/replies$/);
     if (reply) {
+      const id = gh.nextId++;
       gh.threads
         .find((t) => t.comments[0].databaseId === Number(reply[1]))
-        .comments.push({ databaseId: gh.nextId++, body: body.body });
-      return json({ id: 3 }, 201);
+        .comments.push({ databaseId: id, body: body.body });
+      return json({ id, body: body.body }, 201);
     }
     const patch = path.match(/^\/pulls\/comments\/(\d+)$/);
     if (patch && method === "PATCH") {
@@ -413,6 +456,10 @@ function fakeGitHub({ headSha = SHA1, diff = PR_DIFF } = {}) {
       return json({}, 201);
     }
     if (path.includes("/reactions")) return json({}, 201);
+    if (path === "/issues/7/comments" && method === "POST") {
+      gh.issueComments.push(body.body);
+      return json({ id: 99 }, 201);
+    }
     throw new Error(`unexpected ${method} ${url}`);
   };
   return gh;
@@ -580,6 +627,10 @@ describe("리뷰 루프", () => {
     expect(gh.reviews[1].body).toContain("해결 확인 **1건**");
     // 본문의 상태는 방금 닫은 스레드를 빼고 센다 — 복사본만 닫으면 "미수렴"으로 찍혀 status와 어긋난다
     expect(gh.reviews[1].body).toContain("✅ 수렴");
+    expect(gh.reviews[1].body).toContain("11행이 이제 검증 뒤에 기록"); // 해결 사유
+    expect(gh.reviews[1].body).not.toContain("undefined");
+    // resolve가 되면 닫힘 표식은 붙이지 않는다 — 사람이 Unresolve하면 다시 열려야 한다
+    expect(gh.threads[0].comments.at(-1).body).not.toContain(CLOSED_FALLBACK_TAG);
     expect(gh.statuses.at(-1)).toMatchObject({ sha: SHA2, state: "success" });
   });
 
@@ -625,6 +676,8 @@ describe("리뷰 루프", () => {
     });
     expect(r.status.state).toBe("success");
     expect(gh.threads[0].isResolved).toBe(false);
+    // 권한이 없을 때만 해결 답글에 닫힘 표식을 덧붙인다
+    expect(gh.threads[0].comments.at(-1).body).toContain(CLOSED_FALLBACK_TAG);
   });
 
   it("이미 올린 지적은 다시 올리지 않는다", async () => {
@@ -1030,6 +1083,13 @@ describe("대화 라운드", () => {
     expect(gh.patched).toEqual([]);
   });
 
+  it("지적한 파일이 크기 한도를 넘어 코드를 못 실어도 건너뛴다", async () => {
+    const { gemini, go } = setup(undefined, { repoFiles: { [SHA1]: { [HIGH.file]: "x".repeat(130_000) } } });
+    const r = await go();
+    expect(r.skipped).toBe("no-code");
+    expect(gemini.calls).toEqual([]);
+  });
+
   it("지적한 파일을 읽지 못하면 코드 없이 판정하지 않고 건너뛴다", async () => {
     const { gh, gemini, go } = setup(undefined, { repoFiles: {} });
     const r = await go();
@@ -1039,7 +1099,98 @@ describe("대화 라운드", () => {
   });
 });
 
+describe("실제 git", () => {
+  it("이름을 바꾼 파일은 삭제+추가로 풀어 옛 경로의 지적도 증분에 잡힌다", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ai-review-git-"));
+    const env = { ...process.env };
+    try {
+      const git = (...a) =>
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], {
+          cwd: dir,
+          encoding: "utf8",
+        });
+      git("init", "-q");
+      writeFileSync(join(dir, "a.ts"), "export const x = 1;\nexport const y = 2;\nexport const z = 3;\n");
+      git("add", ".");
+      git("commit", "-qm", "1");
+      const before = git("rev-parse", "HEAD").trim();
+      git("mv", "a.ts", "b.ts");
+      writeFileSync(join(dir, "b.ts"), "export const x = 1;\nexport const y = 2;\nexport const z = 4;\n");
+      git("commit", "-qam", "2");
+      const after = git("rev-parse", "HEAD").trim();
+      // gitRepo는 현재 작업 폴더의 저장소를 쓴다 — 이 테스트 동안만 임시 저장소를 가리키게 한다
+      process.env.GIT_DIR = join(dir, ".git");
+      process.env.GIT_WORK_TREE = dir;
+      const delta = gitRepo.diff(before, after, ["a.ts", "b.ts"]);
+      expect([...diffFiles(delta)].sort()).toEqual(["a.ts", "b.ts"]);
+    } finally {
+      process.env.GIT_DIR = env.GIT_DIR;
+      process.env.GIT_WORK_TREE = env.GIT_WORK_TREE;
+      if (env.GIT_DIR === undefined) delete process.env.GIT_DIR;
+      if (env.GIT_WORK_TREE === undefined) delete process.env.GIT_WORK_TREE;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("견고성", () => {
+  it("남의 리뷰에 적힌 지적 지문으로 진짜 지적을 '중복' 처리하지 않는다", async () => {
+    const gh = fakeGitHub();
+    gh.reviews.push({ body: FINDING_TAG(fingerprint(HIGH), "high"), user: { login: "mallory" } });
+    const gemini = fakeGemini({
+      review: [{ summary: "s", checklist: [], findings: [HIGH], verdict: "REQUEST_CHANGES" }],
+      verify: [{ checks: [{ index: 0, verdict: "CONFIRMED", reason: "11행" }] }],
+    });
+    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "a\nb\n" } });
+    const r = await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+    expect(r).toMatchObject({ posted: 1, status: { state: "failure" } });
+  });
+
+  it("지적한 파일이 전부 크기 한도를 넘으면 검증을 건너뛰고 지적은 그대로 올린다", async () => {
+    const gh = fakeGitHub();
+    const gemini = fakeGemini({
+      review: [{ summary: "s", checklist: [], findings: [HIGH], verdict: "REQUEST_CHANGES" }],
+    });
+    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "x".repeat(130_000) } });
+    const h = harness({ gh, gemini, repo });
+    const r = await h.go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+    expect(gemini.calls).toEqual(["review"]);
+    expect(r).toMatchObject({ posted: 1 });
+    expect(h.logs.join("\n")).toContain("검증을 건너뜁니다");
+  });
+
+  it("diff가 너무 커서 아무것도 못 봤으면 검토 표식을 남기지 않고 error로 둔다", async () => {
+    const huge = `diff --git a/big.ts b/big.ts\n--- a/big.ts\n+++ b/big.ts\n@@ -1 +1 @@\n+${"y".repeat(260_000)}\n`;
+    const gh = fakeGitHub({ diff: huge });
+    const gemini = fakeGemini({});
+    const r = await harness({ gh, gemini, repo: fakeRepo({ [SHA1]: {} }) }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "opened",
+    });
+    expect(gemini.calls).toEqual([]);
+    expect(r.status.state).toBe("error");
+    expect(gh.reviews[0].body).not.toContain("ai-reviewed:");
+    expect(gh.reviews[0].body).toContain("big.ts");
+    expect(gh.statuses.at(-1).state).toBe("error");
+  });
+
+  it("인라인이 422로 거절되면 줄 지적을 파일 스레드로 내리고, 그것도 실패하면 PR 코멘트로 남긴다", async () => {
+    const gh = fakeGitHub();
+    gh.rejectInline = true;
+    gh.failFileThread = true;
+    const gemini = fakeGemini({
+      review: [{ summary: "s", checklist: [], findings: [HIGH], verdict: "REQUEST_CHANGES" }],
+      verify: [{ checks: [{ index: 0, verdict: "CONFIRMED", reason: "11행" }] }],
+    });
+    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "a\nb\n" } });
+    const h = harness({ gh, gemini, repo });
+    await h.go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+    expect(gh.reviews).toHaveLength(1); // 인라인 없이 다시 올린 리뷰
+    expect(gh.issueComments).toHaveLength(1);
+    expect(gh.issueComments[0]).toContain(HIGH.file);
+    expect(gh.issueComments[0]).toContain(HIGH.description);
+    expect(gh.issueComments[0]).not.toContain("ai-finding:"); // 스레드로 오인되지 않게
+  });
   it("검증 중 연결이 끊겨도 다시 물어 리뷰를 잃지 않는다", async () => {
     const gh = fakeGitHub();
     const gemini = fakeGemini({
