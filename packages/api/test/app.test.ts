@@ -763,6 +763,20 @@ test("rate limit 복구키: 틀린 복구키 40건을 동시에 보내도 IP당 
   expect(count(statuses, 429)).toBe(10);
 });
 
+test("rate limit 복구키: 맞는 복구키로 복구해도 오답 한도를 깎지 않는다", async () => {
+  const user = await signupUser("1234");
+  const ip = freshIp();
+  const key = (i: number) => `${String(i).padStart(4, "0")}-1111-1111-1111-1111`;
+  for (let i = 0; i < 29; i++) {
+    expect((await postFrom("/recover", { recovery_key: key(i), password: "5678" }, ip)).status).toBe(404);
+  }
+  expect((await postFrom("/recover", { recovery_key: user.recovery, password: "5678" }, ip)).status).toBe(
+    200,
+  );
+  expect((await postFrom("/recover", { recovery_key: key(99), password: "5678" }, ip)).status).toBe(404);
+  expect((await postFrom("/recover", { recovery_key: key(98), password: "5678" }, ip)).status).toBe(429);
+});
+
 test("rate limit: 만료된 auth_attempts 버킷은 다음 시도 기록 때 지워진다 (#41)", async () => {
   const { reserveAttempt } = await import("../src/lib/ratelimit");
   const { createDb } = await import("../src/db");
