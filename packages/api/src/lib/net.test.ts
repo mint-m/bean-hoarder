@@ -770,6 +770,11 @@ test("pageToText: 이모지 변형 선택자(☕️) 바로 뒤의 이름도 본
     '<script type="application/ld+json">{"@type":"Product","name":"에티오피아 게뎁","brand":{"name":"FRITZ"}}</script>' +
     "<h1>☕\uFE0F에티오피아 게뎁</h1><p>⭐\uFE0FFRITZ</p>";
   assert.equal(pageToText(html), "☕\uFE0F에티오피아 게뎁\n⭐\uFE0FFRITZ");
+  // 키캡 이모지의 둘러싸기 부호(U+20E3)도 마찬가지
+  const keycap =
+    '<script type="application/ld+json">{"@type":"Product","name":"에티오피아 게뎁","brand":{"name":"FRITZ"}}</script>' +
+    "<h1>1\uFE0F\u20E3에티오피아 게뎁</h1><p>#\uFE0F\u20E3FRITZ</p>";
+  assert.equal(pageToText(keycap), "1\uFE0F\u20E3에티오피아 게뎁\n#\uFE0F\u20E3FRITZ");
 });
 
 test("pageToText: 결합 부호(NFD)와 보충 평면 글자도 단어의 일부로 본다", () => {

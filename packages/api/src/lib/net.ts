@@ -553,9 +553,10 @@ export function pageMeta(html: string): string[] {
 /** /api/fetch가 돌려주는 텍스트의 상한. */
 export const PAGE_TEXT_MAX = 20_000;
 
-/** 단어를 이루는 글자 — 한글·악센트 라틴 문자, 결합 부호(NFD `n`+`◌̃`)도 포함해야 `나무`가 `소나무` 안에서 "본문에
+/** 단어를 이루는 글자 — 한글·악센트 라틴 문자, 결합 부호(NFD `n`+`◌̃`, 범주 Mn·Mc)도 포함해야 `나무`가 `소나무` 안에서 "본문에
  * 있다"로 잡히지 않는다. */
-const WORD = /^(?!\p{Variation_Selector})[\p{L}\p{N}\p{M}]$/u; // 변형 선택자(☕️의 U+FE0F)는 이모지의 일부라 글자가 아니다
+// 이모지의 일부는 글자가 아니다 — 변형 선택자(☕️의 U+FE0F, 범주 Mn)와 둘러싸기 부호(1️⃣의 U+20E3, 범주 Me)는 뺀다
+const WORD = /^(?!\p{Variation_Selector})[\p{L}\p{N}\p{Mn}\p{Mc}]$/u;
 
 /** `s`에서 위치 `i`에 **시작하는** 코드 포인트가 단어 글자인지 — 보충 평면 문자(𝐁·이모지)는 서로게이트 쌍으로 읽는다. */
 const wordAt = (s: string, i: number): boolean => {
