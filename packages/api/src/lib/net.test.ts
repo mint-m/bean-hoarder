@@ -761,6 +761,15 @@ test("pageToText: 단어 경계에 걸린 일치를 건너뛰고 뒤의 온전�
   // 겹치는 반복(aaa 안의 aa)에서 실패 뒤 다시 맞추는 경로
   assert.ok(!lines("aa", "aaa aa").includes("aa"));
   assert.ok(lines("aa", "aaa aaaa").includes("aa"));
+  // 실패 함수로만 찾을 수 있는 겹친 일치 — xA-A의 A-A는 왼쪽 경계 실패, 겹쳐 시작하는 A-A(-A)가 온전한 일치
+  assert.ok(!lines("A-A", "xA-A-A").includes("A-A"));
+});
+
+test("pageToText: 이모지 변형 선택자(☕️) 바로 뒤의 이름도 본문에 있는 것으로 본다", () => {
+  const html =
+    '<script type="application/ld+json">{"@type":"Product","name":"에티오피아 게뎁","brand":{"name":"FRITZ"}}</script>' +
+    "<h1>☕\uFE0F에티오피아 게뎁</h1><p>⭐\uFE0FFRITZ</p>";
+  assert.equal(pageToText(html), "☕\uFE0F에티오피아 게뎁\n⭐\uFE0FFRITZ");
 });
 
 test("pageToText: 결합 부호(NFD)와 보충 평면 글자도 단어의 일부로 본다", () => {
