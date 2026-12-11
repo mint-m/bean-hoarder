@@ -162,3 +162,22 @@ test("pageMeta: JSON-LD additionalProperty의 숫자 value도 읽는다", () => 
   const html = `<script type="application/ld+json">${JSON.stringify(ld)}</script>`;
   assert.deepEqual(pageMeta(html), ["콜롬비아 우일라", "고도: 1900", "용량: 200"]);
 });
+
+test("pageMeta: additionalProperty가 배열 없이 객체 하나여도 읽는다", () => {
+  const ld = {
+    "@type": "Product",
+    name: "과테말라 우에우에테낭고",
+    additionalProperty: { name: "품종", value: "Bourbon" },
+  };
+  const html = `<script type="application/ld+json">${JSON.stringify(ld)}</script>`;
+  assert.deepEqual(pageMeta(html), ["과테말라 우에우에테낭고", "품종: Bourbon"]);
+});
+
+test("htmlToText: svg 밖의 잡음 블록은 HTML 파서처럼 `/>`를 무시하고 닫는 태그까지 버린다", () => {
+  // 브라우저는 <iframe/>을 열린 태그로 읽고, 닫힐 때까지를 화면에 그리지 않는(raw text) 내용으로 본다.
+  // 사람에게 보이지 않는 글자를 AI에게 보일 이유가 없다.
+  const t = htmlToText(
+    "<h1>르완다 니야마셰케</h1><iframe src=a /><p>숨은 글자</p></iframe><p>컵노트 체리</p>",
+  );
+  assert.equal(t, "르완다 니야마셰케\n컵노트 체리");
+});

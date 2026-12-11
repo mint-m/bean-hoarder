@@ -165,7 +165,9 @@ export function pageMeta(html: string): string[] {
       for (const v of [ldText(p.name), ldText(p.brand), ldText(p.description).slice(0, META_DESC_MAX)]) {
         if (v) lines.push(v);
       }
-      const props = Array.isArray(p.additionalProperty) ? p.additionalProperty : [];
+      // schema.org는 값 하나를 배열 없이 객체로 쓰는 것도 허용한다
+      const raw = p.additionalProperty;
+      const props = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? [raw] : [];
       for (const prop of props as LdNode[]) {
         const k = ldText(prop?.name);
         const v = ldText(prop?.value);
