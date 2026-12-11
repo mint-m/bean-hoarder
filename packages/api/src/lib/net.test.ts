@@ -387,3 +387,39 @@ test("pageToText: 상한 안에 들어오는 본문과 겹치는 긴 메타는 �
   const exact = `<meta name="description" content="끝줄"><p>${"나".repeat(10)}</p><p>끝줄</p>`;
   assert.equal(pageToText(exact, 13), `${"나".repeat(10)}\n끝줄`);
 });
+
+test("htmlToText: iframe·noscript는 안의 `<iframe>` 문구를 중첩으로 세지 않고 첫 닫는 태그에서 닫는다", () => {
+  const fallback = '<iframe src="https://youtu.be/x">이 브라우저는 <iframe>을 지원하지 않습니다</iframe>';
+  assert.equal(
+    htmlToText(`${fallback}<h1>에티오피아 게뎁</h1><iframe src="https://ads.example">광고</iframe>`),
+    "에티오피아 게뎁",
+  );
+  assert.equal(
+    htmlToText(`${fallback}<h1>에티오피아 게뎁</h1><p>품종: 74158</p></iframe>`),
+    "에티오피아 게뎁\n품종: 74158",
+  );
+  assert.equal(
+    htmlToText("<noscript>JS 필요 (<noscript> 안내)</noscript><h1>에티오피아 게뎁</h1>"),
+    "에티오피아 게뎁",
+  );
+});
+
+test("htmlToText: 중첩된 svg 안의 자기 닫힘 <svg/>는 깊이를 올리지 않는다", () => {
+  assert.equal(htmlToText("<svg><svg/><title>아이콘</title></svg><h1>게뎁</h1>"), "게뎁");
+});
+
+test("pageToText: 앞에 붙는 메타가 본문을 밀어 잘려 나갈 겹침 메타도 앞에 둔다(고정점)", () => {
+  const ld = (name: string) =>
+    `<script type="application/ld+json">{"@type":"Product","name":"${name}"}</script>`;
+  // 본문에 없는 "없음"이 앞에 붙어(3자) 상한 14 안에 있던 "겹침"(끝 13)이 밀려난다 → "겹침"도 앞에
+  const one = `${ld("겹침")}<meta name="description" content="없음"><p>${"가".repeat(10)}</p><p>겹침</p>`;
+  assert.equal(pageToText(one, 14), `겹침\n없음\n${"가".repeat(8)}`);
+  // 연쇄: "엑스"를 앞에 두자 "와이"까지 밀려난다
+  const chain =
+    `${ld("와이")}<meta property="og:title" content="엑스"><meta name="description" content="없음">` +
+    `<p>${"가".repeat(8)}</p><p>와이</p><p>엑스</p>`;
+  assert.equal(pageToText(chain, 15), `와이\n엑스\n없음\n${"가".repeat(6)}`);
+  // 상한이 한 글자 모자라면 본문 끝줄은 잘리므로 앞에 둔다
+  const exact = `<meta name="description" content="끝줄"><p>${"나".repeat(10)}</p><p>끝줄</p>`;
+  assert.equal(pageToText(exact, 12), `끝줄\n${"나".repeat(9)}`);
+});

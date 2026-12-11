@@ -109,9 +109,14 @@ function findOpen(low: string, tag: string, from: number): number {
  * (위쪽 `<nav>`가 닫히지 않은 깨진 페이지) 지우지 않고 멈춘다: 첫 `</nav>`까지 지우면 그 사이 상품 본문이 사라진다.
  * svg만 `<svg … />`를 닫힌 것으로 본다 — HTML 파서는 SVG·MathML(외래 요소) 밖에서는 `/>`를 무시하므로
  * `<iframe />`은 열린 태그이고, 닫힐 때까지가 그려지지 않는 내용이다.
+ * `iframe`·`noscript`는 안을 글자로만 읽는 요소(RAWTEXT)라 중첩이 없다 — 안의 `<iframe>` 문구는 태그가 아니므로
+ * 세지 않고 첫 닫는 태그에서 닫는다.
  */
+const RAWTEXT_NOISE = new Set(["iframe", "noscript"]);
+
 function stripBlock(s: string, tag: string): string {
   const low = asciiLower(s);
+  const nests = !RAWTEXT_NOISE.has(tag);
   const selfClosed = (gt: number) => tag === "svg" && low[gt - 1] === "/";
   let out = "";
   let pos = 0;
@@ -135,7 +140,7 @@ function stripBlock(s: string, tag: string): string {
         if (nextOpen !== -1 && nextOpen < cur) nextOpen = findOpen(low, tag, cur);
         const c = closeAfter(cur);
         if (c < 0) break;
-        if (nextOpen >= 0 && nextOpen < c) {
+        if (nests && nextOpen >= 0 && nextOpen < c) {
           const g = low.indexOf(">", nextOpen);
           if (g < 0) break;
           if (!selfClosed(g)) depth++;
