@@ -57,7 +57,7 @@ function decodeEntities(s: string): string {
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/&quot;/gi, '"')
-    .replace(/&#0?39;/g, "'")
+    .replace(/&(?:apos|#0?39);/gi, "'")
     .replace(/&#x([0-9a-f]+);/gi, (m, n) => codePoint(m, Number.parseInt(n, 16)))
     .replace(/&#(\d+);/g, (m, n) => codePoint(m, Number(n)))
     .replace(/&amp;/gi, "&");
@@ -71,10 +71,14 @@ function decodeEntities(s: string): string {
  */
 const NOISE_BLOCKS = ["script", "style", "noscript", "template", "svg", "iframe", "canvas", "nav", "footer"];
 const NOISE_RE = new RegExp(`<(${NOISE_BLOCKS.join("|")})\\b[\\s\\S]*?<\\/\\1\\s*>`, "gi");
+/** `<svg … />` — SVG는 HTML에서 자기 닫힘이 실제로 닫힘이다(다른 잡음 블록은 `/>`를 무시하고 열린다).
+ * 먼저 지우지 않으면 NOISE_RE가 다음 `</svg>`까지 상품 본문을 통째로 삼킨다. */
+const SELF_CLOSING_SVG_RE = /<svg\b[^>]*\/>/gi;
 
 export function htmlToText(html: string): string {
   const s = html
     .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(SELF_CLOSING_SVG_RE, " ")
     .replace(NOISE_RE, " ")
     // 표/정의목록의 키-값 셀을 "라벨: 값" 줄로 변환해 autofill 파서가 읽을 수 있게 한다
     .replace(/<\/(th|dt|td)>/gi, ": ")
@@ -129,14 +133,17 @@ function findProducts(node: unknown, out: LdNode[] = [], depth = 0): LdNode[] {
   return out;
 }
 
+/** 문자열·숫자(`additionalProperty`의 `"value": 1900` 같은)·`{name}` 객체를 한 줄 글자로. */
 const ldText = (v: unknown): string =>
-  typeof v === "string"
-    ? decodeEntities(v.replace(/<[^>]+>/g, " "))
-        .replace(/\s+/g, " ")
-        .trim()
-    : v && typeof v === "object" && typeof (v as LdNode).name === "string"
-      ? ldText((v as LdNode).name)
-      : "";
+  typeof v === "number" && Number.isFinite(v)
+    ? String(v)
+    : typeof v === "string"
+      ? decodeEntities(v.replace(/<[^>]+>/g, " "))
+          .replace(/\s+/g, " ")
+          .trim()
+      : v && typeof v === "object" && typeof (v as LdNode).name === "string"
+        ? ldText((v as LdNode).name)
+        : "";
 
 /**
  * 페이지 메타의 상품 정보 — JSON-LD Product(이름·브랜드·설명·추가 속성)와 og:title·og:description.

@@ -133,3 +133,32 @@ test("htmlToText: 범위 밖 숫자 엔티티는 던지지 않고 원문을 남�
     "&#99999999999999999999;",
   );
 });
+
+test("htmlToText: 자기 닫힘 <svg />는 그 자리만 지운다 — 다음 </svg>까지 상품 본문을 삼키지 않게", () => {
+  const t = htmlToText(
+    '<svg class="icon" /><h1>케냐 키린야가 AA</h1><table><tr><th>가공</th><td>Washed</td></tr></table>' +
+      '<svg viewBox="0 0 1 1"><path d="M0 0"/><title>장바구니</title></svg><p>컵노트 자몽</p>',
+  );
+  assert.ok(t.includes("케냐 키린야가 AA"));
+  assert.ok(t.split("\n").includes("가공: Washed"));
+  assert.ok(t.includes("컵노트 자몽"));
+  assert.ok(!t.includes("장바구니"));
+});
+
+test("htmlToText·pageMeta: &apos;를 작은따옴표로 푼다", () => {
+  assert.equal(htmlToText("<p>Fritz&apos;s Blend &APOS; &#39;</p>"), "Fritz's Blend ' '");
+  assert.deepEqual(pageMeta('<meta property="og:title" content="Don&apos;t Panic">'), ["Don't Panic"]);
+});
+
+test("pageMeta: JSON-LD additionalProperty의 숫자 value도 읽는다", () => {
+  const ld = {
+    "@type": "Product",
+    name: "콜롬비아 우일라",
+    additionalProperty: [
+      { name: "고도", value: 1900 },
+      { name: "용량", value: 200 },
+    ],
+  };
+  const html = `<script type="application/ld+json">${JSON.stringify(ld)}</script>`;
+  assert.deepEqual(pageMeta(html), ["콜롬비아 우일라", "고도: 1900", "용량: 200"]);
+});
