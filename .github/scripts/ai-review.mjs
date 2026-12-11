@@ -11,10 +11,10 @@
 //     `AI Review`로 수렴 여부를 알린다.
 //
 // 대화 (지적 스레드에 답글): 그 스레드 하나를 코드와 대조해 수긍(닫기)·하향·유지로 답한다.
-// status 재계산 (스레드 resolve/unresolve): 모델 없이 다시 센다.
+// status 재계산 (`/gemini status`): 모델 없이 다시 센다.
 //
 // status가 루프의 손잡이다. 열린 지적 중 AI_REVIEW_FAIL_ON(기본 medium) 이상이 있으면 failure —
-// 고치고 push하면 다음 라운드가 닫고, 반박하면 대화로, 사람이 resolve해도 닫힌다.
+// 고치고 push하면 다음 라운드가 닫고, 반박하면 대화로, 사람이 resolve하고 `/gemini status`해도 닫힌다.
 // 순수 로직은 ai-review-lib.mjs에 있고 ai-review.test.mjs가 라운드 전체를 가짜 GitHub로 돌려 본다.
 
 import { execFileSync } from "node:child_process";
@@ -292,8 +292,11 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
 
   // 스레드 이벤트의 모드는 이벤트만으로 정해진다 — 앞 단계의 API 실패가 대화를 "리뷰 실패"로 바꿔
   // 이미 수렴한 커밋의 status를 error로 덮지 않게, 그리고 쓰지 않는 리뷰 목록을 읽지 않게 먼저 정한다
-  const threadEvent = /^pull_request_review_(thread|comment)$/.test(env.EVENT_NAME || "");
-  let mode = threadEvent ? decideMode({ eventName: env.EVENT_NAME }) : null;
+  // 대화와 `/gemini status`는 이벤트만으로 모드가 정해진다(리뷰 기록이 필요 없다)
+  const threadEvent =
+    env.EVENT_NAME === "pull_request_review_comment" ||
+    (env.EVENT_NAME === "issue_comment" && env.REVIEW_COMMAND === "status");
+  let mode = threadEvent ? decideMode({ eventName: env.EVENT_NAME, command: env.REVIEW_COMMAND }) : null;
   try {
     const pr = await ghJson(`/pulls/${prNumber}`);
     headSha = pr.head.sha;
@@ -319,7 +322,12 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
 
     // ── status: 모델 없이 다시 센다 ──────────────────────────────
     if (mode === "status") {
-      // 스레드 이벤트가 아닌 status는 같은 커밋 재실행이다 — 그 커밋의 검토 표식이 이미 있다(decideMode)
+      if (env.TRIGGER_COMMENT_ID) {
+        await post(`/issues/comments/${env.TRIGGER_COMMENT_ID}/reactions`, { content: "eyes" }).catch(
+          () => {},
+        );
+      }
+      // 명령이 아닌 status는 같은 커밋 재실행이다 — 그 커밋의 검토 표식이 이미 있다(decideMode)
       const status = await refreshStatus({ force: !threadEvent });
       log(`📍 status ${status.state}: ${status.description}`);
       return { mode, status };

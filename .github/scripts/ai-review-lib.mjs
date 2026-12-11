@@ -310,17 +310,16 @@ export const numbered = (text) =>
 /**
  * 이번 실행이 무엇을 할지 정한다.
  *
- *  - status: 스레드가 resolve/unresolve됐다 → 모델을 부르지 않고 status만 다시 계산한다.
- *    사람이나 에이전트가 "이 지적은 틀렸다"며 스레드를 닫으면 그것만으로 루프가 수렴해야 한다.
+ *  - status: `/gemini status` 명령, 또는 같은 커밋 재실행 → 모델을 부르지 않고 status만 다시 계산한다.
+ *    사람이나 에이전트가 "이 지적은 틀렸다"며 스레드를 닫은 뒤 이것으로 루프를 수렴시킨다.
  *  - full: PR이 처음 열렸거나, 명령으로 불렀거나, 직전 라운드를 찾지 못했다 → PR 전체를 본다.
  *  - incremental: push → 직전 라운드가 본 커밋 이후의 변경만 본다. 예전에는 push마다 전체 diff를
  *    다시 읽는 낭비 때문에 push 트리거를 아예 꺼 버렸고, 그래서 고친 뒤 아무도 다시 보지 않았다.
  *  - discuss: 지적 스레드에 답글이 달렸다 → 그 스레드 하나만 놓고 수긍·하향·유지를 정한다.
  */
-export function decideMode({ eventName, action, lastReviewedSha, headSha }) {
-  if (eventName === "pull_request_review_thread") return "status";
+export function decideMode({ eventName, action, command, lastReviewedSha, headSha }) {
   if (eventName === "pull_request_review_comment") return "discuss";
-  if (eventName === "issue_comment") return "full";
+  if (eventName === "issue_comment") return command === "status" ? "status" : "full";
   if (action === "synchronize" && lastReviewedSha && lastReviewedSha !== headSha) return "incremental";
   if (action === "synchronize" && lastReviewedSha === headSha) return "status"; // 같은 커밋 재실행
   return "full";

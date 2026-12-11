@@ -245,7 +245,8 @@ describe("라운드 판정", () => {
       decideMode({ eventName: "pull_request", action: "synchronize", lastReviewedSha: SHA2, headSha: SHA2 }),
     ).toBe("status");
     expect(decideMode({ eventName: "issue_comment", lastReviewedSha: SHA1, headSha: SHA2 })).toBe("full");
-    expect(decideMode({ eventName: "pull_request_review_thread", headSha: SHA2 })).toBe("status");
+    expect(decideMode({ eventName: "issue_comment", command: "status", headSha: SHA2 })).toBe("status");
+    expect(decideMode({ eventName: "issue_comment", command: "review", headSha: SHA2 })).toBe("full");
   });
 
   it("가장 최근 라운드의 검토 커밋을 찾고, 표식 없는 옛 리뷰는 라운드로 세지 않는다", () => {
@@ -786,7 +787,7 @@ describe("리뷰 루프", () => {
     expect(gh.statuses.at(-1)).toMatchObject({ sha: SHA2, state: "success" });
   });
 
-  it("틀린 지적을 사람이 resolve하면 모델 없이 status만 다시 센다", async () => {
+  it("틀린 지적을 사람이 resolve하고 /gemini status하면 모델 없이 status만 다시 센다", async () => {
     const gh = fakeGitHub();
     gh.threads.push({
       id: "T1",
@@ -798,12 +799,16 @@ describe("리뷰 루프", () => {
     gh.statuses.push({ sha: SHA1, context: "AI Review", state: "failure" });
     const gemini = fakeGemini({});
     const r = await harness({ gh, gemini, repo: fakeRepo({}) }).go({
-      EVENT_NAME: "pull_request_review_thread",
+      EVENT_NAME: "issue_comment",
+      REVIEW_COMMAND: "status",
+      TRIGGER_COMMENT_ID: "777",
       EVENT_ACTION: "resolved",
       GEMINI_API_KEY: "",
     });
     expect(r.status.state).toBe("success");
     expect(gemini.calls).toEqual([]);
+    expect(gh.calls).toContain("POST /issues/comments/777/reactions"); // 명령을 받았다는 표시
+    expect(gh.calls.some((c) => c.startsWith("GET /pulls/7/reviews"))).toBe(false);
     expect(gh.statuses.at(-1)).toMatchObject({ state: "success", sha: SHA1 });
   });
 
@@ -827,7 +832,8 @@ describe("리뷰 루프", () => {
     gh.statuses.push({ sha: SHA1, context: "AI Review", state: "success" });
     gh.failThreadQuery = true;
     const r = await harness({ gh, gemini: fakeGemini({}), repo: fakeRepo({}) }).go({
-      EVENT_NAME: "pull_request_review_thread",
+      EVENT_NAME: "issue_comment",
+      REVIEW_COMMAND: "status",
       EVENT_ACTION: "unresolved",
       GEMINI_API_KEY: "",
     });
@@ -843,7 +849,8 @@ describe("리뷰 루프", () => {
     const gh = fakeGitHub();
     if (prior) gh.statuses.push({ sha: SHA1, context: "AI Review", state: prior });
     const r = await harness({ gh, gemini: fakeGemini({}), repo: fakeRepo({}) }).go({
-      EVENT_NAME: "pull_request_review_thread",
+      EVENT_NAME: "issue_comment",
+      REVIEW_COMMAND: "status",
       EVENT_ACTION: "resolved",
       GEMINI_API_KEY: "",
     });

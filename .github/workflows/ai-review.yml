@@ -8,16 +8,14 @@ on:
   # 아무도 다시 보지 않아 루프가 끊겼다. 증분만 보면 회당 비용이 diff 크기만큼으로 줄어든다.
   pull_request:
     types: [opened, reopened, synchronize]
-  # 스레드를 resolve/unresolve하면 모델 없이 status만 다시 센다 — "틀린 지적"을 닫는 것만으로
-  # 루프가 수렴할 수 있어야 한다. GITHUB_TOKEN이 한 resolve(봇이 해결을 확인한 것)는 이벤트를
-  # 만들지 않으므로 스스로 되돌아 돌지 않는다.
-  pull_request_review_thread:
-    types: [resolved, unresolved]
   # 지적 스레드에 답글이 달리면 리뷰어가 코드를 다시 보고 수긍(닫기)·하향·유지로 답한다.
   # 봇 자신의 답글(GITHUB_TOKEN)은 이벤트를 만들지 않아 스스로와 대화하지 않는다.
   pull_request_review_comment:
     types: [created]
   # 수동 트리거 — PR에 "/gemini review"라고 코멘트하면 전체를 다시 본다(열린 지적 재확인 포함).
+  # "/gemini status"는 모델 없이 status만 다시 센다 — 틀린 지적 스레드를 사람이 resolve한 뒤 쓴다.
+  # (스레드 resolve 자체는 Actions가 받을 수 있는 이벤트가 아니다 — pull_request_review_thread는
+  # 웹훅에만 있고, 워크플로에 적으면 파일이 무효가 돼 push마다 실패로 찍힌다.)
   issue_comment:
     types: [created]
 
@@ -46,7 +44,7 @@ jobs:
     # 코멘트, 배포 미리보기 봇의 코멘트, 포크의 push)까지 같은 그룹에 들어와 진행 중인 리뷰를 취소한 뒤
     # 스스로는 건너뛴다 — 취소된 리뷰는 status를 pending에 남긴다. 잡 수준이면 if를 통과한 실행만 줄을 선다.
     concurrency:
-      group: ai-review-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event_name == 'pull_request_review_thread' && 'status' || github.event_name == 'pull_request_review_comment' && format('discuss-{0}', github.event.comment.in_reply_to_id || github.event.comment.id) || 'review' }}
+      group: ai-review-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/gemini status') && 'status' || github.event_name == 'pull_request_review_comment' && format('discuss-{0}', github.event.comment.in_reply_to_id || github.event.comment.id) || 'review' }}
       cancel-in-progress: true
     # - 이 저장소의 브랜치에서 온 PR은 전부 자동 리뷰한다(Dependabot 포함). Dependabot이 띄운 실행은
     #   Actions secrets 대신 **Dependabot secrets**를 읽으므로 거기에도 GEMINI_API_KEY_CI를 넣어야 한다.
@@ -57,13 +55,13 @@ jobs:
     if: >-
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository) ||
-      github.event_name == 'pull_request_review_thread' ||
       (github.event_name == 'pull_request_review_comment' &&
        github.event.comment.in_reply_to_id &&
        github.event.comment.user.type != 'Bot' &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
       (github.event.issue.pull_request != null &&
-       startsWith(github.event.comment.body, '/gemini review') &&
+       (startsWith(github.event.comment.body, '/gemini review') ||
+        startsWith(github.event.comment.body, '/gemini status')) &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     steps:
       # PR이 아니라 기본 브랜치를 체크아웃한다(pull_request에서도 base 쪽 규칙을 쓰려고 ref를 못박는다).
@@ -92,8 +90,9 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_ACTION: ${{ github.event.action }}
-          # "/gemini review" 코멘트 — 거기에 👀를 달아 접수를 알린다.
+          # "/gemini review"·"/gemini status" 코멘트 — 거기에 👀를 달아 접수를 알린다.
           TRIGGER_COMMENT_ID: ${{ github.event_name == 'issue_comment' && github.event.comment.id || '' }}
+          REVIEW_COMMAND: ${{ github.event_name == 'issue_comment' && (startsWith(github.event.comment.body, '/gemini status') && 'status' || 'review') || '' }}
           # 대화를 부른 답글
           COMMENT_ID: ${{ github.event_name == 'pull_request_review_comment' && github.event.comment.id || '' }}
         run: node .github/scripts/ai-review.mjs
