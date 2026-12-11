@@ -190,12 +190,25 @@ export function changedSymbols(diff) {
   };
   // 재수출 목록은 여러 줄일 수 있다. 열림 상태를 들고 다음 줄로 이어 읽되 헌크가 바뀌면 버린다.
   let openList = false;
+  let inHunk = false;
   for (const line of diff.split("\n")) {
-    if (line.startsWith("@@")) {
+    if (line.startsWith("diff --git ")) {
       openList = false;
+      inHunk = false;
       continue;
     }
-    if (!/^[+-]/.test(line) || /^(\+\+\+|---)/.test(line)) continue;
+    if (line.startsWith("@@")) {
+      openList = false;
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk) continue; // 파일 헤더(---/+++)
+    // 닫는 }가 문맥 줄에 남은 목록은 거기서 닫는다 — 안 닫으면 뒤의 export를 목록으로 삼킨다
+    if (line.startsWith(" ")) {
+      if (openList && line.includes("}")) openList = false;
+      continue;
+    }
+    if (!/^[+-]/.test(line)) continue;
     if (openList) {
       addNames(line.slice(1));
       if (line.includes("}")) openList = false;

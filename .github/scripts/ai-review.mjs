@@ -274,26 +274,31 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
     return status;
   };
 
-  let mode = null;
+  // 스레드 이벤트의 모드는 이벤트만으로 정해진다 — 앞 단계의 API 실패가 대화를 "리뷰 실패"로 바꿔
+  // 이미 수렴한 커밋의 status를 error로 덮지 않게, 그리고 쓰지 않는 리뷰 목록을 읽지 않게 먼저 정한다
+  const threadEvent = /^pull_request_review_(thread|comment)$/.test(env.EVENT_NAME || "");
+  let mode = threadEvent ? decideMode({ eventName: env.EVENT_NAME }) : null;
   try {
     const pr = await ghJson(`/pulls/${prNumber}`);
     headSha = pr.head.sha;
     // 리뷰는 오래된 것부터 온다 — 100건을 넘는 PR에서 첫 쪽만 읽으면 라운드 기록이 옛 커밋에 멈춘다
     const reviews = [];
-    for (let page = 1; page <= 10; page += 1) {
+    for (let page = 1; !threadEvent && page <= 10; page += 1) {
       const batch = await ghJson(`/pulls/${prNumber}/reviews?per_page=100&page=${page}`);
       reviews.push(...batch);
       if (batch.length < 100) break;
     }
     const history = roundHistory(reviews);
-    mode = decideMode({
+    mode ||= decideMode({
       eventName: env.EVENT_NAME,
       action: env.EVENT_ACTION,
       lastReviewedSha: history.lastReviewedSha,
       headSha,
     });
     log(
-      `🔁 PR #${prNumber} — 모드: ${mode} (라운드 ${history.rounds}회 진행 · 직전 검토 ${history.lastReviewedSha?.slice(0, 7) || "없음"} → head ${headSha.slice(0, 7)})`,
+      !threadEvent
+        ? `🔁 PR #${prNumber} — 모드: ${mode} (라운드 ${history.rounds}회 진행 · 직전 검토 ${history.lastReviewedSha?.slice(0, 7) || "없음"} → head ${headSha.slice(0, 7)})`
+        : `🔁 PR #${prNumber} — 모드: ${mode} (${env.EVENT_NAME}) · head ${headSha.slice(0, 7)}`,
     );
 
     // ── status: 모델 없이 다시 센다 ──────────────────────────────
@@ -626,8 +631,11 @@ async function reviewRound(c) {
       RECHECK_SCHEMA,
       `재확인 ${targets.length}건`,
     );
+    // 재확인이 실패한 채 검토 표식을 남기면, 다음 증분이 그 파일을 안 건드리는 한 고쳐진 지적이
+    // 다시는 재확인되지 않아 status가 failure에 묶인다 — 라운드를 error로 끝내 표식을 남기지 않는다
+    if (!res.json) throw new Error(`재확인 실패 — 모든 Gemini 모델 호출 실패. 마지막 오류: ${res.error}`);
     gemini.prefer(res.model);
-    for (const { thread: t, reason } of fixedFromRecheck(targets, res.json?.checks)) {
+    for (const { thread: t, reason } of fixedFromRecheck(targets, res.json.checks)) {
       const reply = await post(`/pulls/${prNumber}/comments/${t.commentId}/replies`, {
         body: renderFixedReply(headSha, reason),
       });
@@ -741,7 +749,13 @@ async function reviewRound(c) {
   // 본문 지문은 봇의 리뷰에서만 — 남의 리뷰에 지문을 미리 적어 두면 진짜 지적이 "중복"으로 버려진다
   const botBodies = reviews.filter((r) => isBotLogin(r.user?.login)).map((r) => r.body);
   const seen = new Set([...threads.map((t) => t.sig), ...bodyFingerprints(botBodies)]);
-  const fresh = findings.filter((f) => !seen.has(fingerprint(f)) && !isNearDuplicate(f, open));
+  // 이번 라운드 안의 같은 지문도 거른다 — 검증이 줄을 보정해 두 지적이 한 지문이 될 수 있다
+  const fresh = findings.filter((f) => {
+    const sig = fingerprint(f);
+    if (seen.has(sig) || isNearDuplicate(f, open)) return false;
+    seen.add(sig);
+    return true;
+  });
   const dupCount = findings.length - fresh.length;
   const placed = placeFindings(fresh, lineMap, prFiles);
   log(
