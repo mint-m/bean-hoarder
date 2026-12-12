@@ -42,7 +42,7 @@ npx wrangler pages dev dist --binding INVITE_CODE=test \
 
 - **Node 22 이상** (`.nvmrc`). Node 20에서는 wrangler가 실행을 거부한다 — 기본 `node`가 20이면 `nvm use`.
 - 랩 HMR(`npm run dev -w @bnhd/lab`)을 붙일 때는 wrangler를 `--port 8790`으로 띄운다(Vite 프록시 대상).
-  8788은 e2e 전용이다.
+  8788은 e2e도 쓴다 — dev 서버가 8788에 떠 있으면 `npm run e2e`가 포트 충돌로 시작하지 못한다.
 
 ## 절대 바꾸지 말 것
 
@@ -64,7 +64,7 @@ npx wrangler pages dev dist --binding INVITE_CODE=test \
 ### 스키마·D1
 
 - 필드 추가는 네 곳: BEAN_FIELDS(`packages/schema/src/index.ts`, **배열 맨 끝**), Drizzle 테이블
-  (`packages/api/src/db/schema.ts`), `db/schema.sql`, 새 `migrate_*.sql`. 셋의 일치는
+  (`packages/api/src/db/schema.ts`), `db/schema.sql`, 새 `migrate_*.sql`. 앞 셋의 일치는
   `packages/api/src/db/schema-drift.test.ts`가 검사한다. CSV 헤더·Zod·필수 규칙·타입은 BEAN_FIELDS에서 파생된다.
 - 필드는 지우지 않고 퇴역시킨다 — BEAN_FIELDS 항목·컬럼·CSV 키는 남기고 화면·자동 채우기·라벨에서만 뺀다.
   랩은 옛 원두 수정 시 그 값을 그대로 통과시킨다(예: `PACKAGE_DATE`·`NET_WEIGHT`).
@@ -75,15 +75,17 @@ npx wrangler pages dev dist --binding INVITE_CODE=test \
 
 - 인증은 PIN + 세션 토큰 + D1 rate limit이다. 패스키는 도입하지 않기로 했다(#24).
 - 특별 취급되는 계정·DB role은 없다. 관리자는 secret `ADMIN_USERCODES`와 대조한다(`packages/api/src/lib/admin.ts`).
-- 관리 라우트는 `authRequired, adminRequired, adminUnlocked`를 모두 건다. 잠김은 403 + `locked`로 답한다
-  — 401은 랩이 세션 만료로 읽고 로그아웃시킨다.
-- 관리 토큰은 `ADMIN_TOKEN_SECRET`(무작위 32자 이상)으로 서명하고 세션 토큰 해시에 묶는다.
-  `ADMIN_KEY`로 서명하지 않는다 — 토큰 하나가 새면 키를 오프라인으로 추측할 수 있다.
+- 관리 라우트는 `authRequired` → `adminRequired` → `adminUnlocked` 순으로 건다(잠금 해제 `/admin/unlock`만
+  `adminUnlocked` 없이). 잠김은 403 + `locked`로 답한다 — 401은 랩이 세션 만료로 읽고 로그아웃시킨다.
+- 관리 토큰은 `ADMIN_TOKEN_SECRET`(무작위 32자 이상)으로 서명하고 세션 토큰 해시에 묶는다 — 레거시
+  `유저코드:PIN` 인증은 세션이 없어 관리에 들어올 수 없고, 그게 의도다. `ADMIN_KEY`로 서명하지 않는다 — 토큰 하나가 새면 키를 오프라인으로 추측할 수 있다.
 - 한도는 판정과 기록을 `UPSERT … RETURNING` 한 문장으로 한다. 인증 시도는 `reserveAttempt`·`reserveAttempts`
   (`packages/api/src/lib/ratelimit.ts`), AI 인식은 `packages/api/src/lib/ai-quota.ts`, R2 쓰기는
   `packages/api/src/lib/budget.ts`. "읽어서 검사 → 기록"으로 나누면 동시 요청이 한도를 뚫는다.
-- 시도 예약은 검증 **전에**, 맞고 틀림과 무관하게 한다. 맞힌 시도를 돌려줄 때는 `reserveAttempts`의
-  `release()`만 쓴다. 검사만 하는 함수나 윈도우 없이 되돌리는 함수를 만들지 않는다.
+- 시도 예약은 검증 **전에**, 맞고 틀림과 무관하게 한다(맞는 입력만 건너뛰면 응답이 정답을 알려 준다).
+  버킷 여럿(IP + 계정 등)은 `reserveAttempts`로 한 번에 잡는다 — 하나가 거절되면 나머지를 돌려줘 막힌 IP가
+  남의 계정 몫을 쓰지 않는다. 맞힌 시도는 그 `release()`로만 돌려준다. 검사만 하는 함수나 윈도우 없이
+  되돌리는 함수를 만들지 않는다.
 
 ### 프론트
 
@@ -135,8 +137,8 @@ npx wrangler pages dev dist --binding INVITE_CODE=test \
 
 - 파생할 수 있는 것(구조, 파일 목록)은 손으로 적지 않는다.
 - 새 `.md`를 만들지 않는다 — 기존 문서의 섹션으로 넣는다.
-- STRUCTURE.md·HOW_IT_WORKS.html은 손으로 고치지 않는다. README·CLAUDE·DESIGN을 고쳤으면 `npm run gen:html`을
-  돌린다(안 돌리면 `npm run check`가 실패한다).
+- STRUCTURE.md·HOW_IT_WORKS.html은 손으로 고치지 않는다. README·CLAUDE·DESIGN을 고쳤거나
+  `npm run gen:structure`로 STRUCTURE.md가 바뀌었으면 `npm run gen:html`을 돌린다(안 돌리면 `npm run check`가 실패한다).
 - 실존하지 않는 경로를 일부러 적을 때는 `check-docs:ignore-start` / `check-docs:ignore-end` 주석으로 감싼다
   — `npm run check:docs`가 문서 속 경로의 실존을 검사한다.
 - 이 문서에는 저장소를 봐도 알 수 없는 규칙만 짧게 쓴다. 이력·배경·사고 경위는 PR·커밋·README에 둔다.
