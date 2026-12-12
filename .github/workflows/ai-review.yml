@@ -32,7 +32,10 @@ permissions:
 jobs:
   review:
     # 저장소 변수 AI_REVIEW_RUNNER로 러너를 고른다(예: 구독 계정 agy가 있는 self-hosted 라벨). 없으면 GitHub 러너.
-    runs-on: ${{ vars.AI_REVIEW_RUNNER || 'ubuntu-latest' }}
+    # "/gemini status"는 모델을 부르지 않으므로 self-hosted가 바쁘거나 꺼져 있어도 바로 돌게 GitHub 러너로 보낸다.
+    # self-hosted가 오프라인이면 잡은 폴백 없이 최대 24시간 대기하고(timeout-minutes는 시작 후에만 센다)
+    # status도 남지 않는다 — 오래 멈추면 변수를 지우고 다시 실행한다.
+    runs-on: ${{ github.event_name == 'issue_comment' && startsWith(github.event.comment.body, '/gemini status') && 'ubuntu-latest' || vars.AI_REVIEW_RUNNER || 'ubuntu-latest' }}
     # 과부하(503)를 만나면 최신 모델을 붙잡고 기다린다(ai-review.mjs의 ATTEMPTS_BY_RANK).
     # 최악이 재확인+리뷰+검증 합쳐 10분대라 여유를 두되, 기본값 360분처럼 하루를 태우지는 않게.
     timeout-minutes: 30
