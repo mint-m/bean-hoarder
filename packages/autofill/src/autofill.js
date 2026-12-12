@@ -207,12 +207,32 @@ export function parseBeanText(text) {
     .map((l) => l.trim())
     .filter(Boolean);
 
+  // 0) 블렌드 구성 블록을 먼저 떼어 둔다(#77) — 표제 다음 줄부터 다음 라벨 줄 전까지, 줄바꿈을 살려 모은다.
+  //    1)이 먼저 훑으면 "Finca El Paraiso: 60% Washed"·"Lot 1: Colombia 50%" 같은 구성 줄이 부분 일치로
+  //    FARM·LOT에 샌다. 그래서 블록의 줄은 1)·1b)가 건너뛴다(blendIdx).
+  const blendIdx = new Set();
+  for (let i = 0; i < lines.length; i++) {
+    if (findFieldForLabelExact(lines[i]) !== "BLEND_RATIO") continue;
+    const parts = [];
+    let j = i + 1;
+    for (; j < lines.length && parts.length < 8; j++) {
+      if (findFieldForLabelExact(lines[j]) || isExactLabeledLine(lines[j])) break;
+      parts.push(lines[j]);
+      blendIdx.add(j);
+    }
+    if (parts.length && !out.BLEND_RATIO) out.BLEND_RATIO = parts.join("\n");
+    i = j - 1;
+  }
+
   // 1) "라벨: 값" / "라벨 - 값" 형태의 줄을 우선 인식 (스펙시트 스타일 상품 페이지에 흔함)
   //    REGION만 예외: Region/Area/Zone처럼 여러 줄이 같은 필드로 매핑될 수 있어 콤마로 이어붙인다
   //    (지역 계층을 별도 필드로 쪼개지 않고 한 줄 자유 텍스트로 유지하기로 한 결정에 따름).
-  for (const line of lines) {
-    // 라벨 자리에 한글도 받는다 — 동의어에 한글이 있는데 \w만 받던 때는 "농장: …" 같은 한 줄이 통째로 무시됐다
-    const m = /^([\w가-힣 /·]{2,24})\s*[:：\-–]\s*(.+)$/.exec(line);
+  for (const [idx, line] of lines.entries()) {
+    if (blendIdx.has(idx)) continue;
+    // 라벨 자리에 한글도 받는다 — 동의어에 한글이 있는데 \w만 받던 때는 "농장: …" 같은 한 줄이 통째로 무시됐다.
+    // 불릿을 걷고 1글자 라벨("랏")도 받는다 — 블렌드 구성의 끝 판정(isExactLabeledLine)이 알아보는 줄을 여기서도
+    // 읽어야 한다. 안 그러면 구성 수집은 그 줄에서 멈추는데 값은 어디에도 들어가지 않는다.
+    const m = /^([\w가-힣 /·]{1,24})\s*[:：\-–]\s*(.+)$/.exec(line.replace(/^[-•*]\s*/, ""));
     if (!m) continue;
     const field = findFieldForLabel(m[1]);
     if (!field) continue;
@@ -264,17 +284,8 @@ export function parseBeanText(text) {
         i = j - 1; // 소비한 줄들을 다시 라벨 후보로 재검사하지 않도록 건너뛴다
       }
     } else if (field === "BLEND_RATIO") {
-      // 블렌드 구성은 한 줄에 구성 하나 — 다음 라벨 줄 전까지 줄바꿈을 살려 모은다(#77)
-      const parts = [];
-      let j = i + 1;
-      for (; j < lines.length && parts.length < 8; j++) {
-        if (findFieldForLabelExact(lines[j]) || isExactLabeledLine(lines[j])) break;
-        parts.push(lines[j]);
-      }
-      if (parts.length) {
-        out.BLEND_RATIO = parts.join("\n");
-        i = j - 1;
-      }
+      // 0)에서 이미 모았다. 구성이 비었으면 다음 줄은 다른 필드의 라벨 줄이라 값으로 가져오지 않는다.
+      while (blendIdx.has(i + 1)) i++;
     } else {
       const next = lines[i + 1];
       if (next && !findFieldForLabelExact(next)) {

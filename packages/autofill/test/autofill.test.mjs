@@ -249,3 +249,26 @@ test("블렌드 구성 줄의 비율만 있는 값은 다른 필드로 새지 �
   assert.equal(out.FARM, undefined);
   assert.equal(out.BLEND_RATIO, "Finca El Paraiso: 60%\nKenya Karogoto - 40%");
 });
+
+// 리뷰 지적(#154 라운드 3) — 끝 판정이 알아보는 줄은 1단계도 값으로 읽어야 한다(끊기만 하고 버리면 유실)
+test("블렌드 구성을 끊은 '랏: …'·불릿 라벨 줄은 제 필드로도 들어간다", () => {
+  const out = parseBeanText("블렌드 구성\nEthiopia 50%\nKenya 50%\n랏: Lot 7");
+  assert.equal(out.BLEND_RATIO, "Ethiopia 50%\nKenya 50%");
+  assert.equal(out.LOT, "Lot 7");
+  const bullet = parseBeanText("Blend Composition\nEthiopia 50%\nKenya 50%\n- Farm: La Cabaña");
+  assert.equal(bullet.BLEND_RATIO, "Ethiopia 50%\nKenya 50%");
+  assert.equal(bullet.FARM, "La Cabaña");
+});
+
+test("블렌드 구성 블록 안의 줄은 비율 뒤에 무엇이 붙어도 다른 필드로 새지 않는다", () => {
+  const a = parseBeanText("Blend Composition\nFinca El Paraiso: 60% Washed\nKenya Karogoto - 40% Natural");
+  assert.equal(a.FARM, undefined);
+  assert.equal(a.BLEND_RATIO, "Finca El Paraiso: 60% Washed\nKenya Karogoto - 40% Natural");
+  const b = parseBeanText("블렌드 구성\n콜롬비아 라 카바냐 농장 - 60% 워시드\n에티오피아 구지 - 40% 내추럴");
+  assert.equal(b.FARM, undefined);
+  assert.equal(b.BLEND_RATIO, "콜롬비아 라 카바냐 농장 - 60% 워시드\n에티오피아 구지 - 40% 내추럴");
+  const c = parseBeanText("Blend Composition\nLot 1: Colombia 50%\nLot 2: Ethiopia 50%\nProcess: Natural");
+  assert.equal(c.LOT, undefined);
+  assert.equal(c.BLEND_RATIO, "Lot 1: Colombia 50%\nLot 2: Ethiopia 50%");
+  assert.equal(c.PROCESS, "Natural");
+});
