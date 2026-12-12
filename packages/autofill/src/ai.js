@@ -140,7 +140,7 @@ export const AI_PROMPT = `너는 커피 원두 상품 페이지에서 원두 정
 - DISTRICT: REGION보다 아래 층의 세부 지역·마을(District/Village/Woreda/Kebele)이 따로 적혀 있을 때만 (예: "Bruselas").
 - PRODUCER, FARM, WASHING_STATION은 사람·장소·시설을 가른다 — 같은 값을 두 키에 넣지 않는다.
 - PRODUCER: 생산자 사람 또는 협동조합·생산자 단체 이름만 (예: "William Ortiz", "Barichu Cooperative"). 수입사·로스터리는 넣지 않는다.
-- FARM: 농장·에스테이트·피카 장소 이름만 (예: "Finca El Paraiso", "La Cabaña").
+- FARM: 농장·에스테이트·핀카 장소 이름만 (예: "Finca El Paraiso", "La Cabaña").
 - WASHING_STATION: 체리를 모아 가공하는 시설(워싱 스테이션·팩토리·웻밀) 이름만 (예: "Banko Gotiti").
 - LOT: 랏 번호나 이름이 따로 표기될 때만 (예: "Lot 7").
 - PROJECT: 로스터나 수입사가 붙인 프로젝트·프로그램 이름이 있을 때만 (예: "Lychee Project").

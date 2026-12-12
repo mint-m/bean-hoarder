@@ -54,19 +54,31 @@ const VARIETY_HINTS = [
 const LABEL_SYNONYMS = {
   ROASTERY: ["roastery", "roaster", "로스터리", "로스터"],
   ORIGIN: ["origin", "country", "산지", "원산지", "국가"],
-  REGION: ["region", "area", "zone", "지역"],
-  // 지역 아래 층(#77) — woreda·kebele·village는 REGION(zone)이 아니라 여기다
+  // 지역 아래 층(#77) — woreda·kebele·village는 REGION(zone)이 아니라 여기다.
+  // ⚠️ REGION **앞에** 둔다 — findFieldForLabel은 부분 일치로 첫 항목을 잡으므로, 뒤에 두면
+  // "세부지역"·"세부 지역"이 REGION의 "지역"에 먼저 걸린다.
   DISTRICT: ["district", "woreda", "kebele", "village", "세부지역", "세부 지역", "마을"],
+  REGION: ["region", "area", "zone", "지역"],
   PRODUCER: ["producer", "farmer", "grower", "생산자"],
   // ⚠️ PRODUCER **뒤에** 둔다 — findFieldForLabel은 부분 일치로 첫 항목을 잡으므로, 앞에 두면 "Farmer"가
   // "farm"에 걸려 FARM이 이긴다. "농장"은 원래 PRODUCER가 물고 있었는데 FARM이 생기며 이리로 옮겼다(#77).
   FARM: ["farm", "estate", "finca", "hacienda", "농장"],
   PROJECT: ["project", "프로젝트"],
   LOT: ["lot name", "lot", "로트명", "랏"],
-  WASHING_STATION: ["washing station", "wet mill", "워싱스테이션", "수세소"],
+  // "가공소"는 PROCESS의 "가공"에도 부분 일치하므로 이 항목이 PROCESS보다 앞이어야 한다
+  WASHING_STATION: ["washing station", "wet mill", "워싱스테이션", "수세소", "가공소"],
   VARIETY: ["variety", "varietal", "cultivar", "품종"],
-  // PROCESS **앞에** 둔다 — "process detail"은 부분 일치로 "process"에도 걸린다
-  PROCESS_DETAIL: ["process detail", "processing detail", "fermentation", "세부 가공", "발효"],
+  // PROCESS **앞에** 둔다 — "process detail"·"세부가공"은 부분 일치로 "process"·"가공"에도 걸린다
+  PROCESS_DETAIL: [
+    "process detail",
+    "processing detail",
+    "fermentation",
+    "세부 가공",
+    "세부가공",
+    "세부 프로세싱",
+    "세부프로세싱",
+    "발효",
+  ],
   PROCESS: ["process", "processing", "가공방식", "가공"],
   BLEND_RATIO: ["blend ratio", "blend composition", "blend components", "블렌드 구성", "블렌드 비율"],
   ALTITUDE: ["altitude", "elevation", "고도"],
@@ -109,6 +121,14 @@ function findFieldForLabelExact(raw) {
     if (syns.some((s) => n === s)) return field;
   }
   return null;
+}
+
+// "라벨: 값" 한 줄인데 라벨이 동의어와 정확히 같은 줄 — 여러 줄 수집(블렌드 구성)의 끝을 가른다.
+// 콜론만 본다: 구성 줄은 "Colombia Finca El Paraiso - 50%"처럼 대시를 흔히 쓰고, 부분 일치로 보면
+// 그 "finca"가 FARM에 걸려 구성 중간에서 끊긴다.
+function isExactLabeledLine(line) {
+  const m = /^([^:：]{2,24})[:：]\s*\S/.exec(line);
+  return !!m && !!findFieldForLabelExact(m[1]);
 }
 
 // 품종·가공방식처럼 원래 짧아야 하는 필드에 두 번째로 매칭되는 값이 문장형 문단이면
@@ -186,7 +206,7 @@ export function parseBeanText(text) {
     .filter(Boolean);
 
   // 1) "라벨: 값" / "라벨 - 값" 형태의 줄을 우선 인식 (스펙시트 스타일 상품 페이지에 흔함)
-  //    REGION만 예외: Region/Area/Village처럼 여러 줄이 같은 필드로 매핑될 수 있어 콤마로 이어붙인다
+  //    REGION만 예외: Region/Area/Zone처럼 여러 줄이 같은 필드로 매핑될 수 있어 콤마로 이어붙인다
   //    (지역 계층을 별도 필드로 쪼개지 않고 한 줄 자유 텍스트로 유지하기로 한 결정에 따름).
   for (const line of lines) {
     // 라벨 자리에 한글도 받는다 — 동의어에 한글이 있는데 \w만 받던 때는 "농장: …" 같은 한 줄이 통째로 무시됐다
@@ -243,7 +263,7 @@ export function parseBeanText(text) {
       const parts = [];
       let j = i + 1;
       for (; j < lines.length && parts.length < 8; j++) {
-        if (findFieldForLabelExact(lines[j])) break;
+        if (findFieldForLabelExact(lines[j]) || isExactLabeledLine(lines[j])) break;
         parts.push(lines[j]);
       }
       if (parts.length) {

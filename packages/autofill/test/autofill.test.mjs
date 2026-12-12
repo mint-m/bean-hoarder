@@ -190,3 +190,34 @@ test("AI 응답: 상세 5열을 받아들인다 (#77) — 허용 키에 없으�
   const text = JSON.stringify(fields);
   assert.deepEqual(parseAiResponse({ candidates: [{ content: { parts: [{ text }] } }] }), fields);
 });
+
+// 리뷰 지적(#154) — 한글 "세부지역"이 REGION의 "지역"에 부분 일치로 먼저 걸리던 회귀
+test("세부지역·세부 지역: 한 줄 입력이 REGION이 아니라 DISTRICT로", () => {
+  const out = parseBeanText("지역: Huila\n세부지역: Bruselas");
+  assert.equal(out.REGION, "Huila");
+  assert.equal(out.DISTRICT, "Bruselas");
+  assert.equal(parseBeanText("세부 지역: Bruselas").DISTRICT, "Bruselas");
+  assert.equal(parseBeanText("세부 지역: Bruselas").REGION, undefined);
+});
+
+test('가공소·세부가공·세부 프로세싱: PROCESS의 "가공"에 먹히지 않는다', () => {
+  const out = parseBeanText("가공방식: Washed\n가공소: Gedeb CWS\n세부가공: 72h anaerobic");
+  assert.equal(out.PROCESS, "Washed");
+  assert.equal(out.WASHING_STATION, "Gedeb CWS");
+  assert.equal(out.PROCESS_DETAIL, "72h anaerobic");
+  assert.equal(parseBeanText("세부 프로세싱: Thermal shock").PROCESS_DETAIL, "Thermal shock");
+});
+
+test("블렌드 구성: 뒤따르는 '라벨: 값' 줄에서 멈추고, 'Finca … - 50%' 같은 구성 줄에서는 멈추지 않는다", () => {
+  const out = parseBeanText(
+    [
+      "Blend Composition",
+      "Colombia Finca El Paraiso - 50%",
+      "Ethiopia Karamo: 50%",
+      "Process: Natural",
+      "Altitude: 2000",
+    ].join("\n"),
+  );
+  assert.equal(out.BLEND_RATIO, "Colombia Finca El Paraiso - 50%\nEthiopia Karamo: 50%");
+  assert.equal(out.PROCESS, "Natural");
+});
