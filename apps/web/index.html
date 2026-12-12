@@ -122,8 +122,7 @@
 
   .landing { text-align: center; padding: 40px 26px 32px; }
   .beanmark { width: 42px; height: 42px; color: var(--accent); margin-bottom: 10px; }
-  .landing h1 { margin: 0; font-family: var(--display); font-weight: 700; font-size: 30px; letter-spacing: .01em; }
-  .landing .tagline { margin: 10px 0 22px; font-size: 14px; color: var(--sub); }
+  .landing h1 { margin: 0 0 22px; font-family: var(--display); font-weight: 700; font-size: 30px; letter-spacing: .01em; }
   #code-form { display: flex; gap: 8px; }
   #code-form input { font-family: var(--mono); text-transform: uppercase; }
   #code-form button { white-space: nowrap; flex-shrink: 0; }
@@ -181,7 +180,6 @@
       <path d="M18 8C28 18 20 30 30 40" fill="none" stroke="currentColor" stroke-width="3" transform="rotate(20 24 24)"/>
     </svg>
     <h1>Bean-Hoarder</h1>
-    <p class="tagline">여러 로스터리에서 사 모은 원두를 소분하고,<br>QR 라벨 하나로 정보를 다시 꺼내 봅니다.</p>
     <form id="code-form">
       <input id="code-input" type="text" placeholder="DEMO26-001" autocomplete="off" spellcheck="false">
       <!-- 카메라는 손에 든 기기에서만 의미가 있다 — 노출 판단은 viewer.ts(터치 + getUserMedia) -->
@@ -193,7 +191,7 @@
       <button class="primary" type="submit">조회</button>
     </form>
     <div class="landing-links">
-      <a href="/demo">데모 둘러보기</a> &nbsp;·&nbsp; <a href="/deck">내 원두 덱</a> &nbsp;·&nbsp; <a href="/lab">랩 (등록·QR 발급)</a><span id="landing-admin" class="hidden"> &nbsp;·&nbsp; <a href="/lab/#admin">관리</a></span>
+      <a href="/deck">내 원두 덱</a> &nbsp;·&nbsp; <a href="/lab">랩 (등록·QR 발급)</a><span id="landing-admin" class="hidden"> &nbsp;·&nbsp; <a href="/lab/#admin">관리</a></span>
     </div>
     <!-- 이 브라우저에 세션이 있고 서버가 받아 줄 때만 보인다 — 채우는 것은 viewer.ts의 showSignedIn -->
     <p id="landing-session" class="landing-session hidden"></p>
