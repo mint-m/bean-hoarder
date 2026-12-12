@@ -139,6 +139,23 @@ describe("diff 밖 참조", () => {
     expect(changedSymbols(diff)).toEqual(["betaTwo", "deltaFour", "gammaThree"]);
   });
 
+  it("주석 안의 }는 목록을 닫지 않는다 — 여는 줄·항목 줄·문맥 줄 모두", () => {
+    const wrap = (...lines) =>
+      ["diff --git a/x.ts b/x.ts", "--- a/x.ts", "+++ b/x.ts", "@@ -1 +1,5 @@", ...lines, ""].join("\n");
+    // 여는 줄 주석에 }
+    expect(
+      changedSymbols(wrap("+export { // { a, b }", "+  alphaOne,", "+  betaTwo,", "+} from './y';")),
+    ).toEqual(["alphaOne", "betaTwo"]);
+    // 항목 줄 주석에 }
+    expect(
+      changedSymbols(wrap("+export {", "+  alphaOne, // {key}", "+  betaTwo,", "+} from './y';")),
+    ).toEqual(["alphaOne", "betaTwo"]);
+    // 문맥 줄 주석에 }
+    expect(
+      changedSymbols(wrap("+export {", "   alphaOne, // {key}", "+  betaTwo,", "+} from './y';")),
+    ).toEqual(["betaTwo"]);
+  });
+
   it("여러 줄 목록을 한 줄로 합친 diff도 이름을 읽고, 생성 문서 속 export 예시는 세지 않는다", () => {
     const diff = [
       "diff --git a/x.ts b/x.ts",
