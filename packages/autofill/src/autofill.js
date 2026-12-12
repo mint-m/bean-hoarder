@@ -123,11 +123,13 @@ function findFieldForLabelExact(raw) {
   return null;
 }
 
-// "라벨: 값" 한 줄인데 라벨이 동의어와 정확히 같은 줄 — 여러 줄 수집(블렌드 구성)의 끝을 가른다.
-// 콜론만 본다: 구성 줄은 "Colombia Finca El Paraiso - 50%"처럼 대시를 흔히 쓰고, 부분 일치로 보면
-// 그 "finca"가 FARM에 걸려 구성 중간에서 끊긴다.
+// "라벨: 값" / "라벨 - 값" 한 줄인데 라벨이 동의어와 정확히 같은 줄 — 여러 줄 수집(블렌드 구성)의 끝을 가른다.
+// 라벨은 정확 일치로만 본다: 부분 일치로 보면 "Finca La Esmeralda - 40%" 같은 구성 줄의 "finca"가 FARM에
+// 걸려 구성 중간에서 끊긴다. 대시는 공백으로 감싼 것만 구분자로 본다("Wet-mill" 같은 이름을 가르지 않게).
+// 길이 하한이 1인 것은 1글자 동의어("랏") 때문이다.
 function isExactLabeledLine(line) {
-  const m = /^([^:：]{2,24})[:：]\s*\S/.exec(line);
+  const clean = line.replace(/^[-•*]\s*/, "");
+  const m = /^([^:：–-]{1,24}?)(?:\s*[:：]\s*|\s+[-–]\s+)\S/.exec(clean);
   return !!m && !!findFieldForLabelExact(m[1]);
 }
 
@@ -215,6 +217,9 @@ export function parseBeanText(text) {
     const field = findFieldForLabel(m[1]);
     if (!field) continue;
     const value = m[2].trim();
+    // 비율만 있는 값("Finca El Paraiso: 60%")은 블렌드 구성 줄이지 어떤 필드의 값도 아니다 — 라벨 자리의
+    // "finca"가 부분 일치로 FARM에 걸려 FARM=60%가 되던 것을 막는다. 구성은 1b)의 BLEND_RATIO 수집이 맡는다.
+    if (/^\d{1,3}(?:[.,]\d+)?\s*%$/.test(value)) continue;
     if (field === "REGION") {
       out.REGION = out.REGION ? `${out.REGION}, ${value}` : value;
     } else if (!out[field]) {

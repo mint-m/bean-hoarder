@@ -221,3 +221,31 @@ test("블렌드 구성: 뒤따르는 '라벨: 값' 줄에서 멈추고, 'Finca �
   assert.equal(out.BLEND_RATIO, "Colombia Finca El Paraiso - 50%\nEthiopia Karamo: 50%");
   assert.equal(out.PROCESS, "Natural");
 });
+
+// 리뷰 지적(#154 라운드 2) — 끝 판정은 "라벨 - 값"·1글자 동의어("랏")도 알아보되, 라벨 판정은 정확 일치여야 한다.
+// 부분 일치로 보면 "Finca La Esmeralda"의 "finca"가 FARM에 걸려 구성 중간에서 끊긴다.
+test("블렌드 구성: 'Process - Natural'·'랏: …'에서 멈추고, 동의어를 품은 구성 줄에서는 멈추지 않는다", () => {
+  const out = parseBeanText(
+    [
+      "Blend Composition",
+      "Finca La Esmeralda - 40%",
+      "Finca El Paraiso: 60%",
+      "Process - Natural",
+      "Altitude - 2000",
+    ].join("\n"),
+  );
+  assert.equal(out.BLEND_RATIO, "Finca La Esmeralda - 40%\nFinca El Paraiso: 60%");
+  assert.equal(out.PROCESS, "Natural");
+  assert.equal(
+    parseBeanText("블렌드 구성\nEthiopia 50%\nKenya 50%\n랏: Lot 7").BLEND_RATIO,
+    "Ethiopia 50%\nKenya 50%",
+  );
+});
+
+test("블렌드 구성 줄의 비율만 있는 값은 다른 필드로 새지 않는다 — 'Finca …: 60%'가 FARM=60%가 되지 않게", () => {
+  const out = parseBeanText(
+    ["Blend Composition", "Finca El Paraiso: 60%", "Kenya Karogoto - 40%"].join("\n"),
+  );
+  assert.equal(out.FARM, undefined);
+  assert.equal(out.BLEND_RATIO, "Finca El Paraiso: 60%\nKenya Karogoto - 40%");
+});
