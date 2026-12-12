@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { gitRepo, run } from "./ai-review.mjs";
 import {
+  agyArgs,
   applyVerification,
   botThreads,
   CLOSED_FALLBACK_TAG,
@@ -28,6 +29,7 @@ import {
   isNearDuplicate,
   isNoiseFile,
   packDiff,
+  parseAgyOutput,
   placeFindings,
   REVIEWED_TAG,
   rankModels,
@@ -36,6 +38,7 @@ import {
   roundHistory,
   suggestionAnchor,
   thinkingVariants,
+  toJsonSchema,
 } from "./ai-review-lib.mjs";
 
 const SHA1 = "1".repeat(40);
@@ -669,7 +672,7 @@ const fakeRepo = (files) => ({
   grep: () => [],
 });
 
-function harness({ gh, gemini, repo, env = {} }) {
+function harness({ gh, gemini, repo, env = {}, agyExec }) {
   const logs = [];
   return {
     logs,
@@ -690,6 +693,7 @@ function harness({ gh, gemini, repo, env = {} }) {
         warn: (...a) => logs.push(a.join(" ")),
         rules: "규칙",
         now: new Date("2026-12-08T00:00:00Z"),
+        ...(agyExec ? { agyExec } : {}),
       }),
   };
 }
@@ -1911,5 +1915,176 @@ describe("견고성", () => {
     });
     expect(r).toMatchObject({ posted: 0, status: { state: "success" } });
     expect(gemini.prompts[1]).not.toContain(LOW_FILE.description); // 대문자 NIT도 검증 전에 거른다
+  });
+});
+
+/** 가짜 agy — 마지막 인자(프롬프트)의 종류에 따라 미리 정한 JSON 봉투를 stdout으로 준다 */
+function fakeAgy(script) {
+  const a = { calls: [], args: [], cwds: [] };
+  a.exec = async (args, { cwd }) => {
+    const text = args[args.length - 1];
+    const kind = text.includes("재확인자")
+      ? "recheck"
+      : text.includes("검증자")
+        ? "verify"
+        : text.includes("변호하거나 철회")
+          ? "discuss"
+          : "review";
+    a.calls.push(kind);
+    a.args.push(args);
+    a.cwds.push(cwd);
+    const answer = script[kind]?.shift();
+    if (answer === undefined) throw new Error(`no scripted ${kind}`);
+    if (answer === "timeout") return { code: null, stdout: "", stderr: "", timedOut: true };
+    if (typeof answer === "string") return { code: 0, stdout: answer, stderr: "" };
+    return {
+      code: 0,
+      stdout: JSON.stringify({
+        status: "SUCCESS",
+        response: "",
+        structured_output: answer,
+        usage: { input_tokens: 1000, output_tokens: 100, thinking_tokens: 400 },
+      }),
+      stderr: "",
+    };
+  };
+  return a;
+}
+
+describe("agy 백엔드", () => {
+  it("스키마: nullable은 null 허용으로, propertyOrdering은 빼고, 중첩도 바꾼다", () => {
+    const out = toJsonSchema({
+      type: "object",
+      properties: {
+        sev: { type: "string", enum: ["high", "low"], nullable: true },
+        list: {
+          type: "array",
+          items: { type: "object", properties: { n: { type: "integer", nullable: true } } },
+        },
+      },
+      required: ["sev"],
+      propertyOrdering: ["sev", "list"],
+    });
+    expect(out).toEqual({
+      type: "object",
+      properties: {
+        sev: { type: ["string", "null"], enum: ["high", "low", null] },
+        list: { type: "array", items: { type: "object", properties: { n: { type: ["integer", "null"] } } } },
+      },
+      required: ["sev"],
+    });
+  });
+
+  it("인자: 프롬프트는 맨 끝, --sandbox와 json 출력·스키마 파일은 늘", () => {
+    const args = agyArgs({ prompt: "P", schemaPath: "/t/s.json", model: "m", effort: "high" });
+    expect(args.slice(-2)).toEqual(["-p", "P"]);
+    expect(args).toEqual(
+      expect.arrayContaining(["--sandbox", "--json-schema", "/t/s.json", "--model", "m", "--effort", "high"]),
+    );
+    expect(args[args.indexOf("--output-format") + 1]).toBe("json");
+    expect(agyArgs({ prompt: "P", schemaPath: "s" })).not.toContain("--model");
+  });
+
+  it("출력: structured_output 우선, 없으면 response 본문(코드펜스 포함)에서 꺼내고, 실패는 이유를 남긴다", () => {
+    const ok = parseAgyOutput(
+      JSON.stringify({ status: "SUCCESS", structured_output: { a: 1 }, response: "x" }),
+    );
+    expect(ok).toMatchObject({ json: { a: 1 }, error: null });
+    const fenced = parseAgyOutput(
+      JSON.stringify({
+        status: "SUCCESS",
+        response: '```json\n{"b":2}\n```',
+        usage: { input_tokens: 5, output_tokens: 2 },
+      }),
+    );
+    expect(fenced.json).toEqual({ b: 2 });
+    expect(fenced.usage).toMatchObject({ promptTokenCount: 5, candidatesTokenCount: 2 });
+    expect(
+      parseAgyOutput(JSON.stringify({ status: "ERROR", error: "authentication required" })),
+    ).toMatchObject({
+      json: null,
+      error: expect.stringContaining("authentication required"),
+    });
+    expect(parseAgyOutput("").error).toMatch(/봉투/);
+    expect(parseAgyOutput(JSON.stringify({ status: "SUCCESS", response: "죄송합니다" })).error).toMatch(
+      /JSON 객체/,
+    );
+  });
+
+  it("라운드: Gemini 키 없이 agy로 리뷰·검증하고 지적을 올린다 — googleapis는 부르지 않는다", async () => {
+    const gh = fakeGitHub();
+    const agy = fakeAgy({
+      review: [{ summary: "s", checklist: [], findings: [HIGH], verdict: "REQUEST_CHANGES" }],
+      verify: [{ checks: [{ index: 0, verdict: "CONFIRMED", reason: "11행" }] }],
+    });
+    const gemini = fakeGemini({});
+    const repo = fakeRepo({ [SHA1]: { "packages/api/src/auth.ts": "a\nb\n" } });
+    const h = harness({
+      gh,
+      gemini,
+      repo,
+      agyExec: agy.exec,
+      env: { AI_REVIEW_BACKEND: "agy", GEMINI_API_KEY: "", AGY_MODEL: "gemini-4-neon" },
+    });
+    const r = await h.go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+    expect(r).toMatchObject({ mode: "full", posted: 1, status: { state: "failure" } });
+    expect(agy.calls).toEqual(["review", "verify"]);
+    expect(gemini.calls).toEqual([]);
+    expect(agy.args[0]).toEqual(expect.arrayContaining(["--model", "gemini-4-neon", "--sandbox"]));
+    expect(agy.args[0].at(-1)).toContain("도구를 쓰지 않는다");
+    expect(gh.reviews[0].body).toContain("agy · gemini-4-neon");
+    expect(gh.reviews[0].body).not.toContain("열리지 않아"); // 폴백 경고가 붙지 않는다
+  });
+
+  it("실행: 진짜 프로세스로 agy를 띄워(AGY_BIN) 봉투를 읽는다 — stdin은 닫히고 스키마 파일이 넘어간다", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fake-agy-"));
+    const bin = join(dir, "agy");
+    // 스키마 파일이 실제로 있는지와 stdin이 닫혔는지(읽으면 바로 EOF)를 확인한 뒤 봉투를 낸다
+    writeFileSync(
+      bin,
+      `#!/bin/sh
+prev=""; schema=""
+for a in "$@"; do [ "$prev" = "--json-schema" ] && schema="$a"; prev="$a"; done
+[ -s "$schema" ] || { echo "no schema" >&2; exit 3; }
+cat >/dev/null
+case "$*" in
+  *검증자*) out='{"checks":[{"index":0,"verdict":"CONFIRMED","reason":"r"}]}' ;;
+  *) out='{"summary":"s","checklist":[],"findings":[{"file":"packages/api/src/auth.ts","line":11,"severity":"high","category":"security","description":"d","suggestion":null}],"verdict":"REQUEST_CHANGES"}' ;;
+esac
+printf '{"status":"SUCCESS","response":"","structured_output":%s}' "$out"
+`,
+      { mode: 0o755 },
+    );
+    try {
+      const gh = fakeGitHub();
+      const repo = fakeRepo({ [SHA1]: { "packages/api/src/auth.ts": "a\nb\n" } });
+      const h = harness({
+        gh,
+        gemini: fakeGemini({}),
+        repo,
+        env: { AI_REVIEW_BACKEND: "agy", AGY_BIN: bin },
+      });
+      const r = await h.go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+      expect(r).toMatchObject({ mode: "full", posted: 1 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("라운드: agy가 두 번 다 실패하면 status error로 멈춘 사실을 남긴다", async () => {
+    const gh = fakeGitHub();
+    const agy = fakeAgy({ review: ["timeout", "not json"] });
+    const repo = fakeRepo({ [SHA1]: { "packages/api/src/auth.ts": "a\nb\n" } });
+    const h = harness({
+      gh,
+      gemini: fakeGemini({}),
+      repo,
+      agyExec: agy.exec,
+      env: { AI_REVIEW_BACKEND: "agy" },
+    });
+    await h.go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+    expect(agy.calls).toEqual(["review", "review"]);
+    expect(gh.statuses.at(-1)).toMatchObject({ state: "error" });
+    expect(h.logs.join("\n")).toMatch(/시간 초과/);
   });
 });

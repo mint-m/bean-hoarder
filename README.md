@@ -98,6 +98,12 @@ Cloudflare Pages 프로젝트 하나에 D1(`bnhd-v2`)과 R2(`bnhd-logos`)가 붙
   - **키**: Neon은 무료 티어가 없어 키의 Google Cloud 프로젝트에 결제가 필요하다. 서비스 키와 섞이지 않게 Actions secret `GEMINI_API_KEY_CI`를 따로 두고, **Dependabot PR용으로 Dependabot secrets에도 같은 이름으로** 넣는다(Dependabot이 띄운 실행은 그쪽만 읽는다). 키가 없으면 리뷰 대신 status error가 남는다. 결제가 없는 키면 Neon이 한도 0으로 거절되고 Flash가 대신 리뷰한다(리뷰 하단에 표시).
   - **손잡이**(Actions 변수): `GEMINI_MODEL`(기본 `gemini-4-neon`) · `AI_REVIEW_THINKING`(`LOW`·`MEDIUM`·`HIGH`·`XHIGH`, 기본 `HIGH`) · `AI_REVIEW_FAIL_ON`(`critical`·`high`·`medium`·`low`·`nit`·`none` 중 차단 기준, 기본 `medium`). 리뷰마다 하단에 토큰 사용량이 찍힌다.
   - 포크 PR은 유료 쿼터 보호를 위해 자동으로 돌지 않는다 — 쓰기 권한자가 `/gemini review`로 부른다. 대화도 쓰기 권한자의 답글에만 반응한다.
+  - **agy 리뷰 러너**(대안 백엔드): `.github/workflows/agy-review.yml`은 같은 루프를 맥북 self-hosted runner의 **agy(Antigravity CLI) 헤드리스 모드**로 돌린다 — Gemini API 키·쿼터 대신 agy에 로그인한 계정을 쓴다. 명령은 `/agy review`·`/agy status`. **두 워크플로 중 하나만 켠다**(둘 다 켜면 리뷰가 두 벌 달린다) — Actions 탭에서 쓰지 않는 쪽을 Disable.
+    1. 맥북에 agy를 설치하고 러너를 돌릴 사용자로 **한 번 대화형 `agy`로 로그인**한다(헤드리스는 캐시된 인증만 쓴다). `agy -p "ping" --output-format json`이 `"status": "SUCCESS"`를 내는지 확인.
+    2. agy CLI 설정(맥북 홈 폴더의 .gemini 아래 antigravity-cli 설정 파일)의 `agentMode`를 `default`로 두고 `permissions.allow`는 비운다 — 헤드리스는 기본이 `auto`라 셸 명령을 스스로 승인할 수 있다. 리뷰는 PR 글을 모델에 싣는 일이고 agy는 에이전트이므로, 승인 없는 도구 사용은 막혀(soft-deny) 있어야 한다. 스크립트도 늘 `--sandbox`를 건다. 가능하면 러너 전용 macOS 사용자로 돌린다.
+    3. 저장소 Settings → Actions → Runners → **New self-hosted runner**(macOS)의 안내대로 받고, `./config.sh` 때 **라벨 `agy`**를 더한 뒤 `./svc.sh install && ./svc.sh start`로 상주시킨다. 서비스 PATH에 agy가 없으면 러너 폴더의 `.env`에 `AGY_BIN=/절대/경로/agy`.
+    4. 손잡이(Actions 변수): `AGY_MODEL`(`agy models`의 이름, 비우면 agy 기본) · `AGY_EFFORT`(`low`~`max`) · `AI_REVIEW_FAIL_ON`.
+    - 맥북이 꺼져 있으면 잡은 대기열에서 기다린다(24시간 뒤 GitHub가 취소 — 그때는 `/agy review`). 포크 PR과 Dependabot PR은 자동으로 돌지 않는다 — 공개 저장소의 self-hosted runner라 남의 글이 맥북의 에이전트에 닿는 길을 좁힌다.
 - **배포(수동/로컬)**: `npx wrangler pages deploy public` — 긴급 핫픽스나 로컬 검증용, 정상 경로는 위 자동 배포.
 - **초대코드**: Cloudflare **secret**으로 관리 — `npx wrangler pages secret put INVITE_CODE` (교체도 동일, 저장소에 커밋하지 않는다)
 - **관리자**: `npx wrangler pages secret put ADMIN_USERCODES` — 관리자로 쓸 **본인 계정의 유저코드**를 콤마로 나열한다(예: `ABCD,EFGH`). DB에는 특별한 계정이 없다 — 관리자도 일반 계정으로 로그인하고, 서버가 요청마다 이 목록과 대조할 뿐이다. 목록에 있으면 랩 계정 칩과 메인 랜딩(로그인된 브라우저)에 **관리**가 뜨고(`/api/me`), 관리 화면의 주소는 **`/lab/#admin`**이다(북마크·새로고침 가능. 경로가 아니라 해시인 이유는 경로를 QR 폴백이 가져가기 때문). 아니면 `/api/admin/*`은 전부 404다(존재를 알리지 않는다). secret이 비어 있으면 관리자가 없다.

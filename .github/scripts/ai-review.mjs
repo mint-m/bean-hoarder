@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // GitHub Actions에서 PR 리뷰 루프의 한 라운드를 돌리는 스크립트. 리뷰어는 Gemini 4 Neon(#143),
-// 막히면 Flash로 내려간다.
+// 막히면 Flash로 내려간다. `AI_REVIEW_BACKEND=agy`면 맥북 self-hosted runner의 agy(Antigravity CLI)
+// 헤드리스 모드가 대신 답한다(agy-review.yml) — 바뀌는 것은 모델 호출 한 자리(makeAgy)뿐이다.
 //
 // 라운드 하나 (PR 열림·push·`/gemini review`):
 //  1. 열린 지적을 읽는다 — 봇이 올린 리뷰 스레드가 곧 루프의 상태다(별도 저장소 없음).
@@ -17,15 +18,20 @@
 // 고치고 push하면 다음 라운드가 닫고, 반박하면 대화로, 사람이 resolve하고 `/gemini status`해도 닫힌다.
 // 순수 로직은 ai-review-lib.mjs에 있고 ai-review.test.mjs가 라운드 전체를 가짜 GitHub로 돌려 본다.
 
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   addUsage,
+  agyArgs,
+  agyPrompt,
   applyVerification,
   bodyFingerprints,
   botThreads,
   CLOSED_FALLBACK_TAG,
+  CMD,
   callSiteBlock,
   changedSymbols,
   changedTables,
@@ -48,6 +54,7 @@ import {
   MAX_BOT_REPLIES,
   numbered,
   packDiff,
+  parseAgyOutput,
   placeFindings,
   RECHECK_SCHEMA,
   REVIEW_SCHEMA,
@@ -66,6 +73,7 @@ import {
   sevKey,
   sevRank,
   thinkingVariants,
+  toJsonSchema,
   usageLine,
   VERIFY_SCHEMA,
   verifyPrompt,
@@ -165,7 +173,17 @@ export const gitRepo = {
  * 실행 하나. 모든 바깥 세계(env·fetch·git·시계)를 인자로 받는다 — 테스트가 가짜를 끼운다.
  * 리뷰 라운드가 실패하면 던지지 않고 커밋 status를 error로 남긴다: 멈췄다는 사실이 묻히면 안 된다.
  */
-export async function run({ env, fetch, repo, sleep, log = console.log, warn = console.warn, rules, now }) {
+export async function run({
+  env,
+  fetch,
+  repo,
+  sleep,
+  log = console.log,
+  warn = console.warn,
+  rules,
+  now,
+  agyExec = execAgy,
+}) {
   const token = env.GITHUB_TOKEN;
   const repoName = env.GITHUB_REPOSITORY;
   const prNumber = Number(env.PR_NUMBER);
@@ -333,8 +351,9 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
       return { mode, status };
     }
 
+    const useAgy = env.AI_REVIEW_BACKEND === "agy";
     const apiKey = env.GEMINI_API_KEY;
-    if (!apiKey) {
+    if (!useAgy && !apiKey) {
       // 조용히 끝내지 않는다 — 예전엔 키 없는 Dependabot 실행이 "성공"으로 보여 리뷰한 줄 알았다
       const why = "GEMINI 키 없음 — Dependabot PR이면 Dependabot secrets에 GEMINI_API_KEY_CI를 넣을 것";
       log(`ℹ️ ${why}`);
@@ -342,7 +361,10 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
       return { mode: "skipped" };
     }
 
-    const gemini = makeGemini({ env, fetch, apiKey, sleep, log, warn });
+    // 이름은 gemini로 남긴다 — 아래 라운드·대화 코드는 이 인터페이스(init·ask·prefer·intended·usage)만 안다
+    const gemini = useAgy
+      ? makeAgy({ env, exec: agyExec, log, warn })
+      : makeGemini({ env, fetch, apiKey, sleep, log, warn });
     await gemini.init();
 
     // 파일은 head 커밋에서 읽는다. merge ref에서 읽으면 base가 그 파일을 바꾼 경우 줄 번호가
@@ -419,7 +441,7 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
     // 리뷰 실패만 status error로 드러낸다 — PR에 보이고 에이전트도 읽는다. 대화·재계산(status)의 실패는
     // 이미 판정된 커밋의 status를 덮지 않는다: error로 덮이면 재계산이 판정 전으로 보고 다시 고치지 않는다.
     if (mode !== "discuss" && mode !== "status") {
-      await setStatus("error", `리뷰 실패 — /gemini review로 다시: ${msg}`).catch(() => {});
+      await setStatus("error", `리뷰 실패 — ${CMD} review로 다시: ${msg}`).catch(() => {});
     }
     log(`::warning title=AI PR Review 실패::${msg}`);
     return { mode: "error", error: msg };
@@ -554,6 +576,86 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
     },
   };
   return g;
+}
+
+/** agy 한 번의 최대 시간 — print 모드가 턴을 끝내지 못하고 매달리는 보고가 있어(#318) 우리가 끊는다 */
+const AGY_TIMEOUT_MS = 15 * 60_000;
+/** 실패(비정상 종료·파싱 실패·시간 초과) 시 같은 호출을 몇 번까지 — 모델 폴백이 없으니 짧게 다시 묻는다 */
+const AGY_ATTEMPTS = 2;
+
+/**
+ * 실제 agy 실행 — stdin은 닫는다(열어 두면 프롬프트를 더 기다리며 멈춘다는 보고, #76). 빈 임시 폴더에서
+ * 돌려 에이전트가 기웃거릴 작업 트리를 주지 않는다. 시간이 넘으면 죽이고 timedOut으로 알린다.
+ */
+function execAgy(args, { cwd, timeoutMs, bin = "agy" }) {
+  return new Promise((resolve) => {
+    const child = spawn(bin, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeoutMs);
+    child.stdout.on("data", (d) => {
+      stdout += d;
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d;
+    });
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      resolve({ code: -1, stdout, stderr: String(e?.message || e), timedOut });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr, timedOut });
+    });
+  });
+}
+
+/**
+ * agy 호출기 — makeGemini와 같은 모양(init·ask·prefer·intended·usage). 실패는 던지지 않고 json: null.
+ * 모델 순위·폴백은 없다: agy가 고른 모델(또는 AGY_MODEL)이 곧 리뷰어다. 스키마는 표준 JSON Schema로 바꿔
+ * `--json-schema` 파일로 넘기고, 같은 스키마를 프롬프트 꼬리에도 적는다(구조화 출력이 비면 본문에서 읽는다).
+ */
+function makeAgy({ env, exec, log, warn }) {
+  const usage = emptyUsage();
+  const model = env.AGY_MODEL || "";
+  const effort = env.AGY_EFFORT || "";
+  const timeoutMs = Number(env.AGY_TIMEOUT_MS) || AGY_TIMEOUT_MS;
+  const intended = model ? `agy · ${model}` : "agy";
+  return {
+    usage,
+    intended,
+    async init() {
+      log(`🎯 리뷰어: ${intended}${effort ? ` (effort ${effort})` : ""}`);
+    },
+    prefer() {},
+    async ask(text, schema, label) {
+      const dir = mkdtempSync(join(tmpdir(), "agy-review-"));
+      const schemaPath = join(dir, "schema.json");
+      writeFileSync(schemaPath, JSON.stringify(toJsonSchema(schema)));
+      const args = agyArgs({ prompt: agyPrompt(text, schema), schemaPath, model, effort });
+      let lastError = null;
+      try {
+        for (let attempt = 1; attempt <= AGY_ATTEMPTS; attempt += 1) {
+          log(`🤖 ${label} — ${intended}${attempt > 1 ? ` (${attempt}/${AGY_ATTEMPTS})` : ""}`);
+          const r = await exec(args, { cwd: dir, timeoutMs, bin: env.AGY_BIN || "agy" });
+          const out = parseAgyOutput(r.stdout);
+          if (out.usage) addUsage(usage, out.usage);
+          if (out.json && r.code === 0) return { model: intended, json: out.json };
+          lastError = r.timedOut
+            ? `agy 시간 초과(${Math.round(timeoutMs / 60_000)}분)`
+            : out.error || `agy 종료 코드 ${r.code}: ${String(r.stderr).trim().slice(-200)}`;
+          warn(`⚠️ ${label} 실패 — ${lastError}`);
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      return { model: null, json: null, error: lastError };
+    },
+  };
 }
 
 /** 대화 — 작성자가 지적 스레드에 답했다. 코드를 다시 보고 수긍·하향·유지 중 하나로 답한다. */
