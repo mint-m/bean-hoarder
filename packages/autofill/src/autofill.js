@@ -126,9 +126,10 @@ function findFieldForLabelExact(raw) {
 // "라벨: 값" / "라벨 - 값" 한 줄을 라벨과 값으로 가른다 — 줄 분류 규칙은 이 함수 하나뿐이다.
 // 1)의 라벨 인식과 블렌드 구성의 끝 판정(isExactLabeledLine)이 함께 쓴다. 둘이 규칙을 따로 들고 있던 때는
 // 끝 판정은 알아보는데 1)은 못 읽는 줄("랏: …", "- Farm: …")이 생겨 구성 수집은 멈추고 값은 버려졌다.
-// 불릿을 걷고, 라벨 자리에 한글과 1글자("랏")도 받는다.
+// 불릿을 걷고, 라벨 자리에 한글과 1글자("랏")도 받는다. 대시는 양쪽에 공백이 있을 때만 구분자다 —
+// 붙은 하이픈은 이름의 일부라("Lot-1", "Cup-of-Excellence") 구분자로 보면 "Lot"·"Cup"이 라벨로 잡힌다.
 function splitLabeledLine(line) {
-  const m = /^([\w가-힣 /·]{1,24})\s*[:：\-–]\s*(.+)$/.exec(line.replace(/^[-•*]\s*/, ""));
+  const m = /^([\w가-힣 /·]{1,24}?)(?:\s*[:：]\s*|\s+[-–]\s+)(.+)$/.exec(line.replace(/^[-•*]\s*/, ""));
   return m ? { label: m[1], value: (m[2] ?? "").trim() } : null;
 }
 
@@ -216,7 +217,8 @@ export function parseBeanText(text) {
 
   // 0) 블렌드 구성 블록을 먼저 떼어 둔다(#77) — 표제 다음 줄부터 다음 라벨 줄 전까지, 줄바꿈을 살려 모은다.
   //    1)이 먼저 훑으면 "Finca El Paraiso: 60% Washed"·"Lot 1: Colombia 50%" 같은 구성 줄이 부분 일치로
-  //    FARM·LOT에 샌다. 그래서 블록의 줄은 1)·1b)가 건너뛴다(blendIdx).
+  //    FARM·LOT에 샌다. 그래서 블록의 줄은 1)이 건너뛴다(blendIdx). 1b)는 동의어와 정확히 같은 줄만 보는데
+  //    블록은 그런 줄에서 끝나므로 따로 건너뛸 필요가 없다.
   const blendIdx = new Set();
   for (let i = 0; i < lines.length; i++) {
     if (findFieldForLabelExact(lines[i]) !== "BLEND_RATIO") continue;
@@ -258,7 +260,8 @@ export function parseBeanText(text) {
   //     MEMO는 서술형 문단일 수 있어 다음 라벨 줄이 나오기 전까지 여러 줄을 이어붙인다.
   for (let i = 0; i < lines.length; i++) {
     const field = findFieldForLabelExact(lines[i]);
-    if (!field) continue;
+    // 블렌드 구성은 0)이 전담한다 — 구성이 비었어도 다음 줄은 다른 필드의 라벨 줄이라 값으로 가져오지 않는다
+    if (!field || field === "BLEND_RATIO") continue;
     if (out[field] && field !== "REGION" && field !== "MEMO") {
       // 이미 채운 짧은 필드에 또 매칭됐고 그 값이 문단이면(상세 설명 섹션), 메모로 돌린다.
       const next = lines[i + 1];
@@ -287,9 +290,6 @@ export function parseBeanText(text) {
         out.MEMO = (out.MEMO ? `${out.MEMO} ` : "") + parts.join(" ").trim();
         i = j - 1; // 소비한 줄들을 다시 라벨 후보로 재검사하지 않도록 건너뛴다
       }
-    } else if (field === "BLEND_RATIO") {
-      // 0)에서 이미 모았다. 구성이 비었으면 다음 줄은 다른 필드의 라벨 줄이라 값으로 가져오지 않는다.
-      while (blendIdx.has(i + 1)) i++;
     } else {
       const next = lines[i + 1];
       if (next && !findFieldForLabelExact(next)) {

@@ -288,3 +288,24 @@ test("구성 수집을 끊는 라벨 줄은 형식(콜론·대시·불릿·1글�
     assert.equal(out[field], value, line);
   }
 });
+
+// 리뷰 지적(#154 라운드 4) — 대시는 양쪽에 공백이 있을 때만 구분자다. 붙은 하이픈은 이름의 일부다.
+test("하이픈 복합어(Lot-1·Cup-of-Excellence)는 라벨 구분자가 아니다 — 구성 수집도 안 끊기고 값도 안 샌다", () => {
+  const out = parseBeanText(
+    ["Blend Composition", "Lot-1: Colombia 50%", "Cup-of-Excellence Panama 50%", "Process: Natural"].join(
+      "\n",
+    ),
+  );
+  assert.equal(out.BLEND_RATIO, "Lot-1: Colombia 50%\nCup-of-Excellence Panama 50%");
+  assert.equal(out.LOT, undefined);
+  assert.equal(out.TASTING_NOTE, undefined);
+  assert.equal(out.PROCESS, "Natural");
+  // 공백으로 감싼 대시는 여전히 구분자
+  assert.equal(parseBeanText("Process - Natural").PROCESS, "Natural");
+});
+
+test("구성 줄 없이 표제만 있으면 다음 라벨 줄을 구성으로 가져오지 않는다", () => {
+  const out = parseBeanText("Blend Composition\nProcess: Natural");
+  assert.equal(out.BLEND_RATIO, undefined);
+  assert.equal(out.PROCESS, "Natural");
+});
