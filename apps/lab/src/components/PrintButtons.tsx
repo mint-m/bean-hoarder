@@ -39,9 +39,9 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked, blocke
   const model = printer.model ?? "Niimbot";
   const size = `${SIZE_SPECS[design.size]?.W ?? ""}×${SIZE_SPECS[design.size]?.H ?? ""}`;
 
-  // 다른 원두·사이즈로 바뀌면 직전 인쇄 결과 문구는 더 이상 이 라벨 얘기가 아니다.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 키·사이즈가 바뀔 때만 지운다
-  useEffect(() => setStatus({ msg: "", cls: "" }), [row.KEY, design.size]);
+  // 원두·사이즈·소분 정보가 바뀌면 직전 인쇄 결과 문구는 더 이상 이 라벨 얘기가 아니다.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 라벨 대상이 바뀔 때만 지운다
+  useEffect(() => setStatus({ msg: "", cls: "" }), [row.KEY, design.size, row.NET_WEIGHT, row.PACKAGE_DATE]);
 
   async function run(t: Transport) {
     setStatus({ msg: connected ? "인쇄 중…" : `${TRANSPORT_KO[t]}로 연결 중…`, cls: "" });
@@ -109,7 +109,7 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked, blocke
           ))
         )}
       </div>
-      <div role="status" className={`status-line ${status.cls}`}>
+      <div role="status" className={`status-line ${blocked ? "" : status.cls}`}>
         {blocked ? (blockedReason ?? "") : status.msg}
       </div>
     </>

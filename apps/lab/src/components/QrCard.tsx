@@ -8,6 +8,7 @@
 // 거치지 않고 마지막으로 쓴 라벨 설정 그대로 찍는다(바꿀 때만 라벨 도안으로 들어간다).
 import { type LabelDesign, QR_DOT_OPTIONS, qrSizeMM, renderPngBlob } from "@bnhd/label";
 import { copyImage, copyText, download } from "../lib/format";
+import { printSupport } from "../lib/niimbot";
 import { CHIP_LIMIT, WEIGHT_OPTIONS } from "../lib/suggest";
 import type { StatusLine } from "../types";
 import { CopyButton, SuggestChips } from "./FormBits";
@@ -36,6 +37,9 @@ interface Props {
 
 export default function QrCard(p: Props) {
   const detailUrl = `${p.site}/${p.confirmedKey}`;
+  // 프린터에 연결할 수 없는 브라우저에선 용량을 골라도 인쇄로 이어지지 않는다 — 입력 칸을 내지 않는다.
+  const support = printSupport();
+  const canPrint = support.usb || support.bluetooth;
 
   async function copyQrPng() {
     // 클립보드용은 화면 붙여넣기가 목적이라 넉넉한 해상도로
@@ -62,24 +66,28 @@ export default function QrCard(p: Props) {
 
       <div className="qr-field">
         <span className="qr-label">바로 인쇄 — 마지막 라벨 설정 그대로</span>
-        <span className="unit-wrap">
-          <input
-            type="text"
-            inputMode="decimal"
-            placeholder="20"
-            aria-label="소분 용량"
-            value={p.printWeight}
-            onChange={(e) => p.setPrintWeight(e.target.value)}
-          />
-          <span className="unit">g</span>
-        </span>
-        <SuggestChips
-          ariaLabel="소분 용량 추천"
-          limit={CHIP_LIMIT}
-          options={WEIGHT_OPTIONS}
-          value={p.printWeight}
-          onPick={p.setPrintWeight}
-        />
+        {canPrint && (
+          <>
+            <span className="unit-wrap">
+              <input
+                type="text"
+                inputMode="decimal"
+                placeholder="20"
+                aria-label="소분 용량"
+                value={p.printWeight}
+                onChange={(e) => p.setPrintWeight(e.target.value)}
+              />
+              <span className="unit">g</span>
+            </span>
+            <SuggestChips
+              ariaLabel="소분 용량 추천"
+              limit={CHIP_LIMIT}
+              options={WEIGHT_OPTIONS}
+              value={p.printWeight}
+              onPick={p.setPrintWeight}
+            />
+          </>
+        )}
         <PrintButtons
           row={p.row}
           design={p.design}

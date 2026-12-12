@@ -119,9 +119,16 @@ test("랩: 로그인 → 순차 검증 입력 → 등록 → QR 발급 → 덱�
   await expect(qrPrint).toBeVisible();
   // 소분 용량(#112)은 DB에 없어 등록 직후엔 비어 있다 — QR 화면에서 바로 골라야 인쇄가 열린다.
   await expect(qrPrint).toBeDisabled();
-  await page.locator(".qr-card").getByLabel("소분 용량", { exact: true }).fill("20");
-  const canConnect = await page.evaluate(() => window.isSecureContext && "serial" in navigator);
-  if (canConnect) await expect(qrPrint).toBeEnabled();
+  // 연결 API가 없는 브라우저에선 용량 칸 자체를 내지 않는다.
+  const canConnect = await page.evaluate(
+    () => window.isSecureContext && ("serial" in navigator || "bluetooth" in navigator),
+  );
+  if (canConnect) {
+    await page.locator(".qr-card").getByLabel("소분 용량", { exact: true }).fill("20");
+    await expect(qrPrint).toBeEnabled();
+  } else {
+    await expect(page.locator(".qr-card").getByLabel("소분 용량", { exact: true })).toHaveCount(0);
+  }
 
   // 같은 오리진 세션으로 덱에서 카드가 보인다
   await page.goto("/deck");

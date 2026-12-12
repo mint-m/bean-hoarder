@@ -149,11 +149,20 @@ async function dropClient(c: NiimbotAbstractClient | null): Promise<void> {
   }
 }
 
-/** 연결 끊기 — 연결 방식이나 프린터를 바꿀 때. 인쇄 중에는 끊지 않는다. */
+/**
+ * 연결 끊기 — 연결 방식이나 프린터를 바꿀 때. 인쇄 중에는 끊지 않고, 끊는 동안은 인쇄와 같은 잠금을 잡아
+ * 닫히는 중인 연결로 인쇄가 들어오지 못하게 한다.
+ */
 export async function disconnectPrinter(): Promise<void> {
-  if (printing) return;
-  await dropClient(client);
+  if (printing || !client) return;
+  printing = true;
   publish();
+  try {
+    await dropClient(client);
+  } finally {
+    printing = false;
+    publish();
+  }
 }
 
 /**
