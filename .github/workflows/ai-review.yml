@@ -31,7 +31,8 @@ permissions:
 
 jobs:
   review:
-    runs-on: ubuntu-latest
+    # 저장소 변수 AI_REVIEW_RUNNER로 러너를 고른다(예: 구독 계정 agy가 있는 self-hosted 라벨). 없으면 GitHub 러너.
+    runs-on: ${{ vars.AI_REVIEW_RUNNER || 'ubuntu-latest' }}
     # 과부하(503)를 만나면 최신 모델을 붙잡고 기다린다(ai-review.mjs의 ATTEMPTS_BY_RANK).
     # 최악이 재확인+리뷰+검증 합쳐 10분대라 여유를 두되, 기본값 360분처럼 하루를 태우지는 않게.
     timeout-minutes: 30
