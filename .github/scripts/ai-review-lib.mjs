@@ -183,7 +183,8 @@ export function changedSymbols(diff) {
   const symbols = new Set();
   // 주석을 먼저 뗀다 — 쉼표 없이 주석이 붙은 마지막 이름("gamma // 설명")이 식별자 검사에서 떨어지고,
   // 주석 속 }("// {key}")가 목록을 일찍 닫아 뒤 이름을 놓친다. 이름 읽기와 닫힘 판정 모두 뗀 뒤의 코드를 본다.
-  const stripComments = (segment) => segment.replace(/\/\*.*?\*\//g, " ").replace(/\/\/.*$/, "");
+  // 한 번의 왼쪽→오른쪽 스캔 — 먼저 나온 쪽이 이긴다("//* x */"는 줄 주석, "/* a */ // b"는 둘 다 주석)
+  const stripComments = (segment) => segment.replace(/\/\/.*$|\/\*.*?\*\//g, " ");
   /** 목록 조각에서 이름을 모으고, 그 조각이 목록을 닫았는지(주석 밖의 })를 돌려준다 */
   const addNames = (segment) => {
     const code = stripComments(segment);

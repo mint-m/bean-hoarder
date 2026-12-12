@@ -156,6 +156,17 @@ describe("diff 밖 참조", () => {
     ).toEqual(["betaTwo"]);
   });
 
+  it("주석은 왼쪽부터 뗀다 — //* … */는 줄 주석이고, /* … */ 뒤의 //도 줄 주석이다", () => {
+    const wrap = (...lines) =>
+      ["diff --git a/x.ts b/x.ts", "--- a/x.ts", "+++ b/x.ts", "@@ -1 +1,5 @@", ...lines, ""].join("\n");
+    expect(
+      changedSymbols(wrap("+export {", "+  alphaOne,", "+  gammaThree //* note */", "+} from './y';")),
+    ).toEqual(["alphaOne", "gammaThree"]);
+    expect(changedSymbols(wrap("+export { /* a */ deltaFour // b */ epsilonFive", "+} from './y';"))).toEqual(
+      ["deltaFour"],
+    );
+  });
+
   it("여러 줄 목록을 한 줄로 합친 diff도 이름을 읽고, 생성 문서 속 export 예시는 세지 않는다", () => {
     const diff = [
       "diff --git a/x.ts b/x.ts",
