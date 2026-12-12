@@ -181,8 +181,14 @@ const EXPORT_OPEN_RE = /^[+-]\s*export\s*\{(.*)$/;
 /** 이 diff가 선언을 건드린 export 심볼 — diff 밖 호출부를 찾는 데 쓴다 */
 export function changedSymbols(diff) {
   const symbols = new Set();
+  // 주석을 먼저 뗀다 — 쉼표 없이 주석이 붙은 마지막 이름("gamma // 설명")이 식별자 검사에서 떨어지고,
+  // 주석 속 }("// {key}")가 목록을 일찍 닫아 뒤 이름을 놓친다. 이름 읽기와 닫힘 판정 모두 뗀 뒤의 코드를 본다.
+  // 한 번의 왼쪽→오른쪽 스캔 — 먼저 나온 쪽이 이긴다("//* x */"는 줄 주석, "/* a */ // b"는 둘 다 주석)
+  const stripComments = (segment) => segment.replace(/\/\/.*$|\/\*.*?\*\//g, " ");
+  /** 목록 조각에서 이름을 모으고, 그 조각이 목록을 닫았는지(주석 밖의 })를 돌려준다 */
   const addNames = (segment) => {
-    for (const part of segment.split("}")[0].split(",")) {
+    const code = stripComments(segment);
+    for (const part of code.split("}")[0].split(",")) {
       const name = part
         .trim()
         .split(/\s+as\s+/)
@@ -190,6 +196,7 @@ export function changedSymbols(diff) {
         ?.trim();
       if (name && /^[A-Za-z_$][\w$]*$/.test(name)) symbols.add(name);
     }
+    return code.includes("}");
   };
   // 재수출 목록은 여러 줄일 수 있다. 열림 상태를 들고 다음 줄로 이어 읽되 헌크가 바뀌면 버린다.
   let openList = false;
@@ -210,7 +217,7 @@ export function changedSymbols(diff) {
     if (!inHunk || skip) continue; // 파일 헤더(---/+++)
     // 닫는 }가 문맥 줄에 남은 목록은 거기서 닫는다 — 안 닫으면 뒤의 export를 목록으로 삼킨다
     if (line.startsWith(" ")) {
-      if (openList && line.includes("}")) openList = false;
+      if (openList && stripComments(line.slice(1)).includes("}")) openList = false;
       continue;
     }
     if (!/^[+-]/.test(line)) continue;
@@ -218,13 +225,11 @@ export function changedSymbols(diff) {
     // "export { a"를 이름으로 읽어 버린다
     const open = line.match(EXPORT_OPEN_RE);
     if (open) {
-      addNames(open[1]);
-      openList = !open[1].includes("}");
+      openList = !addNames(open[1]);
       continue;
     }
     if (openList) {
-      addNames(line.slice(1));
-      if (line.includes("}")) openList = false;
+      if (addNames(line.slice(1))) openList = false;
       continue;
     }
     for (const re of DECL_PATTERNS) {

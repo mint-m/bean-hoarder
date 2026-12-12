@@ -123,6 +123,54 @@ describe("diff 밖 참조", () => {
     expect(syms).not.toContain("notExported");
   });
 
+  it("목록 이름 뒤의 주석은 떼고 읽는다 — 쉼표 없이 주석이 붙은 마지막 이름도 잡는다", () => {
+    const diff = [
+      "diff --git a/x.ts b/x.ts",
+      "--- a/x.ts",
+      "+++ b/x.ts",
+      "@@ -1 +1,5 @@",
+      "+export {",
+      "+  alphaOne as betaTwo, // note",
+      "+  /* block */ deltaFour /* inline */,",
+      "+  gammaThree // trailing",
+      "+} from './y';",
+      "",
+    ].join("\n");
+    expect(changedSymbols(diff)).toEqual(["betaTwo", "deltaFour", "gammaThree"]);
+  });
+
+  it("주석 안의 }는 목록을 닫지 않는다 — 여는 줄·항목 줄·문맥 줄 모두", () => {
+    const wrap = (...lines) =>
+      ["diff --git a/x.ts b/x.ts", "--- a/x.ts", "+++ b/x.ts", "@@ -1 +1,5 @@", ...lines, ""].join("\n");
+    // 여는 줄 주석에 }
+    expect(
+      changedSymbols(wrap("+export { // { a, b }", "+  alphaOne,", "+  betaTwo,", "+} from './y';")),
+    ).toEqual(["alphaOne", "betaTwo"]);
+    // 항목 줄 주석에 }
+    expect(
+      changedSymbols(wrap("+export {", "+  alphaOne, // {key}", "+  betaTwo,", "+} from './y';")),
+    ).toEqual(["alphaOne", "betaTwo"]);
+    // 문맥 줄 주석에 }
+    expect(
+      changedSymbols(wrap("+export {", "   alphaOne, // {key}", "+  betaTwo,", "+} from './y';")),
+    ).toEqual(["betaTwo"]);
+  });
+
+  it("주석은 왼쪽부터 뗀다 — //* … */는 줄 주석이고, /* … */ 뒤의 //도 줄 주석이다", () => {
+    const wrap = (...lines) =>
+      ["diff --git a/x.ts b/x.ts", "--- a/x.ts", "+++ b/x.ts", "@@ -1 +1,5 @@", ...lines, ""].join("\n");
+    expect(
+      changedSymbols(wrap("+export {", "+  alphaOne,", "+  gammaThree //* note */", "+} from './y';")),
+    ).toEqual(["alphaOne", "gammaThree"]);
+    expect(changedSymbols(wrap("+export { /* a */ deltaFour // b */ epsilonFive", "+} from './y';"))).toEqual(
+      ["deltaFour"],
+    );
+    // 블록 주석 안의 //·}도 먼저 연 블록 주석의 일부다 — //를 먼저 지우는 2패스면 alphaOne이 사라진다
+    expect(
+      changedSymbols(wrap("+export { /* http://x } */ alphaOne,", "+  betaTwo,", "+} from './y';")),
+    ).toEqual(["alphaOne", "betaTwo"]);
+  });
+
   it("여러 줄 목록을 한 줄로 합친 diff도 이름을 읽고, 생성 문서 속 export 예시는 세지 않는다", () => {
     const diff = [
       "diff --git a/x.ts b/x.ts",
