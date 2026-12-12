@@ -45,17 +45,24 @@ function normalizeFieldValue(key: FormKey, value: string): string {
  *
  * 헤드라인(@bnhd/schema/headline)이 쓰는 식별 필드에 품종·가공방식을 더한 것이다. 둘은 등록
  * 필수라 늘 채워져 있고, 같은 로스터리·같은 산지·같은 날짜라도 이 둘이 다르면 다른 원두다.
+ * 상세 5열(#77)도 넣는다 — 농장·세부 지역·세부 프로세싱은 예전엔 생산자·지역·가공방식 칸에 섞여 들어가던
+ * 정보라, 빼면 "같은 생산자의 다른 발효 랏"처럼 그 칸만 다른 원두를 중복으로 오인한다.
  */
 const DUP_KEYS = [
   "ROASTERY",
   "ORIGIN",
   "COFFEE_NAME",
   "REGION",
+  "DISTRICT",
+  "FARM",
   "PRODUCER",
   "WASHING_STATION",
   "LOT",
+  "PROJECT",
   "VARIETY",
   "PROCESS",
+  "PROCESS_DETAIL",
+  "BLEND_RATIO",
   "ROAST_DATE",
 ] as const;
 
@@ -452,7 +459,7 @@ export default function Workspace({
         dup &&
         !confirm(
           `이미 같은 원두가 등록돼 있습니다 — ${dup.KEY}\n` +
-            `산지·지역·생산자·랏·품종·가공방식·로스팅일이 모두 같습니다.\n\n` +
+            `산지·지역·농장·생산자·랏·품종·가공방식·로스팅일 등이 모두 같습니다.\n\n` +
             `같은 원두는 기존 KEY의 라벨을 다시 뽑으세요. 그래도 새로 등록할까요?`,
         )
       ) {
