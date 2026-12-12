@@ -23,7 +23,7 @@ export type PrintDirection = "left" | "top";
  * 2mm 딱 맞게 두면 203dpi 도트 반올림(16px = 2.002mm) 때문에 B1의 50mm가 거부된다 — 여유를 둔다. */
 const MAX_CROP_MM = 2.5;
 
-type Nav = Navigator & { serial?: { getPorts(): Promise<unknown[]> }; bluetooth?: unknown };
+type Nav = Navigator & { serial?: unknown; bluetooth?: unknown };
 
 /** 이 브라우저에서 쓸 수 있는 연결 방식과, 하나도 없을 때의 이유. */
 export function printSupport(): { usb: boolean; bluetooth: boolean; reason: string } {
@@ -91,58 +91,93 @@ export function headTooNarrow(across: number, printhead: number | undefined, dpi
 }
 
 // ── 연결 (같은 페이지 안에서 재사용) ──────────────────────────
+// 연결·인쇄 상태는 모듈에 하나뿐이다(기기도 하나). 화면은 subscribe/getSnapshot으로 구독한다 —
+// 버튼이 QR 화면·라벨 화면에 따로 마운트돼도 같은 상태를 보고, 인쇄가 겹쳐 패킷이 섞이지 않게.
 let client: NiimbotAbstractClient | null = null;
 let clientTransport: Transport | null = null;
+let printing = false;
+
+export interface PrinterSnapshot {
+  transport: Transport | null;
+  /** 연결된 모델 이름(예: "B1 PRO"). 모르면 null */
+  model: string | null;
+  printing: boolean;
+}
+
+let snapshot: PrinterSnapshot = { transport: null, model: null, printing: false };
+const listeners = new Set<() => void>();
+
+function publish(): void {
+  const connected = !!client?.isConnected();
+  snapshot = {
+    transport: connected ? clientTransport : null,
+    model: connected ? (client?.getModelMetadata()?.model.replace(/_/g, " ") ?? null) : null,
+    printing,
+  };
+  for (const l of listeners) l();
+}
+
+export function subscribePrinter(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function getPrinterSnapshot(): PrinterSnapshot {
+  return snapshot;
+}
 
 const loadLib = () => import("@mmote/niimbluelib");
 
-export function connectedTransport(): Transport | null {
-  return client?.isConnected() ? clientTransport : null;
+/** 사용자가 기기 선택 창을 닫은 것 — 오류로 보이지 않는다. 그 밖의 실패(GATT 없음 등)는 그대로 알린다. */
+export class PrintCancelledError extends Error {}
+
+/**
+ * 브라우저 선택 창 취소인지. 취소는 requestPort/requestDevice의 DOMException NotFoundError로 오는데,
+ * 같은 이름을 블루투스 어댑터 없음 같은 진짜 실패도 쓰므로 메시지까지 본다.
+ */
+export function isChooserCancel(e: unknown): boolean {
+  if (!e || typeof e !== "object") return false;
+  const { name, message } = e as { name?: unknown; message?: unknown };
+  return name === "NotFoundError" && /No port selected|User cancelled/i.test(String(message ?? ""));
 }
 
-/** 연결된 기기의 모델 이름(예: "B1_PRO" → "B1 PRO"). 모르면 null. */
-export function connectedModel(): string | null {
-  if (!client?.isConnected()) return null;
-  return client.getModelMetadata()?.model.replace(/_/g, " ") ?? null;
-}
-
-/** 이미 권한을 준 USB 포트가 있는지 — 있으면 선택 창 없이 바로 붙는다. */
-export async function hasAuthorizedUsb(): Promise<boolean> {
-  const nav = navigator as Nav;
-  if (!nav.serial) return false;
-  try {
-    return (await nav.serial.getPorts()).length > 0;
-  } catch {
-    return false;
+async function dropClient(c: NiimbotAbstractClient | null): Promise<void> {
+  if (c) await c.disconnect().catch(() => {});
+  if (client === c) {
+    client = null;
+    clientTransport = null;
   }
 }
 
-/** 첫 연결은 사용자 클릭 안에서만 부른다(브라우저의 기기 선택 창이 사용자 제스처를 요구한다). */
+/** 연결 끊기 — 연결 방식이나 프린터를 바꿀 때. 인쇄 중에는 끊지 않는다. */
+export async function disconnectPrinter(): Promise<void> {
+  if (printing) return;
+  await dropClient(client);
+  publish();
+}
+
+/**
+ * 첫 연결은 사용자 클릭 안에서만 부른다(브라우저의 기기 선택 창이 사용자 제스처를 요구한다).
+ * USB도 매번 선택 창을 연다 — 권한 준 포트로 조용히 붙는 지름길은 포트가 바뀌거나 엉뚱한 기기에 권한을 줬을 때
+ * 선택 창을 다시 열 길을 막아 버린다. 연결은 페이지 안에서 재사용하므로 창은 처음 한 번만 뜬다.
+ */
 async function connect(transport: Transport): Promise<NiimbotAbstractClient> {
   if (client?.isConnected() && clientTransport === transport) return client;
-  if (client) await client.disconnect().catch(() => {});
-  client = null;
-  clientTransport = null;
+  await dropClient(client);
 
   const lib = await loadLib();
-  let c: NiimbotAbstractClient;
-  if (transport === "usb") {
-    const serial = new lib.NiimbotSerialClient();
-    // 이미 허락한 포트가 하나뿐이면 선택 창을 건너뛴다.
-    const ports = await (navigator as Nav).serial?.getPorts().catch(() => []);
-    const authorizedPort =
-      ports?.length === 1
-        ? (ports[0] as NonNullable<Parameters<typeof serial.connect>[0]>["authorizedPort"])
-        : undefined;
-    await serial.connect(authorizedPort ? { authorizedPort } : undefined);
-    c = serial;
-  } else {
-    const bt = new lib.NiimbotBluetoothClient();
-    await bt.connect();
-    c = bt;
+  const c: NiimbotAbstractClient =
+    transport === "usb" ? new lib.NiimbotSerialClient() : new lib.NiimbotBluetoothClient();
+  try {
+    await c.connect();
+  } catch (e) {
+    await c.disconnect().catch(() => {});
+    if (isChooserCancel(e)) throw new PrintCancelledError();
+    throw e;
   }
   const meta = c.getModelMetadata();
-  if (!meta) {
+  // 인쇄 프로토콜까지 확인한 뒤에만 캐시한다 — 못 쓰는 연결을 붙잡아 두면 다음 클릭도 같은 오류만 반복한다.
+  if (!meta || !c.getPrintTaskType()) {
     await c.disconnect().catch(() => {});
     throw new Error("프린터 모델을 알아내지 못했습니다 — Niimbot 라벨 프린터인지 확인하세요.");
   }
@@ -156,6 +191,7 @@ async function connect(transport: Transport): Promise<NiimbotAbstractClient> {
     if (client === c) {
       client = null;
       clientTransport = null;
+      publish();
     }
   });
   client = c;
@@ -173,8 +209,8 @@ function measureText(text: string, font: string): number {
 }
 
 /**
- * 기기 dpi의 1비트 비트맵을 만들고 그 비트맵 그대로 QR을 디코드해 본다. 실패하면 던진다.
- * 헤드보다 넓은 축은 가운데를 잘라 낸다(한도를 넘으면 던진다).
+ * 기기 dpi의 1비트 비트맵을 만든다. 헤드보다 넓은 축은 가운데를 잘라 내고(한도를 넘으면 던진다),
+ * **프린터로 보낼 바로 그 비트맵**(자른 뒤)으로 QR을 디코드해 본다 — 실패하면 던진다.
  */
 export async function rasterizeForPrint(
   row: Record<string, string>,
@@ -193,54 +229,77 @@ export async function rasterizeForPrint(
   toMonochrome(image);
   ctx.putImageData(image, 0, 0);
 
-  const check = verifyQrPixels(image, content);
-  if (!check.ok) throw new Error(`${dpi}dpi 비트맵에서 QR이 읽히지 않아 인쇄를 멈췄습니다.`);
-
   const across = acrossHead(pxW, pxH, direction);
   const narrow = headTooNarrow(across, printhead, dpi);
   if (narrow) throw new Error(narrow);
-  const offset = cropStart(across, printhead);
-  if (!offset || !printhead) return canvas;
-  const cropped = document.createElement("canvas");
-  const vertical = direction === "left";
-  cropped.width = vertical ? pxW : printhead;
-  cropped.height = vertical ? printhead : pxH;
-  cropped.getContext("2d")?.drawImage(canvas, vertical ? 0 : -offset, vertical ? -offset : 0);
-  return cropped;
+
+  let out = canvas;
+  let finalImage = image;
+  if (printhead && printhead > 0 && across > printhead) {
+    // 1px 넘칠 때 cropStart는 0이지만 폭은 여전히 줄여야 한다 — offset이 아니라 폭으로 판단한다.
+    const offset = cropStart(across, printhead);
+    const vertical = direction === "left";
+    const cropped = document.createElement("canvas");
+    cropped.width = vertical ? pxW : printhead;
+    cropped.height = vertical ? printhead : pxH;
+    const cctx = cropped.getContext("2d");
+    if (!cctx) throw new Error("인쇄용 캔버스를 만들지 못했습니다.");
+    cctx.drawImage(canvas, vertical ? 0 : -offset, vertical ? -offset : 0);
+    out = cropped;
+    finalImage = cctx.getImageData(0, 0, cropped.width, cropped.height);
+  }
+
+  const check = verifyQrPixels(finalImage, content);
+  if (!check.ok) throw new Error(`${dpi}dpi 비트맵에서 QR이 읽히지 않아 인쇄를 멈췄습니다.`);
+  return out;
 }
 
-/** 라벨 한 장 인쇄. 연결이 없으면 transport로 연결한다(사용자 클릭 안에서 부를 것). */
+/**
+ * 라벨 한 장 인쇄. 연결이 없으면 transport로 연결한다(사용자 클릭 안에서 부를 것).
+ * 인쇄는 한 번에 하나 — 진행 중에 또 부르면 거절한다.
+ */
 export async function printLabel(
   transport: Transport,
   row: Record<string, string>,
   design: LabelDesign,
   logoDataUrl: string | null,
 ): Promise<void> {
-  const c = await connect(transport);
-  const lib = await loadLib();
-  const meta = c.getModelMetadata();
-  const taskName = c.getPrintTaskType();
-  if (!meta || !taskName || !isSupportedDpi(meta.dpi))
-    throw new Error("프린터 모델을 알아내지 못했습니다 — 다시 연결해 보세요.");
-
-  const canvas = await rasterizeForPrint(row, design, logoDataUrl, {
-    dpi: meta.dpi,
-    direction: meta.printDirection,
-    printhead: c.getPrinterInfo().printheadWidth,
-  });
-  const encoded = lib.ImageEncoder.encodeCanvas(canvas, lib.PageColorType.SingleColor, meta.printDirection);
-  const task = c.protocol.newPrintTask(taskName, {
-    totalPages: 1,
-    // 세 사이즈 모두 다이컷이라 용지는 갭 라벨로 고정한다(RFID 용지 감지에 기대지 않는다 — 비정품 라벨도 같은 경로).
-    labelType: lib.LabelType.WithGaps,
-    density: meta.densityDefault,
-  });
+  if (printing) throw new Error("이미 인쇄 중입니다.");
+  printing = true;
+  publish();
   try {
-    await task.printInit();
-    await task.printPage(encoded, 1);
-    await task.waitForPageFinished();
-    await task.waitForFinished();
+    const c = await connect(transport);
+    publish();
+    const lib = await loadLib();
+    const meta = c.getModelMetadata();
+    const taskName = c.getPrintTaskType();
+    if (!meta || !taskName || !isSupportedDpi(meta.dpi)) {
+      await dropClient(c);
+      throw new Error("프린터 모델을 알아내지 못했습니다 — 다시 연결해 보세요.");
+    }
+
+    const canvas = await rasterizeForPrint(row, design, logoDataUrl, {
+      dpi: meta.dpi,
+      direction: meta.printDirection,
+      printhead: c.getPrinterInfo().printheadWidth,
+    });
+    const encoded = lib.ImageEncoder.encodeCanvas(canvas, lib.PageColorType.SingleColor, meta.printDirection);
+    const task = c.protocol.newPrintTask(taskName, {
+      totalPages: 1,
+      // 세 사이즈 모두 다이컷이라 용지는 갭 라벨로 고정한다(RFID 용지 감지에 기대지 않는다 — 비정품 라벨도 같은 경로).
+      labelType: lib.LabelType.WithGaps,
+      density: meta.densityDefault,
+    });
+    try {
+      await task.printInit();
+      await task.printPage(encoded, 1);
+      await task.waitForPageFinished();
+      await task.waitForFinished();
+    } finally {
+      await task.printEnd().catch(() => {});
+    }
   } finally {
-    await task.printEnd().catch(() => {});
+    printing = false;
+    publish();
   }
 }

@@ -1,7 +1,14 @@
 // Niimbot 인쇄 경로의 순수 부분 — 흑백 변환, 지원 dpi, 출력 방향별 헤드 축, 헤드 폭 자르기·거부.
 // 실제 전송은 기기가 필요해 여기서 다루지 않는다(이슈 #140 완료 기준 4: 실기기 확인).
 import { expect, test } from "vitest";
-import { acrossHead, cropStart, headTooNarrow, isSupportedDpi, toMonochrome } from "./niimbot";
+import {
+  acrossHead,
+  cropStart,
+  headTooNarrow,
+  isChooserCancel,
+  isSupportedDpi,
+  toMonochrome,
+} from "./niimbot";
 
 const px = (...rgba: number[]) => ({ data: new Uint8ClampedArray(rgba) });
 
@@ -52,4 +59,14 @@ test("헤드 폭: 2mm까지는 잘라 찍고, 그보다 모자라면 거부", ()
   expect(headTooNarrow(320, 384, 203)).toBeNull();
   // D11류: 헤드 12mm(96px@203)에 세로 20mm(160px) 라벨 — 거부
   expect(headTooNarrow(160, 96, 203)).toMatch(/12mm까지.*20mm 라벨/);
+});
+
+test("선택 창 취소만 취소로 본다 — 같은 NotFoundError라도 다른 실패는 알린다", () => {
+  expect(isChooserCancel({ name: "NotFoundError", message: "No port selected by the user." })).toBe(true);
+  expect(
+    isChooserCancel({ name: "NotFoundError", message: "User cancelled the requestDevice() chooser." }),
+  ).toBe(true);
+  expect(isChooserCancel({ name: "NotFoundError", message: "Bluetooth adapter not available." })).toBe(false);
+  expect(isChooserCancel(new Error("Print job cancelled"))).toBe(false);
+  expect(isChooserCancel(null)).toBe(false);
 });

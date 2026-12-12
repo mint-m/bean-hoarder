@@ -1,8 +1,16 @@
 // Niimbot 직접 인쇄 버튼 — QR 화면과 라벨 화면이 함께 쓴다(인쇄까지 가는 길을 줄이려고 두 곳에 둔다).
 // 설정 없이 한 번 누르면 끝나게 둔다(흑백·용지·농도는 lib/niimbot이 정한다).
 import { type LabelDesign, SIZE_SPECS } from "@bnhd/label";
-import { useState } from "react";
-import { connectedModel, connectedTransport, printLabel, printSupport, type Transport } from "../lib/niimbot";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  disconnectPrinter,
+  getPrinterSnapshot,
+  PrintCancelledError,
+  printLabel,
+  printSupport,
+  subscribePrinter,
+  type Transport,
+} from "../lib/niimbot";
 
 const TRANSPORT_KO: Record<Transport, string> = { usb: "USB", bluetooth: "블루투스" };
 
@@ -19,31 +27,31 @@ interface Props {
 
 /**
  * Niimbot 직접 인쇄 — 설정 없이 한 번 누르면 끝나게 둔다(흑백·용지·농도는 lib/niimbot이 정한다).
- * 연결 전에는 USB/블루투스 중 하나를 고르는 버튼, 연결 뒤에는 그 연결로 인쇄하는 버튼 하나.
+ * 연결 전에는 USB/블루투스 중 하나를 고르는 버튼, 연결 뒤에는 그 연결로 인쇄하는 버튼과 "연결 끊기".
+ * 연결·인쇄 상태는 lib/niimbot의 모듈 상태를 구독한다 — 기기가 끊기거나 다른 화면에서 인쇄 중이면 여기도 바로 반영된다.
  */
 export default function PrintButtons({ row, design, logoDataUrl, blocked, blockedReason }: Props) {
   const support = printSupport();
-  const [busy, setBusy] = useState(false);
+  const printer = useSyncExternalStore(subscribePrinter, getPrinterSnapshot);
   const [status, setStatus] = useState<{ msg: string; cls: string }>({ msg: "", cls: "" });
-  const [, rerender] = useState(0);
-  const connected = connectedTransport();
-  const model = connectedModel() ?? "Niimbot";
+  const connected = printer.transport;
+  const busy = printer.printing;
+  const model = printer.model ?? "Niimbot";
   const size = `${SIZE_SPECS[design.size]?.W ?? ""}×${SIZE_SPECS[design.size]?.H ?? ""}`;
 
+  // 다른 원두·사이즈로 바뀌면 직전 인쇄 결과 문구는 더 이상 이 라벨 얘기가 아니다.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 키·사이즈가 바뀔 때만 지운다
+  useEffect(() => setStatus({ msg: "", cls: "" }), [row.KEY, design.size]);
+
   async function run(t: Transport) {
-    setBusy(true);
     setStatus({ msg: connected ? "인쇄 중…" : `${TRANSPORT_KO[t]}로 연결 중…`, cls: "" });
     try {
       await printLabel(t, row, design, logoDataUrl);
       setStatus({ msg: "인쇄했습니다.", cls: "ok" });
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      // 기기 선택 창을 닫은 것은 오류가 아니다
-      const cancelled = /cancel|No port selected|User cancelled|NotFoundError/i.test(msg);
-      setStatus(cancelled ? { msg: "", cls: "" } : { msg: `인쇄 실패: ${msg}`, cls: "error" });
-    } finally {
-      setBusy(false);
-      rerender((n) => n + 1); // 연결 상태 반영
+      // 기기 선택 창을 닫은 것만 오류가 아니다 — 나머지는 메시지에 "cancel"이 들어 있어도 알린다.
+      if (e instanceof PrintCancelledError) setStatus({ msg: "", cls: "" });
+      else setStatus({ msg: `인쇄 실패: ${e instanceof Error ? e.message : String(e)}`, cls: "error" });
     }
   }
 
@@ -66,9 +74,26 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked, blocke
     <>
       <div className="btnrow">
         {connected ? (
-          <button type="button" className="primary" disabled={busy || blocked} onClick={() => run(connected)}>
-            {size} 라벨 인쇄 ({model} · {TRANSPORT_KO[connected]})
-          </button>
+          <>
+            <button
+              type="button"
+              className="primary"
+              disabled={busy || blocked}
+              onClick={() => run(connected)}
+            >
+              {size} 라벨 인쇄 ({model} · {TRANSPORT_KO[connected]})
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setStatus({ msg: "", cls: "" });
+                void disconnectPrinter();
+              }}
+            >
+              연결 끊기
+            </button>
+          </>
         ) : (
           (["usb", "bluetooth"] as const).map((t) => (
             <button
@@ -85,7 +110,7 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked, blocke
         )}
       </div>
       <div role="status" className={`status-line ${status.cls}`}>
-        {blocked && !status.msg ? (blockedReason ?? "") : status.msg}
+        {blocked ? (blockedReason ?? "") : status.msg}
       </div>
     </>
   );
