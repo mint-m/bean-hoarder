@@ -124,14 +124,12 @@ td code { white-space: nowrap; }
 <li class="d3"><a href="#readme-열린-이슈-전체-보기">👉 열린 이슈 전체 보기</a></li>
 </ul></div>
 <div class="group"><a href="#claude">CLAUDE.md</a><ul>
-<li class="d2"><a href="#claude-작업-방식">작업 방식</a></li>
-<li class="d2"><a href="#claude-명령어">명령어</a></li>
 <li class="d2"><a href="#claude-절대-바꾸지-말-것">절대 바꾸지 말 것</a></li>
+<li class="d2"><a href="#claude-작업-방식">작업 방식</a></li>
 <li class="d2"><a href="#claude-영역별-규칙">영역별 규칙</a></li>
-<li class="d3"><a href="#claude-스키마-d1">스키마·D1</a></li>
+<li class="d3"><a href="#claude-d1-스키마">D1·스키마</a></li>
 <li class="d3"><a href="#claude-인증-관리자-한도">인증·관리자·한도</a></li>
 <li class="d3"><a href="#claude-프론트">프론트</a></li>
-<li class="d3"><a href="#claude-빌드-생성물">빌드·생성물</a></li>
 <li class="d2"><a href="#claude-커밋-pr">커밋·PR</a></li>
 <li class="d2"><a href="#claude-문서">문서</a></li>
 </ul></div>
@@ -459,179 +457,69 @@ npx wrangler pages dev dist --binding INVITE_CODE=test \
 
 <article id="claude">
 <div class="doc-head"><h1>CLAUDE.md</h1><span class="badge">AI</span><a class="source" href="CLAUDE.md">원본 CLAUDE.md ↗</a><p class="blurb">작업 원칙과 절대 바꾸면 안 되는 것, 걸려 넘어지기 쉬운 함정. 에이전트가 매 세션 읽는다.</p></div>
-<p>커피 원두 라벨링(QR) &amp; 조회 서비스. Cloudflare Pages + Functions + D1 + R2, 운영 중인 실서비스다.</p>
-<p>이 문서에는 지켜야 할 규칙과 깨지기 쉬운 곳만 적는다. 파일 배치·API 라우트는 <a href="#structure">STRUCTURE.md</a>,
-사용법·운영 절차·설계 배경은 <a href="#readme">README.md</a>에 있다.</p>
-<h2 id="claude-작업-방식"><a class="anchor" href="#claude-작업-방식" aria-hidden="true">#</a>작업 방식</h2>
-<ul>
-<li>요구사항 해석이 갈리거나 전제가 불확실하면 가정하지 말고, 무엇이 불확실한지 짚어 묻는다.
-자명한 작업(오타, 단순 리네임)은 묻지 않는다.</li>
-<li>완료는 검증 통과다. 버그는 재현 테스트 작성 → 통과, 기능은 케이스 테스트 작성 → 통과.
-여러 단계 작업은 시작 전에 <code>1. [작업] → 검증: [방법]</code>으로 계획을 밝히고, 주장이 아니라 실행 결과로 보여준다.</li>
-<li>시작 전에 <code>git fetch</code>하고 <code>origin/main</code>에서 브랜치를 딴다.</li>
-<li>커밋 전 <code>npm run check</code>. 디렉터리 배치·wrangler 설정·라우팅을 건드렸으면 <code>npm run check:full</code>.</li>
-</ul>
-<h2 id="claude-명령어"><a class="anchor" href="#claude-명령어" aria-hidden="true">#</a>명령어</h2>
-<pre><code class="language-bash">npm ci                 # 의존성 설치 (루트, npm workspaces)
-npm test               # Vitest (unit: node / workers: workerd+D1 통합)
-npm run lint           # Biome 체크 (lint:fix로 자동 수정)
-npm run typecheck      # tsc (워크스페이스 + functions + e2e)
-npm run gen:structure  # STRUCTURE.md 재생성
-npm run gen:html       # HOW_IT_WORKS.html 재생성
-npm run check          # lint + typecheck + test + 생성 문서·문서 참조 검증 — 커밋 전 필수
-npm run e2e            # Playwright — 서버(8788, .wrangler-e2e)를 직접 띄운다
-npm run check:full     # check + e2e
-
-# 로컬 개발 서버 (저장소 루트)
-npx wrangler d1 execute bnhd-v2 --local --file=db/schema.sql  # 로컬 D1 초기화 (1회)
-npx wrangler d1 execute bnhd-v2 --local --file=db/seed.sql    # 계정 TEST/0000 + 픽스처 원두 (선택)
-npm run build                                                 # dist/ 생성 (수정 후마다)
-npx wrangler pages dev dist --binding INVITE_CODE=test \
-  --binding ADMIN_USERCODES=TEST --binding ADMIN_KEY=test-key \
-  --binding ADMIN_TOKEN_SECRET=local-dev-admin-token-secret-0123456789 \
-  --d1 DB=f6b539d0-3394-4011-9f00-f3961d549409 \
-  --r2 LOGOS=bnhd-logos                                     # http://localhost:8788
-# --d1/--r2는 필수 (pages dev가 wrangler.toml의 바인딩을 읽지 않는다)
-# GEMINI_API_KEY는 선택 (없으면 AI 인식이 503, 랩은 규칙 기반 파서로 동작)
-</code></pre>
-<ul>
-<li><strong>Node 22 이상</strong> (<code>.nvmrc</code>). Node 20에서는 wrangler가 실행을 거부한다 — 기본 <code>node</code>가 20이면 <code>nvm use</code>.</li>
-<li>랩 HMR(<code>npm run dev -w @bnhd/lab</code>)을 붙일 때는 wrangler를 <code>--port 8790</code>으로 띄운다(Vite 프록시 대상).
-8788은 e2e도 쓴다 — dev 서버가 8788에 떠 있으면 <code>npm run e2e</code>가 포트 충돌로 시작하지 못한다.</li>
-</ul>
+<p>커피 원두 라벨링(QR)·조회 서비스, 운영 중. Cloudflare Pages + Functions + D1 + R2.
+구조는 <a href="#structure">STRUCTURE.md</a>(생성물), 사용법·운영·로컬 개발은 <a href="#readme">README.md</a>.</p>
 <h2 id="claude-절대-바꾸지-말-것"><a class="anchor" href="#claude-절대-바꾸지-말-것" aria-hidden="true">#</a>절대 바꾸지 말 것</h2>
 <ul>
-<li><strong>KEY 체계 <code>{유저코드4}{연도2}-{순번3}</code>와 도메인 <code>bnhd.pages.dev</code></strong> — 인쇄된 QR 라벨이 묶여 있다.
-커스텀 도메인·Workers 이전도 하지 않는다.</li>
-<li><strong>기존 API의 요청/응답 형태·상태 코드·메시지</strong> — <code>packages/api/test/app.test.ts</code>가 계약 문서다.
-바꿔야 하면 먼저 GitHub Issue에 기록하고 사용자에게 묻는다.</li>
+<li><strong>KEY 체계 <code>{유저코드4}{연도2}-{순번3}</code>와 도메인 <code>bnhd.pages.dev</code></strong> — 인쇄된 QR 라벨이 묶여 있다.</li>
+<li><strong>기존 API의 요청/응답·상태 코드·메시지</strong> — <code>packages/api/test/app.test.ts</code>가 계약이다. 테스트를 고쳐
+통과시키는 것도 계약 파괴이므로 먼저 사용자에게 묻는다.</li>
+<li><strong>CSV 백업 열은 맨 끝에 추가만</strong> — 순서 변경·삭제 금지. 사용자가 보관한 백업 파일과의 계약이다.</li>
 </ul>
 <!-- check-docs:ignore-start -->
 <ul>
-<li><strong><code>404.html</code>을 만들지 않는다</strong> — Pages는 없는 경로에 <code>index.html</code>을 주고, 인쇄된 QR <code>/{KEY}</code>는 이 폴백으로
-조회 페이지에 닿는다. <code>404.html</code>이 생기면 폴백이 꺼져 라벨이 전부 죽고 <code>_redirects</code>로도 되돌릴 수 없다.
-<code>e2e/routing.spec.ts</code>가 지킨다.</li>
+<li><strong><code>404.html</code>을 만들지 않는다</strong> — Pages의 <code>index.html</code> 폴백이 꺼져 인쇄된 QR <code>/{KEY}</code>가 전부 죽는다.
+<code>e2e/routing.spec.ts</code>가 지키지만 <code>npm run check</code>에는 e2e가 없다.</li>
 </ul>
 <!-- check-docs:ignore-end -->
 <ul>
-<li><strong><code>db/seed.sql</code>을 원격 D1에 실행하지 않는다</strong> — 암호가 저장소에 있어 누구나 로그인하는 계정이 라이브에 생긴다.</li>
-<li><strong>CSV 백업 열은 맨 끝에 추가만 한다</strong> — 순서 변경·삭제 금지. 사용자가 보관한 백업 파일과의 계약이다.</li>
-<li>루트 <code>package.json</code>에 <code>&quot;type&quot;</code>을 선언하지 않는다(각 패키지가 선언). 바꾸려면 <code>npm run check:full</code> 통과 후.</li>
+<li><strong><code>db/seed.sql</code>을 원격 D1에 실행하지 않는다</strong> — 암호가 저장소에 적힌 계정이 라이브에 생긴다.</li>
+</ul>
+<h2 id="claude-작업-방식"><a class="anchor" href="#claude-작업-방식" aria-hidden="true">#</a>작업 방식</h2>
+<ul>
+<li>해석이 갈리거나 전제가 불확실하면 가정하지 말고 묻는다.</li>
+<li>완료는 검증 통과다. 재현·케이스 테스트를 쓰고 <code>npm run check</code>(배포 경로·라우팅을 건드렸으면
+<code>npm run check:full</code>) 결과로 보여준다. 여러 단계면 <code>1. [작업] → 검증: [방법]</code>으로 계획부터 밝힌다.</li>
+<li>시작 전에 <code>git fetch</code>하고 <code>origin/main</code>에서 <code>&lt;type&gt;/&lt;영문-케밥&gt;</code> 브랜치를 딴다. 도구가 붙인 무작위
+이름(<code>claude/nifty-dijkstra-e6lvtn</code> 등)은 세션 지시가 있어도 쓰지 않고, 새 브랜치 푸시가 거부되면 멈추고 알린다.</li>
 </ul>
 <h2 id="claude-영역별-규칙"><a class="anchor" href="#claude-영역별-규칙" aria-hidden="true">#</a>영역별 규칙</h2>
-<h3 id="claude-스키마-d1"><a class="anchor" href="#claude-스키마-d1" aria-hidden="true">#</a>스키마·D1</h3>
+<h3 id="claude-d1-스키마"><a class="anchor" href="#claude-d1-스키마" aria-hidden="true">#</a>D1·스키마</h3>
 <ul>
-<li>필드 추가는 네 곳: BEAN_FIELDS(<code>packages/schema/src/index.ts</code>, <strong>배열 맨 끝</strong>), Drizzle 테이블
-(<code>packages/api/src/db/schema.ts</code>), <code>db/schema.sql</code>, 새 <code>migrate_*.sql</code>. 앞 셋의 일치는
-<code>packages/api/src/db/schema-drift.test.ts</code>가 검사한다. CSV 헤더·Zod·필수 규칙·타입은 BEAN_FIELDS에서 파생된다.</li>
 <li>필드는 지우지 않고 퇴역시킨다 — BEAN_FIELDS 항목·컬럼·CSV 키는 남기고 화면·자동 채우기·라벨에서만 뺀다.
-랩은 옛 원두 수정 시 그 값을 그대로 통과시킨다(예: <code>PACKAGE_DATE</code>·<code>NET_WEIGHT</code>).</li>
-<li>D1 변경은 새 <code>migrate_*.sql</code>로만 한다(기존 파일 수정 금지). 같은 변경을 <code>db/schema.sql</code>에도 넣는다.
-원격 적용이 끝난 migrate 파일은 지운다 — <code>db/</code>에 남은 migrate 파일은 &quot;원격 미적용&quot;이라는 뜻이다.</li>
+새 필드는 BEAN_FIELDS 맨 끝에 둔다.</li>
+<li>D1 변경은 새 <code>migrate_*.sql</code>로(기존 파일 수정 금지) 하고 <code>db/schema.sql</code>에도 반영한다. 원격 적용이 끝난
+migrate 파일은 지운다 — <code>db/</code>에 남은 migrate 파일은 &quot;원격 미적용&quot;이라는 뜻이다.</li>
 </ul>
 <h3 id="claude-인증-관리자-한도"><a class="anchor" href="#claude-인증-관리자-한도" aria-hidden="true">#</a>인증·관리자·한도</h3>
 <ul>
-<li>인증은 PIN + 세션 토큰 + D1 rate limit이다. 패스키는 도입하지 않기로 했다(#24).</li>
-<li>특별 취급되는 계정·DB role은 없다. 관리자는 secret <code>ADMIN_USERCODES</code>와 대조한다(<code>packages/api/src/lib/admin.ts</code>).</li>
-<li>관리 라우트는 <code>authRequired</code> → <code>adminRequired</code> → <code>adminUnlocked</code> 순으로 건다(잠금 해제 <code>/admin/unlock</code>만
-<code>adminUnlocked</code> 없이). 잠김은 403 + <code>locked</code>로 답한다 — 401은 랩이 세션 만료로 읽고 로그아웃시킨다.</li>
-<li>관리 토큰은 <code>ADMIN_TOKEN_SECRET</code>(무작위 32자 이상)으로 서명하고 세션 토큰 해시에 묶는다 — 레거시
-<code>유저코드:PIN</code> 인증은 세션이 없어 관리에 들어올 수 없고, 그게 의도다. <code>ADMIN_KEY</code>로 서명하지 않는다 — 토큰 하나가 새면 키를 오프라인으로 추측할 수 있다.</li>
-<li>한도는 판정과 기록을 <code>UPSERT … RETURNING</code> 한 문장으로 한다. 인증 시도는 <code>reserveAttempt</code>·<code>reserveAttempts</code>
-(<code>packages/api/src/lib/ratelimit.ts</code>), AI 인식은 <code>packages/api/src/lib/ai-quota.ts</code>, R2 쓰기는
-<code>packages/api/src/lib/budget.ts</code>. &quot;읽어서 검사 → 기록&quot;으로 나누면 동시 요청이 한도를 뚫는다.</li>
-<li>시도 예약은 검증 <strong>전에</strong>, 맞고 틀림과 무관하게 한다(맞는 입력만 건너뛰면 응답이 정답을 알려 준다).
-버킷 여럿(IP + 계정 등)은 <code>reserveAttempts</code>로 한 번에 잡는다 — 하나가 거절되면 나머지를 돌려줘 막힌 IP가
-남의 계정 몫을 쓰지 않는다. 맞힌 시도는 그 <code>release()</code>로만 돌려준다. 검사만 하는 함수나 윈도우 없이
-되돌리는 함수를 만들지 않는다.</li>
+<li>인증은 PIN + 세션 토큰 + rate limit이다. 패스키는 도입하지 않기로 했다(#24).</li>
+<li>관리자 판정을 DB(role 컬럼·특별 계정)로 옮기지 않는다 — secret <code>ADMIN_USERCODES</code>와 대조한다.</li>
+<li>새 관리 라우트에는 <code>adminRequired</code> 뒤에 <code>adminUnlocked</code>도 건다.</li>
+<li>한도(시도 제한·할당량)는 판정과 기록을 <code>UPSERT … RETURNING</code> 한 문장으로 하고, 예약은 검증 전에 결과와
+무관하게 한다. 인증 시도 제한은 <code>packages/api/src/lib/ratelimit.ts</code>의 함수만 쓰고 그 머리 주석을 따른다.</li>
 </ul>
 <h3 id="claude-프론트"><a class="anchor" href="#claude-프론트" aria-hidden="true">#</a>프론트</h3>
 <ul>
-<li>헤드라인은 서브패스 <code>@bnhd/schema/headline</code>에서만 가져온다 — 인덱스 <code>@bnhd/schema</code>는 zod를 끌고 와
-조회·덱 번들이 커진다.</li>
-<li>헤드라인에는 대문자를 걸지 않는다(공유 함수도, 덱 CSS·조회 CSS·라벨 SVG도). 로스터리·KEY는 대문자다
-(DESIGN.md §4).</li>
-<li>데모 콘텐츠는 <code>apps/web/src/demo-beans.json</code> 한 곳에만 둔다. D1·계정·내보내기 스크립트와 잇지 않는다.
-조회 페이지는 <code>DEMO</code> 접두 KEY를 이 JSON으로 답한다(<code>apps/web/src/viewer.ts</code>) — 유저코드 알파벳(<code>CODE_CHARS</code>)에 <code>O</code>가
-없어 실계정과 겹치지 않으므로 알파벳에 <code>O</code>를 넣지 않는다. 형식은
-<code>apps/web/src/demo-beans.test.ts</code>, API와의 격리는 <code>e2e/smoke.spec.ts</code>가 검사한다.</li>
-<li>덱 카드 마크업(<code>apps/web/src/lib/wallet-card.ts</code>)과 스타일(<code>apps/web/public/deck.css</code>)은 <code>/deck</code>과
-<code>/demo</code>가 함께 쓴다. 고치면 두 화면을 다 확인한다.</li>
-</ul>
-<h3 id="claude-빌드-생성물"><a class="anchor" href="#claude-빌드-생성물" aria-hidden="true">#</a>빌드·생성물</h3>
-<ul>
-<li><code>npm run build</code>는 <code>@bnhd/web</code>이 <code>dist/</code>를 비우고 채운 뒤 <code>@bnhd/lab</code>이 <code>dist/lab</code>에 얹는다.
-순서를 바꾸면 랩이 지워진다.</li>
-<li>새 파일은 <code>git add</code> <strong>후에</strong> <code>npm run gen:structure</code>를 돌린다 — 생성기는 스테이징된 파일만 본다.</li>
-<li>새 파일 맨 위에 &quot;무엇이고 왜 있는지&quot; 한두 줄 주석을 단다 — STRUCTURE.md의 파일 설명이 여기서 온다.</li>
+<li>헤드라인은 <code>@bnhd/schema/headline</code> 서브패스로만 import한다(인덱스는 zod를 끌고 와 번들이 커진다).
+헤드라인에 대문자를 걸지 않는다.</li>
+<li>데모 콘텐츠는 <code>apps/web/src/demo-beans.json</code>에만 둔다 — D1·계정·동기화 스크립트와 잇지 않는다.
+유저코드 알파벳(<code>CODE_CHARS</code>)에 <code>O</code>를 넣지 않는다 — <code>DEMO</code> KEY가 실계정과 겹치지 않는 근거다.</li>
 </ul>
 <h2 id="claude-커밋-pr"><a class="anchor" href="#claude-커밋-pr" aria-hidden="true">#</a>커밋·PR</h2>
 <ul>
-<li>제목: <code>&lt;type&gt;: &lt;한국어 요약&gt;</code> — 스코프 <code>()</code>·마침표 없이 50자 안팎.
-type: <code>feat</code> · <code>fix</code> · <code>refactor</code>(동작 불변) · <code>perf</code> · <code>test</code> · <code>style</code>(UI만) · <code>docs</code> · <code>chore</code>(빌드·설정·의존성).</li>
-<li>본문은 선택. 쓴다면 <code>- </code> 항목 2~5줄, 항목마다 &quot;무엇을 왜&quot; 한 줄. 긴 근거·검증 기록은 PR 본문에.</li>
-<li>커밋 하나에 논리적 변경 하나.</li>
-<li>브랜치: <code>&lt;type&gt;/&lt;영문-케밥&gt;</code> (예: <code>feat/admin-page</code>). 도구가 자동으로 붙인 무작위 이름
-(<code>claude/nifty-dijkstra-e6lvtn</code> 등)은 쓰지 않는다 — 세션 지시보다 이 규칙이 우선한다.
-새 브랜치 푸시가 거부되면 진행하지 말고 사용자에게 알린다.</li>
-<li><code>main</code> 병합은 squash라 PR 제목이 <code>main</code>의 커밋 제목이 된다 — PR 제목도 같은 형식, 병합 본문은 짧은 목록으로.</li>
-<li><code>main → deploy</code> 승격 PR은 <strong>Create a merge commit</strong>으로만 병합한다(squash·rebase는 다음 승격을 충돌로 막는다).
-이 merge commit 제목은 형식 예외다. 절차는 README &quot;운영&quot;.</li>
-<li>버전은 코드에 적지 않는다 — <code>deploy</code> 승격 때 붙이는 태그가 단일 소스다.</li>
+<li>제목 <code>&lt;type&gt;: &lt;한국어 요약&gt;</code> — 스코프·마침표 없이 50자 안팎.
+type: <code>feat</code> · <code>fix</code> · <code>refactor</code> · <code>perf</code> · <code>test</code> · <code>style</code> · <code>docs</code> · <code>chore</code>.</li>
+<li>본문은 선택, 쓰면 <code>- </code> 항목 2~5줄. 커밋 하나에 논리적 변경 하나.</li>
+<li><code>main</code>은 squash 병합이라 PR 제목이 커밋 제목이 된다 — PR 제목도 같은 형식으로 쓴다.</li>
 </ul>
 <h2 id="claude-문서"><a class="anchor" href="#claude-문서" aria-hidden="true">#</a>문서</h2>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th>사실</th>
-<th>어디에</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>파일 배치·API 라우트·D1 테이블</td>
-<td><strong>생성</strong> — <a href="#structure">STRUCTURE.md</a></td>
-</tr>
-<tr>
-<td>각 파일이 무엇인가</td>
-<td>그 파일의 머리 주석</td>
-</tr>
-<tr>
-<td>소개·사용법·로컬 개발·설계 배경</td>
-<td><a href="#readme">README.md</a></td>
-</tr>
-<tr>
-<td>배포·백업·마이그레이션 절차</td>
-<td><a href="#readme">README.md</a> &quot;운영&quot;</td>
-</tr>
-<tr>
-<td>변경 이력</td>
-<td><a href="#readme">README.md</a> &quot;주요 변경&quot;, 전문은 GitHub Releases</td>
-</tr>
-<tr>
-<td>백로그</td>
-<td>GitHub Issues</td>
-</tr>
-<tr>
-<td>디자인 시스템</td>
-<td><a href="#design">DESIGN.md</a> — 값은 <code>apps/web/public/theme.css</code></td>
-</tr>
-<tr>
-<td>규칙·함정</td>
-<td>이 문서</td>
-</tr>
-<tr>
-<td>위 문서를 한 페이지로</td>
-<td><strong>생성</strong> — <a href="#top">HOW_IT_WORKS.html</a></td>
-</tr>
-</tbody></table>
-</div><ul>
-<li>파생할 수 있는 것(구조, 파일 목록)은 손으로 적지 않는다.</li>
-<li>새 <code>.md</code>를 만들지 않는다 — 기존 문서의 섹션으로 넣는다.</li>
-<li>STRUCTURE.md·HOW_IT_WORKS.html은 손으로 고치지 않는다. README·CLAUDE·DESIGN을 고쳤거나
-<code>npm run gen:structure</code>로 STRUCTURE.md가 바뀌었으면 <code>npm run gen:html</code>을 돌린다(안 돌리면 <code>npm run check</code>가 실패한다).</li>
-<li>실존하지 않는 경로를 일부러 적을 때는 <code>check-docs:ignore-start</code> / <code>check-docs:ignore-end</code> 주석으로 감싼다
-— <code>npm run check:docs</code>가 문서 속 경로의 실존을 검사한다.</li>
-<li>이 문서에는 저장소를 봐도 알 수 없는 규칙만 짧게 쓴다. 이력·배경·사고 경위는 PR·커밋·README에 둔다.</li>
+<ul>
+<li>새 <code>.md</code>를 만들지 않는다 — README(사람용)·DESIGN(디자인 시스템)·이 문서(규칙)의 한 섹션에 넣는다.</li>
+<li>파일 설명은 그 파일 머리 주석에 쓴다 — STRUCTURE.md가 읽어 간다.</li>
+<li>STRUCTURE.md·HOW_IT_WORKS.html은 손으로 고치지 않는다 — 새 파일은 <code>git add</code> 후 <code>npm run gen:structure</code>,
+<code>.md</code> 수정 후 <code>npm run gen:html</code>.</li>
+<li>이 문서에는 코드에서 추론할 수 없고 기계로 막을 수 없는 규칙만 한 줄씩 쓴다.</li>
 </ul>
 </article>
 
