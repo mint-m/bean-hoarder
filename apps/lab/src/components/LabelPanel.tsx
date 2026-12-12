@@ -91,7 +91,7 @@ export default function LabelPanel(p: Props) {
         </Field>
         <SuggestChips
           ariaLabel="소분일 추천"
-          options={packageDateChips()}
+          options={[...packageDateChips(), { label: "생략", value: "" }]}
           value={p.printPackDate}
           onPick={p.setPrintPackDate}
         />

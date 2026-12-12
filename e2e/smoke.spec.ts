@@ -308,4 +308,16 @@ test("랩: 퇴역한 용량·소분일은 새 원두엔 비어 있고, 옛 원�
   };
   expect(afterEdit.bean.PACKAGE_DATE).toBe("26.06.10");
   expect(afterEdit.bean.NET_WEIGHT).toBe("150g");
+
+  // ②-b 재인쇄: 옛 용량은 라벨 칸의 초깃값으로 들어오고(바로 출력 가능), 소분일은 옛 값이 아니라 오늘이다
+  await page.getByRole("button", { name: /라벨 도안까지 만들기/ }).click();
+  await expect(page.locator('.label-split input[placeholder="20"]')).toHaveValue("150");
+  await expect(page.locator('.label-split input[type="date"]')).toHaveValue(packDateVal);
+  await expect(page.getByRole("button", { name: "PNG 내려받기" })).toBeEnabled();
+  await expect(page.locator(".preview-wrap svg")).toContainText("150g");
+
+  // ③ "생략" 칩으로 소분일을 비우면 라벨에서 PKGD가 빠진다
+  await page.getByRole("group", { name: "소분일 추천" }).getByRole("button", { name: "생략" }).click();
+  await expect(page.locator('.label-split input[type="date"]')).toHaveValue("");
+  await expect(page.locator(".preview-wrap svg")).not.toContainText("PKGD");
 });
