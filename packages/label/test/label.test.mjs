@@ -525,6 +525,13 @@ test("refitTextToFonts: 좁은 글꼴이면 늘이지 않고 크기도 그대로
   assert.ok(!out.includes("textLength"));
 });
 
+test("refitTextToFonts: 자간이 예산을 다 먹어도 글자 크기가 0이 되지 않고 자간과 같은 비율로 준다", () => {
+  const svg = '<svg><text x="0" font-size="2" letter-spacing="1" textLength="4">ABCD</text></svg>';
+  const out = refitTextToFonts(svg, (t) => [...t].length * 50); // 글리프 4mm + 자간 4mm = 8mm > 예산 4mm
+  assert.match(out, /font-size="1\.000"/);
+  assert.match(out, /letter-spacing="0\.500"/);
+});
+
 test("refitTextToFonts: 폭을 잴 수 없으면(0) 원본 그대로", () => {
   const { svg } = buildLabelSVG(ROW, designFor("50x60"));
   assert.equal(

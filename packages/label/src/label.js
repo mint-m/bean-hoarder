@@ -686,14 +686,14 @@ function unescapeXml(s) {
 export function refitTextToFonts(svg, measure) {
   return svg.replace(/<text ([^>]*)>([^<]*)<\/text>/g, (whole, attrs, body) => {
     const num = (name) => {
-      const m = new RegExp(` ?${name}="([^"]*)"`).exec(` ${attrs}`);
+      const m = new RegExp(` ${name}="([^"]*)"`).exec(` ${attrs}`); // 앞 공백 필수 — x="…"가 dx="…"에 걸리지 않게
       return m ? m[1] : null;
     };
     const L = parseFloat(num("textLength") ?? "");
     const size = parseFloat(num("font-size") ?? "");
     if (!(L > 0) || !(size > 0)) return whole;
     const text = unescapeXml(body);
-    const family = num("font-family") || "sans-serif";
+    const family = unescapeXml(num("font-family") || "") || "sans-serif";
     const font = `${num("font-style") || "normal"} ${num("font-weight") || "normal"} 100px ${family}`;
     const glyphs = (measure(text, font) / 100) * size; // 글리프 폭(user unit)
     if (!(glyphs > 0)) return whole; // 잴 수 없으면 기존 강제 폭을 유지한다
@@ -702,8 +702,11 @@ export function refitTextToFonts(svg, measure) {
     const natural = glyphs + spacing * n;
     let next = attrs.replace(/ textLength="[^"]*"/, "").replace(/ lengthAdjust="[^"]*"/, "");
     if (natural > L) {
-      const fitted = (size * Math.max(L - spacing * n, 0)) / glyphs;
-      next = next.replace(/font-size="[^"]*"/, `font-size="${fitted.toFixed(3)}"`);
+      // 글자 크기와 자간을 같은 비율로 줄인다 — 자간만 남기고 크기만 줄이면 자간이 폭을 다 먹을 때 크기가 0이 된다.
+      const scale = L / natural;
+      next = next.replace(/font-size="[^"]*"/, `font-size="${(size * scale).toFixed(3)}"`);
+      if (spacing)
+        next = next.replace(/letter-spacing="[^"]*"/, `letter-spacing="${(spacing * scale).toFixed(3)}"`);
     }
     return `<text ${next}>${body}</text>`;
   });
