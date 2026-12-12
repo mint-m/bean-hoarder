@@ -44,3 +44,11 @@ test("bufToHex: Uint8Array·ArrayBuffer를 0-패딩 소문자 hex로 변환", ()
   assert.equal(bufToHex(bytes.buffer), "000a10ff");
   assert.equal(bufToHex(new Uint8Array([])), "");
 });
+
+test("bufToHex: SHA-256 다이제스트(32바이트)를 64자 hex로 — 표준 벡터", async () => {
+  // FIPS 180-2 부록 B.1: SHA-256("abc")
+  const expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("abc"));
+  assert.equal(bufToHex(digest), expected);
+  assert.equal(await sha256hex("abc"), expected);
+});
