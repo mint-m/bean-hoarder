@@ -16,7 +16,7 @@ import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import { createDb } from "../db";
 import type { AppEnv, Env } from "../env";
-import { sha256hex } from "./crypto";
+import { bufToHex, sha256hex } from "./crypto";
 import { json } from "./http";
 import { clientIp, IP_BUCKET_LIMIT, RATE_LIMIT_ERROR, reserveAttempts } from "./ratelimit";
 
@@ -72,7 +72,7 @@ async function hmacHex(key: string, msg: string): Promise<string> {
     ["sign"],
   );
   const sig = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(msg));
-  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return bufToHex(sig);
 }
 
 /** 같은 길이의 hex를 상수 시간으로 비교 — 문자열 ===는 앞에서 다르면 일찍 끝난다. */
