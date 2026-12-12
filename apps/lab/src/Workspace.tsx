@@ -17,6 +17,7 @@ import QrCard from "./components/QrCard";
 import ReviewStepper from "./components/ReviewStepper";
 import { api } from "./lib/api";
 import { insertByPriority, loadDesign, saveDesign } from "./lib/design";
+import { findDuplicate } from "./lib/duplicate";
 import { capitalizeNoteSegments, dotToIso, download, isoOffset, isoToDot, withUnit } from "./lib/format";
 import { geminiExtract } from "./lib/gemini";
 import { collectMyNotes } from "./lib/suggest";
@@ -40,29 +41,6 @@ function normalizeFieldValue(key: FormKey, value: string): string {
   return value;
 }
 
-/**
- * "같은 원두"를 가르는 필드 — 이 전부가 같을 때만 중복으로 본다.
- *
- * 헤드라인(@bnhd/schema/headline)이 쓰는 식별 필드에 품종·가공방식을 더한 것이다. 둘은 등록
- * 필수라 늘 채워져 있고, 같은 로스터리·같은 산지·같은 날짜라도 이 둘이 다르면 다른 원두다.
- */
-const DUP_KEYS = [
-  "ROASTERY",
-  "ORIGIN",
-  "COFFEE_NAME",
-  "REGION",
-  "PRODUCER",
-  "WASHING_STATION",
-  "LOT",
-  "VARIETY",
-  "PROCESS",
-  "ROAST_DATE",
-] as const;
-
-const norm = (v: unknown): string =>
-  String(v ?? "")
-    .trim()
-    .toUpperCase();
 const LOGO_MAX_LEN = 140_000; // 서버와 동일한 상한 (base64 문자 수 ≈ 원본 100KB)
 const YY = String(new Date().getFullYear() % 100).padStart(2, "0");
 
@@ -70,7 +48,8 @@ const SUB_KEYS = SUB_POOL.map(([k]) => k) as FormKey[];
 const SPEC_KEYS = SPEC_POOL.map(([k]) => k) as FormKey[];
 
 // 품종·가공방식처럼 원래 짧아야 하는 필드에 문장형 문단이 들어오면 메모 후보로 돌린다
-const SHORT_FIELDS = ["PROCESS", "VARIETY", "WASHING_STATION", "LOT"];
+// (@bnhd/autofill autofill.js의 SHORT_FIELDS와 같은 목록 — BLEND_RATIO는 여러 줄이 정상이라 넣지 않는다)
+const SHORT_FIELDS = ["PROCESS", "VARIETY", "WASHING_STATION", "LOT", "FARM", "DISTRICT", "PROJECT"];
 // 퇴역(#112) — FormState에는 옛 원두 수정 시 값 보존을 위해 남아 있지만 자동 채우기로 채우지 않는다
 const RETIRED_FIELDS = new Set<string>(["PACKAGE_DATE", "NET_WEIGHT"]);
 const isParagraphLike = (v: string) => v.length > 50 || /[.!?]\s+[A-Z]/.test(v) || v.includes("\n");
@@ -185,28 +164,38 @@ export default function Workspace({
   const roasteryUpper = form.ROASTERY.trim().toUpperCase();
 
   const row = useMemo(
-    () => ({
-      KEY: currentKey,
-      ROASTERY: roasteryUpper,
-      ORIGIN: form.ORIGIN.trim(),
-      COFFEE_NAME: form.COFFEE_NAME.trim(),
-      REGION: form.REGION.trim(),
-      PRODUCER: form.PRODUCER.trim(),
-      LOT: form.LOT.trim(),
-      WASHING_STATION: form.WASHING_STATION.trim(),
-      VARIETY: form.VARIETY.trim(),
-      PROCESS: form.PROCESS.trim(),
-      ALTITUDE: withUnit(form.ALTITUDE, "m"),
-      HARVEST: form.HARVEST.trim(),
-      ROAST_DATE: isoToDot(form.ROAST_DATE),
-      // 퇴역(#112) — 원두 폼에서 편집하지 않으므로 옛 원두에서 불러온 원문을 그대로 통과시킨다.
-      PACKAGE_DATE: form.PACKAGE_DATE.trim(),
-      NET_WEIGHT: form.NET_WEIGHT.trim(),
-      AGTRON: form.AGTRON.trim(),
-      TASTING_NOTE: form.TASTING_NOTE.trim(),
-      MEMO: form.MEMO.trim(),
-      SOURCE_URL: form.SOURCE_URL.trim(),
-    }),
+    () =>
+      ({
+        KEY: currentKey,
+        ROASTERY: roasteryUpper,
+        ORIGIN: form.ORIGIN.trim(),
+        COFFEE_NAME: form.COFFEE_NAME.trim(),
+        REGION: form.REGION.trim(),
+        PRODUCER: form.PRODUCER.trim(),
+        LOT: form.LOT.trim(),
+        WASHING_STATION: form.WASHING_STATION.trim(),
+        VARIETY: form.VARIETY.trim(),
+        PROCESS: form.PROCESS.trim(),
+        ALTITUDE: withUnit(form.ALTITUDE, "m"),
+        HARVEST: form.HARVEST.trim(),
+        ROAST_DATE: isoToDot(form.ROAST_DATE),
+        // 퇴역(#112) — 원두 폼에서 편집하지 않으므로 옛 원두에서 불러온 원문을 그대로 통과시킨다.
+        PACKAGE_DATE: form.PACKAGE_DATE.trim(),
+        NET_WEIGHT: form.NET_WEIGHT.trim(),
+        AGTRON: form.AGTRON.trim(),
+        TASTING_NOTE: form.TASTING_NOTE.trim(),
+        MEMO: form.MEMO.trim(),
+        SOURCE_URL: form.SOURCE_URL.trim(),
+        FARM: form.FARM.trim(),
+        DISTRICT: form.DISTRICT.trim(),
+        PROCESS_DETAIL: form.PROCESS_DETAIL.trim(),
+        PROJECT: form.PROJECT.trim(),
+        // 줄바꿈이 곧 구성의 경계라 줄은 살리고, 줄마다 앞뒤 공백과 빈 줄만 걷는다(#77)
+        BLEND_RATIO: form.BLEND_RATIO.split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .join("\n"),
+      }) satisfies Record<FormKey | "KEY", string>,
     [form, roasteryUpper, currentKey],
   );
 
@@ -436,12 +425,12 @@ export default function Workspace({
     // 경우는 같은 출처에서 같은 값이 채워지므로 전부 일치해 여전히 걸린다.
     // (출처 URL이 같은 경우는 인테이크가 가져오기 전에 먼저 걸러 낸다 — findByUrl)
     if (mode === "new") {
-      const dup = (beans || []).find((b) => DUP_KEYS.every((k) => norm(b[k]) === norm(row[k])));
+      const dup = findDuplicate(beans || [], row);
       if (
         dup &&
         !confirm(
           `이미 같은 원두가 등록돼 있습니다 — ${dup.KEY}\n` +
-            `산지·지역·생산자·랏·품종·가공방식·로스팅일이 모두 같습니다.\n\n` +
+            `산지·지역·농장·생산자·랏·품종·가공방식·로스팅일 등이 모두 같습니다.\n\n` +
             `같은 원두는 기존 KEY의 라벨을 다시 뽑으세요. 그래도 새로 등록할까요?`,
         )
       ) {
@@ -536,6 +525,11 @@ export default function Workspace({
       TASTING_NOTE: notes,
       MEMO: g("MEMO"),
       SOURCE_URL: g("SOURCE_URL"),
+      FARM: g("FARM"),
+      DISTRICT: g("DISTRICT"),
+      PROCESS_DETAIL: g("PROCESS_DETAIL"),
+      PROJECT: g("PROJECT"),
+      BLEND_RATIO: g("BLEND_RATIO"),
     };
     setForm(next);
     setLogo((cur) => (cur.source === "manual" ? { dataUrl: null, source: null } : cur)); // 저장된 로고 우선

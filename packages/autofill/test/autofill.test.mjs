@@ -133,3 +133,179 @@ test("같은 줄(label: value) 패턴에서도 짧은 필드에 뒤늦게 붙는
     "Hand-picked at peak ripeness. Floated and fermented underwater for six days before drying.",
   );
 });
+
+// #77 — 사람(생산자)·장소(농장)·시설(워싱스테이션)을 가른다. findFieldForLabel은 부분 일치로 첫 항목을 잡으므로
+// FARM이 PRODUCER보다 앞에 오면 "Farmer"가 "farm"에 걸린다 — 그 순서 회귀를 잠근다.
+test("Farm·Producer·Farmer가 한 입력에 있어도 각자 제 필드로", () => {
+  const out = parseBeanText(
+    ["Farm: Finca El Paraiso", "Producer: Diego Bermudez", "Washing Station: Gatomboya"].join("\n"),
+  );
+  assert.equal(out.FARM, "Finca El Paraiso");
+  assert.equal(out.PRODUCER, "Diego Bermudez");
+  assert.equal(out.WASHING_STATION, "Gatomboya");
+  assert.equal(parseBeanText("Farmer: Diego Bermudez").PRODUCER, "Diego Bermudez");
+  assert.equal(parseBeanText("Farmer: Diego Bermudez").FARM, undefined);
+});
+
+test("농장: → FARM (예전엔 PRODUCER가 물고 있었다)", () => {
+  const out = parseBeanText("농장: 라 카바냐\n생산자: 윌리엄 오르티스");
+  assert.equal(out.FARM, "라 카바냐");
+  assert.equal(out.PRODUCER, "윌리엄 오르티스");
+});
+
+test("세부 지역·세부 가공·프로젝트는 각자 제 필드로 — Process Detail이 PROCESS에 먹히지 않는다", () => {
+  const out = parseBeanText(
+    [
+      "Region: Cauca",
+      "District: Piendamó",
+      "Process: Washed",
+      "Process Detail: Thermal shock, 96h anaerobic",
+      "Project: Lychee Project",
+    ].join("\n"),
+  );
+  assert.equal(out.REGION, "Cauca");
+  assert.equal(out.DISTRICT, "Piendamó");
+  assert.equal(out.PROCESS, "Washed");
+  assert.equal(out.PROCESS_DETAIL, "Thermal shock, 96h anaerobic");
+  assert.equal(out.PROJECT, "Lychee Project");
+});
+
+test("블렌드 구성: 표제 다음 여러 줄을 줄바꿈 그대로 모으고 다음 라벨 줄에서 멈춘다", () => {
+  const out = parseBeanText(
+    ["Blend Composition", "Ethiopia West Arsi 50%", "Ethiopia Karamo 50%", "Process", "Natural"].join("\n"),
+  );
+  assert.equal(out.BLEND_RATIO, "Ethiopia West Arsi 50%\nEthiopia Karamo 50%");
+  assert.equal(out.PROCESS, "Natural");
+});
+
+test("AI 응답: 상세 5열을 받아들인다 (#77) — 허용 키에 없으면 조용히 버려진다", async () => {
+  const { parseAiResponse } = await import("@bnhd/autofill/ai");
+  const fields = {
+    FARM: "La Cabaña",
+    DISTRICT: "Bruselas",
+    PROCESS_DETAIL: "72h anaerobic",
+    PROJECT: "End of Season",
+    BLEND_RATIO: "A 50%\nB 50%",
+  };
+  const text = JSON.stringify(fields);
+  assert.deepEqual(parseAiResponse({ candidates: [{ content: { parts: [{ text }] } }] }), fields);
+});
+
+// 리뷰 지적(#154) — 한글 "세부지역"이 REGION의 "지역"에 부분 일치로 먼저 걸리던 회귀
+test("세부지역·세부 지역: 한 줄 입력이 REGION이 아니라 DISTRICT로", () => {
+  const out = parseBeanText("지역: Huila\n세부지역: Bruselas");
+  assert.equal(out.REGION, "Huila");
+  assert.equal(out.DISTRICT, "Bruselas");
+  assert.equal(parseBeanText("세부 지역: Bruselas").DISTRICT, "Bruselas");
+  assert.equal(parseBeanText("세부 지역: Bruselas").REGION, undefined);
+});
+
+test('가공소·세부가공·세부 프로세싱: PROCESS의 "가공"에 먹히지 않는다', () => {
+  const out = parseBeanText("가공방식: Washed\n가공소: Gedeb CWS\n세부가공: 72h anaerobic");
+  assert.equal(out.PROCESS, "Washed");
+  assert.equal(out.WASHING_STATION, "Gedeb CWS");
+  assert.equal(out.PROCESS_DETAIL, "72h anaerobic");
+  assert.equal(parseBeanText("세부 프로세싱: Thermal shock").PROCESS_DETAIL, "Thermal shock");
+});
+
+test("블렌드 구성: 뒤따르는 '라벨: 값' 줄에서 멈추고, 'Finca … - 50%' 같은 구성 줄에서는 멈추지 않는다", () => {
+  const out = parseBeanText(
+    [
+      "Blend Composition",
+      "Colombia Finca El Paraiso - 50%",
+      "Ethiopia Karamo: 50%",
+      "Process: Natural",
+      "Altitude: 2000",
+    ].join("\n"),
+  );
+  assert.equal(out.BLEND_RATIO, "Colombia Finca El Paraiso - 50%\nEthiopia Karamo: 50%");
+  assert.equal(out.PROCESS, "Natural");
+});
+
+// 리뷰 지적(#154 라운드 2) — 끝 판정은 "라벨 - 값"·1글자 동의어("랏")도 알아보되, 라벨 판정은 정확 일치여야 한다.
+// 부분 일치로 보면 "Finca La Esmeralda"의 "finca"가 FARM에 걸려 구성 중간에서 끊긴다.
+test("블렌드 구성: 'Process - Natural'·'랏: …'에서 멈추고, 동의어를 품은 구성 줄에서는 멈추지 않는다", () => {
+  const out = parseBeanText(
+    [
+      "Blend Composition",
+      "Finca La Esmeralda - 40%",
+      "Finca El Paraiso: 60%",
+      "Process - Natural",
+      "Altitude - 2000",
+    ].join("\n"),
+  );
+  assert.equal(out.BLEND_RATIO, "Finca La Esmeralda - 40%\nFinca El Paraiso: 60%");
+  assert.equal(out.PROCESS, "Natural");
+  assert.equal(
+    parseBeanText("블렌드 구성\nEthiopia 50%\nKenya 50%\n랏: Lot 7").BLEND_RATIO,
+    "Ethiopia 50%\nKenya 50%",
+  );
+});
+
+test("블렌드 구성 줄의 비율만 있는 값은 다른 필드로 새지 않는다 — 'Finca …: 60%'가 FARM=60%가 되지 않게", () => {
+  const out = parseBeanText(
+    ["Blend Composition", "Finca El Paraiso: 60%", "Kenya Karogoto - 40%"].join("\n"),
+  );
+  assert.equal(out.FARM, undefined);
+  assert.equal(out.BLEND_RATIO, "Finca El Paraiso: 60%\nKenya Karogoto - 40%");
+});
+
+// 리뷰 지적(#154 라운드 3) — 끝 판정이 알아보는 줄은 1단계도 값으로 읽어야 한다(끊기만 하고 버리면 유실)
+test("블렌드 구성을 끊은 '랏: …'·불릿 라벨 줄은 제 필드로도 들어간다", () => {
+  const out = parseBeanText("블렌드 구성\nEthiopia 50%\nKenya 50%\n랏: Lot 7");
+  assert.equal(out.BLEND_RATIO, "Ethiopia 50%\nKenya 50%");
+  assert.equal(out.LOT, "Lot 7");
+  const bullet = parseBeanText("Blend Composition\nEthiopia 50%\nKenya 50%\n- Farm: La Cabaña");
+  assert.equal(bullet.BLEND_RATIO, "Ethiopia 50%\nKenya 50%");
+  assert.equal(bullet.FARM, "La Cabaña");
+});
+
+test("블렌드 구성 블록 안의 줄은 비율 뒤에 무엇이 붙어도 다른 필드로 새지 않는다", () => {
+  const a = parseBeanText("Blend Composition\nFinca El Paraiso: 60% Washed\nKenya Karogoto - 40% Natural");
+  assert.equal(a.FARM, undefined);
+  assert.equal(a.BLEND_RATIO, "Finca El Paraiso: 60% Washed\nKenya Karogoto - 40% Natural");
+  const b = parseBeanText("블렌드 구성\n콜롬비아 라 카바냐 농장 - 60% 워시드\n에티오피아 구지 - 40% 내추럴");
+  assert.equal(b.FARM, undefined);
+  assert.equal(b.BLEND_RATIO, "콜롬비아 라 카바냐 농장 - 60% 워시드\n에티오피아 구지 - 40% 내추럴");
+  const c = parseBeanText("Blend Composition\nLot 1: Colombia 50%\nLot 2: Ethiopia 50%\nProcess: Natural");
+  assert.equal(c.LOT, undefined);
+  assert.equal(c.BLEND_RATIO, "Lot 1: Colombia 50%\nLot 2: Ethiopia 50%");
+  assert.equal(c.PROCESS, "Natural");
+});
+
+// 불변식 — 블렌드 구성 수집을 끊는 줄은 반드시 어떤 필드의 값으로도 읽힌다(줄 분류 규칙이 하나라서 성립).
+test("구성 수집을 끊는 라벨 줄은 형식(콜론·대시·불릿·1글자)과 무관하게 값이 버려지지 않는다", () => {
+  const cases = [
+    ["랏: Lot 7", "LOT", "Lot 7"],
+    ["- Farm: La Cabaña", "FARM", "La Cabaña"],
+    ["• Variety: Gesha", "VARIETY", "Gesha"],
+    ["Process - Natural", "PROCESS", "Natural"],
+    ["고도: 2000", "ALTITUDE", "2000"],
+  ];
+  for (const [line, field, value] of cases) {
+    const out = parseBeanText(`Blend Composition\nA 50%\nB 50%\n${line}`);
+    assert.equal(out.BLEND_RATIO, "A 50%\nB 50%", line);
+    assert.equal(out[field], value, line);
+  }
+});
+
+// 리뷰 지적(#154 라운드 4) — 대시는 양쪽에 공백이 있을 때만 구분자다. 붙은 하이픈은 이름의 일부다.
+test("하이픈 복합어(Lot-1·Cup-of-Excellence)는 라벨 구분자가 아니다 — 구성 수집도 안 끊기고 값도 안 샌다", () => {
+  const out = parseBeanText(
+    ["Blend Composition", "Lot-1: Colombia 50%", "Cup-of-Excellence Panama 50%", "Process: Natural"].join(
+      "\n",
+    ),
+  );
+  assert.equal(out.BLEND_RATIO, "Lot-1: Colombia 50%\nCup-of-Excellence Panama 50%");
+  assert.equal(out.LOT, undefined);
+  assert.equal(out.TASTING_NOTE, undefined);
+  assert.equal(out.PROCESS, "Natural");
+  // 공백으로 감싼 대시는 여전히 구분자
+  assert.equal(parseBeanText("Process - Natural").PROCESS, "Natural");
+});
+
+test("구성 줄 없이 표제만 있으면 다음 라벨 줄을 구성으로 가져오지 않는다", () => {
+  const out = parseBeanText("Blend Composition\nProcess: Natural");
+  assert.equal(out.BLEND_RATIO, undefined);
+  assert.equal(out.PROCESS, "Natural");
+});

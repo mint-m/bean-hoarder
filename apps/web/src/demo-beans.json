@@ -16,7 +16,12 @@
     "TASTING_NOTE": "Jasmine, bergamot, white peach",
     "MEMO": "게뎁의 소농들이 딴 체리를 워카 사카로 워싱스테이션에 모아 함께 가공한 커뮤니티 랏. 품종 74158은 에티오피아 JARC가 병충해 저항성으로 선발한 계열로, 2,100m의 재배 고도가 단단한 산미를 받쳐 준다. 자스민과 베르가못의 화사한 향 뒤로 잘 익은 백도의 단맛이 이어지고, 여운은 깔끔하게 떨어진다.",
     "SOURCE_URL": "https://example.com/beans/yirgacheffe-gedeb",
-    "COFFEE_NAME": ""
+    "COFFEE_NAME": "",
+    "FARM": "",
+    "DISTRICT": "",
+    "PROCESS_DETAIL": "36h wet fermentation, 12 days on raised beds",
+    "PROJECT": "",
+    "BLEND_RATIO": ""
   },
   {
     "KEY": "DEMO26-002",
@@ -24,7 +29,7 @@
     "ORIGIN": "COLOMBIA",
     "REGION": "Pitalito, Huila",
     "PRODUCER": "William Ortiz",
-    "LOT": "La Cabaña",
+    "LOT": "",
     "WASHING_STATION": "",
     "VARIETY": "Chiroso",
     "PROCESS": "Washed",
@@ -35,7 +40,12 @@
     "TASTING_NOTE": "Melon, lime, tropical fruit",
     "MEMO": "윌리엄 오르티스의 라 카바냐 농장에서 시즌의 마지막 세 번째 수확분만 골라 담은 랏. 콜롬비아에서는 아직 드문 치로소를 워시드로 가공했다. 멜론과 라임을 닮은 열대 과일 향이 부드럽게 퍼지고, 워시드다운 깔끔한 마무리가 뒤를 받친다.",
     "SOURCE_URL": "https://www.seycoffee.com/collections/coffee/products/2026-william-ortiz-la-cabana-end-of-season-colombia",
-    "COFFEE_NAME": ""
+    "COFFEE_NAME": "",
+    "FARM": "La Cabaña",
+    "DISTRICT": "Bruselas",
+    "PROCESS_DETAIL": "",
+    "PROJECT": "End of Season",
+    "BLEND_RATIO": ""
   },
   {
     "KEY": "DEMO26-003",
@@ -54,6 +64,35 @@
     "TASTING_NOTE": "Blackcurrant, grapefruit, brown sugar",
     "MEMO": "니에리 카게레 팩토리에서 72시간 수세 발효 후 아프리칸 베드에서 건조한 AA 랏. 케냐 특유의 짙은 블랙커런트와 자몽 산미 위로 브라운 슈거의 단맛이 또렷하게 받쳐 준다.",
     "SOURCE_URL": "",
-    "COFFEE_NAME": ""
+    "COFFEE_NAME": "",
+    "FARM": "",
+    "DISTRICT": "Mathira",
+    "PROCESS_DETAIL": "Double fermented, soaked 12h",
+    "PROJECT": "",
+    "BLEND_RATIO": ""
+  },
+  {
+    "KEY": "DEMO26-004",
+    "ROASTERY": "BIGSUR COFFEE",
+    "ORIGIN": "블렌드",
+    "REGION": "",
+    "PRODUCER": "",
+    "LOT": "",
+    "WASHING_STATION": "",
+    "VARIETY": "블렌드",
+    "PROCESS": "블렌드",
+    "ALTITUDE": "",
+    "HARVEST": "",
+    "ROAST_DATE": "26.09.02",
+    "AGTRON": "#75 (미디움라이트)",
+    "TASTING_NOTE": "Strawberry, Milk Chocolate, Black Tea",
+    "MEMO": "두 에티오피아 랏을 반씩 섞은 시즌 블렌드. 웨스트 아르시의 내추럴이 딸기 같은 단맛을, 카라모의 워시드가 홍차 같은 골격을 맡는다 — 블렌드 구성은 한 줄에 하나씩 적는다.",
+    "SOURCE_URL": "",
+    "COFFEE_NAME": "Season Blend",
+    "FARM": "",
+    "DISTRICT": "",
+    "PROCESS_DETAIL": "",
+    "PROJECT": "",
+    "BLEND_RATIO": "Ethiopia West Arsi Natural 50%\nEthiopia Karamo Washed 50%"
   }
 ]

@@ -2,12 +2,13 @@
 //
 // 이 페이지는 파일이 아닌 경로(/{KEY})로도 열린다 — Pages가 매치 없는 경로에 index.html을 주고,
 // 여기서 location.pathname을 읽어 KEY를 뽑는다. 그 계약은 e2e/routing.spec.ts가 지킨다.
-import { buildHeadline, displayValue, type HeadlineRow, headlineUsedFields } from "@bnhd/schema/headline";
+import { buildHeadline, type HeadlineRow, headlineUsedFields } from "@bnhd/schema/headline";
 import { parseRoastLevel } from "@bnhd/schema/roast";
 import { loadSession } from "@bnhd/session";
 import { flavorGradient, originSignature } from "./lib/coffee-color";
 import { daysSince, el, escapeHtml, safeHttpUrl } from "./lib/dom";
 import { normalizeMemo } from "./lib/memo";
+import { blendLines, specList, sublineParts } from "./lib/spec-list";
 
 // jsQR 디코더(~130KB)는 타입만 정적으로 참조하고 런타임 코드는 스캔을 처음 열 때 지연 로드한다
 // (setupScanner의 open 참조). type-only import라 번들에는 들어가지 않는다 — 조회 진입(QR로
@@ -23,15 +24,6 @@ const KEY_RE = /^[A-Z0-9]{4}\d{2}-\d{3}$/;
  * 덕분에 데모는 D1에 행을 두지 않아도 되고, 라이브와 저장소가 어긋날 여지 자체가 없다.
  */
 const DEMO_PREFIX = "DEMO";
-// 티켓 정보 행(로스팅일·로스팅 레벨)에 못 들어간 부가 스펙 — 한 줄 텍스트(specline)로 표시
-const SPEC_FIELDS: readonly (readonly [string, string])[] = [
-  ["PROCESS", "PROCESS"],
-  ["VARIETY", "VARIETY"],
-  ["ALTITUDE", "ALTITUDE"],
-  ["HARVEST", "HARVEST"],
-  ["LOT", "LOT"],
-  ["WASHING_STATION", "WASH STN"],
-];
 
 // 표시 전용 축약 — 라벨의 "RSTD26.06.29" 표기와 결을 맞춘다 (데이터·API는 그대로)
 function shortDate(v: string): string {
@@ -228,12 +220,8 @@ function render(row: HeadlineRow, isPreview: boolean): void {
   }
   el("f-band").style.backgroundImage = flavorGradient(g("TASTING_NOTE"), g("AGTRON")) || "";
 
-  // 시그니쳐명일 땐 국가를 서브라인에 보존, 헤드라인이 이미 쓴 지역·생산자는 제외(중복 방지)
-  const subParts: string[] = [];
-  if (g("COFFEE_NAME") && g("ORIGIN")) subParts.push(displayValue(g("ORIGIN")));
-  for (const k of ["REGION", "PRODUCER"]) {
-    if (!usedInHead.includes(k) && g(k)) subParts.push(displayValue(g(k)));
-  }
+  // 서브라인: 지역 · 농장 · 생산자 (시그니쳐명이면 국가 보존, 헤드라인이 쓴 것은 제외) — lib/spec-list
+  const subParts = sublineParts(row, usedInHead);
   const sub = el("f-subline");
   sub.classList.toggle("hidden", !subParts.length);
   sub.innerHTML = subParts.map((v) => `<span>${escapeHtml(v)}</span>`).join('<span class="sep">·</span>');
@@ -283,17 +271,27 @@ function render(row: HeadlineRow, isPreview: boolean): void {
     dd.append(roastText);
   }
 
-  // 부가 스펙 한 줄 — 헤드라인이 이미 쓴 필드(워싱스테이션·랏)는 제외
-  const specParts: string[] = [];
-  for (const [col, label] of SPEC_FIELDS) {
-    if (usedInHead.includes(col)) continue;
-    const v = displayValue(g(col));
-    // 라벨과 값은 한 덩어리다 — 묶지 않으면 "ALTITUDE"와 "2100m"이 서로 다른 줄로 갈린다
-    if (v) specParts.push(`<span class="spec-pair"><b>${label}</b> ${escapeHtml(v)}</span>`);
-  }
-  const specline = el("f-specline");
-  specline.classList.toggle("hidden", !specParts.length);
-  specline.innerHTML = specParts.join('<span class="sep">·</span>');
+  // 부가 스펙 목록 — 라벨/값 행. 한 줄 텍스트로 이어 붙이던 시절엔 항목이 넷만 돼도 세 줄로 흘러넘쳤다(#77).
+  // 라벨과 값이 같은 행의 두 칸이라 서로 다른 줄로 갈릴 일이 없다.
+  const specs = specList(row, usedInHead);
+  const specEl = el("f-specs");
+  specEl.classList.toggle("hidden", !specs.length);
+  specEl.replaceChildren(
+    ...specs.flatMap(({ label, value }) => {
+      const dt = document.createElement("dt");
+      dt.textContent = label;
+      const dd = document.createElement("dd");
+      dd.textContent = value;
+      return [dt, dd];
+    }),
+  );
+
+  // 블렌드 구성 — 여러 줄이라 목록이 아니라 메모와 같은 독립 블록. 줄이 곧 구성 하나다.
+  const blend = blendLines(row);
+  el("f-blend").classList.toggle("hidden", !blend.length);
+  const blendBody = document.createElement("p");
+  blendBody.textContent = blend.join("\n");
+  el("f-blend-body").replaceChildren(...(blend.length ? [blendBody] : []));
 
   // 스텁: KEY(티켓 번호) · D+N · 원본 링크
   const dday = el("f-dday");

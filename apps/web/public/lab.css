@@ -279,6 +279,33 @@ h2 {
   min-height: 90px;
 }
 
+/* ── 상세 스텝 Dynamic Add(#77) ─────────────────────────────────
+   값이 있거나 사용자가 꺼낸 칸만 그린다. 빈 칸은 오른쪽 위 ×로 다시 넣을 수 있고, 아직 안 꺼낸 칸은
+   맨 아래 "+ 항목 추가" 하나로 부른다 — 값이 아니라 동작이라 점선(.chip-more와 같은 결). */
+.detail-item {
+  position: relative;
+}
+.detail-close {
+  all: unset;
+  position: absolute;
+  top: -2px;
+  right: 0;
+  z-index: 1;
+  padding: 0 6px;
+  font-size: 15px;
+  line-height: 20px;
+  color: var(--sub);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+.detail-close:hover {
+  color: var(--ink);
+}
+.detail-add select {
+  border-style: dashed;
+  color: var(--sub);
+}
+
 /* ── 향미 노트 피커 ───────────────────────────────────────────────
    고른 노트는 지울 수 있는 블록(.note-token), 검색은 그 아래 한 칸(.notepick-field).
    추천 칩(.chip)과 한 화면에 서므로 **채운 칩 vs 테두리 칩**으로 성격을 가른다 —
@@ -1178,7 +1205,7 @@ input.upper {
 .mode-select {
   flex: 0 1 200px;
 }
-/* select는 이 서비스에서 여기 하나뿐이다 — 브라우저 기본 렌더링을 쓰지 않고 나머지 입력 칸
+/* select는 가입 모드 선택과 상세 "+ 항목 추가" 둘뿐이다 — 브라우저 기본 렌더링을 쓰지 않고 나머지 입력 칸
    (theme.css의 input[type=text] 등)과 같은 결로 다시 그린다. 화살표는 이미지 대신 테두리
    두 변으로 그려 --sub를 그대로 물려받는다 — 라이트·다크가 알아서 맞는다. */
 .select-wrap {

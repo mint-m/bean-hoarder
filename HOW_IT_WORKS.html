@@ -204,7 +204,7 @@ Cloudflare Pages + Functions + D1 하나로 동작하며 <strong>총 운영 비�
 <h2 id="readme-사용-흐름"><a class="anchor" href="#readme-사용-흐름" aria-hidden="true">#</a>사용 흐름</h2>
 <ol>
 <li><strong>가입</strong> — 운영자에게 받은 초대코드 + 내가 정한 숫자 4자리 암호 → 유저코드(4자리) 자동 발급 + <strong>복구키</strong>(오프라인 백업용, 1회만 표시) 발급. 브라우저에 저장되며, 유저코드+암호만 기억하면 어느 기기에서든 로그인. 복구키는 유저코드·암호를 모두 잊었을 때 재설정하는 유일한 수단.</li>
-<li><strong>입력</strong> — 상품 페이지 <strong>링크를 붙여넣으면 AI가 초안을 채운다</strong>. 그다음은 <strong>순서대로 확인만</strong> 하면 된다 — 로스터리·산지 → 가공·품종 → 로스팅일 → 플레이버·이름 → 로스팅 레벨 → 상세(선택) 순으로 한 번에 한 단계씩 열리고, <strong>각 단계는 건너뛸 수 있다</strong>. 칸마다 추천 칩(산지·가공·품종·로스팅일 스테퍼·로스팅 레벨 등)이 붙어 대부분 타이핑 없이 채워지고, AI가 채운 칸에는 &quot;확인&quot; 표시가 남아 무엇을 검토해야 하는지 드러난다. 링크가 막히는 사이트는 같은 칸에 페이지 내용을 그대로 붙여넣으면 된다 — 링크든 본문이든 한 칸에서 받는다. 같은 상품 페이지로 이미 등록한 원두가 있으면 가져오기 전에 알려 준다. 등록 버튼을 누르면 서버가 KEY(<code>{유저코드}{연도}-{순번}</code>)를 채번한다. 언제든 &quot;처음부터&quot;(입력 화면)나 &quot;새 원두 등록&quot;(QR 화면)으로 다시 시작할 수 있다.<ul>
+<li><strong>입력</strong> — 상품 페이지 <strong>링크를 붙여넣으면 AI가 초안을 채운다</strong>. 그다음은 <strong>순서대로 확인만</strong> 하면 된다 — 로스터리·산지 → 가공·품종 → 로스팅일 → 플레이버·이름 → 로스팅 레벨 → 상세(선택) 순으로 한 번에 한 단계씩 열리고, <strong>각 단계는 건너뛸 수 있다</strong>. 상세 단계는 값이 있는 칸만 펼쳐 두고, 나머지(랏·고도·농장·생산자·세부 프로세싱·세부 지역·가공소·프로젝트·블렌드 구성 등)는 &quot;+ 항목 추가&quot;로 필요한 것만 꺼낸다 — 원두마다 주는 정보가 달라 고정 칸은 대부분 빈 채로 남기 때문이다. 칸마다 추천 칩(산지·가공·품종·로스팅일 스테퍼·로스팅 레벨 등)이 붙어 대부분 타이핑 없이 채워지고, AI가 채운 칸에는 &quot;확인&quot; 표시가 남아 무엇을 검토해야 하는지 드러난다. 링크가 막히는 사이트는 같은 칸에 페이지 내용을 그대로 붙여넣으면 된다 — 링크든 본문이든 한 칸에서 받는다. 같은 상품 페이지로 이미 등록한 원두가 있으면 가져오기 전에 알려 준다. 등록 버튼을 누르면 서버가 KEY(<code>{유저코드}{연도}-{순번}</code>)를 채번한다. 언제든 &quot;처음부터&quot;(입력 화면)나 &quot;새 원두 등록&quot;(QR 화면)으로 다시 시작할 수 있다.<ul>
 <li><strong>자동 채우기</strong>: 상품 페이지 URL 또는 붙여넣은 텍스트에서 휴리스틱 파서가 빈 칸을 채움 — &quot;라벨: 값&quot;이 한 줄에 붙은 형식뿐 아니라, 라벨과 값이 서로 다른 블록(줄)으로 나뉘는 사이트 구조도 인식한다. <strong>AI 인식은 키가 없어도 하루 10번</strong>(계정별) 쓸 수 있다 — 서비스 키로 서버가 대신 부른다. 더 쓰려면 설정에서 본인 Google AI 키를 넣으면 되고, 그 경우 브라우저에서 Google로 직접 전송돼 제한이 없다(키는 브라우저에만 저장). 한도를 다 쓰면 규칙 기반 인식으로 자동으로 내려간다 — 어느 경우에도 채우기는 동작한다.</li>
 <li><strong>로고 재사용</strong>: 로스터리 이름을 입력한 상태에서 로고를 올리면 서버(D1)에 저장되어, 다음부터 어느 기기에서든 이름만 입력하면 자동 적용. 로스터리 이름도 내 등록 이력에서 자동 제안.</li>
 <li><strong>기타 정보</strong>: 개인 감상평이 아니라 산지·로스터리·생산자의 스토리나 배경 정보를 적는 칸(예: &quot;About Beans&quot; 형식의 소개글) — QR 조회 페이지에 공개 표시된다. 자동 채우기가 상품 페이지의 소개글(About/Description/Story 등)도 후보로 인식한다.</li>
@@ -1108,8 +1108,10 @@ overflow-wrap: break-word; /* 단, 한 덩어리가 줄보다 길면(긴 URL 등
 밀어내기 때문이다. 반대로 <strong>일부러 잘게 끊어야 하는 곳</strong>(URL 표시, 복구키)은 그 자리에서
 <code>word-break: break-all</code>로 되돌린다 — 거기서는 읽는 리듬보다 넘치지 않는 것이 중요하다.</p>
 <p><strong>의미가 한 덩어리인 것은 붙여 둔다.</strong> 라벨과 값(<code>ALTITUDE 2100m</code>)이 서로 다른 줄로 갈리면
-둘의 관계가 끊긴다 — 쌍을 <code>white-space: nowrap</code>으로 묶고, 줄바꿈은 항목과 항목 사이에서만
-일어나게 한다(조회 카드의 <code>.spec-pair</code>).</p>
+둘의 관계가 끊긴다 — 조회 카드의 부가 스펙은 그래서 <strong>라벨/값 목록</strong>(<code>dl.spec-list</code>)이다: 라벨과 값이
+같은 행의 두 칸이라 갈릴 수 없고, 긴 값은 값 칸 안에서만 접힌다(#77). 한 줄 텍스트로 이어 붙이던
+<code>.spec-pair</code>(<code>white-space: nowrap</code> 쌍)는 항목이 넷만 돼도 세 줄로 흘러넘쳐 걷어냈다 — 여러 줄 값
+(블렌드 구성)이 들어오면 <code>nowrap</code> 쌍은 430px 컨테이너를 터뜨린다.</p>
 <h2 id="design-5-여백-레이아웃"><a class="anchor" href="#design-5-여백-레이아웃" aria-hidden="true">#</a>5. 여백 · 레이아웃</h2>
 <ul>
 <li><strong>여백 스케일</strong>(theme.css <code>--sp-1</code>…<code>--sp-7</code> = 4·8·12·16·24·32·48px, 신설). 컴포넌트 간격은 이 스케일에서
@@ -1142,7 +1144,12 @@ overflow-wrap: break-word; /* 단, 한 덩어리가 줄보다 길면(긴 URL 등
 <li><strong>보딩패스 카드(<code>.pass</code>)</strong> — 상세·조회의 핵심 컴포넌트. 항공권의 3단 구조를 그대로 쓴다:
 ① <strong>아이덴티티 밴드</strong>(<code>.pass-band</code>) — 향미 그라데이션 배경 + 산지 스와치 + 로스터리 + 헤드라인 + 서브라인,
 ② <strong>본문</strong> — 노트 칩 + <strong>티켓 정보 행</strong>(<code>.ticket-row</code>: RSTD/ROAST를 mono 컬럼으로 — 게이트/좌석
-자리) + 부가 스펙 한 줄(<code>.specline</code>), ③ 절취선(<code>.perf</code>) → <strong>스텁</strong> — KEY(티켓 번호)·<code>D+N</code>·원본 링크·메모.
+자리) + <strong>부가 스펙 목록</strong>(<code>dl.spec-list</code> — 가공·세부 프로세싱·품종·고도·
+수확·세부 지역·랏·가공소·프로젝트) + 블렌드 구성(<code>.memo.blend</code>, 여러 줄 그대로), ③ 절취선(<code>.perf</code>) → <strong>스텁</strong> — KEY(티켓 번호)·<code>D+N</code>·원본 링크·메모.
+부가 스펙 목록은 티켓 행과 같은 두 칸 구조라 <strong>두 번째 티켓 행처럼 보이면 안 된다</strong> — 테두리 없음, 12.5px,
+라벨은 <code>--sub</code> 마이크로 캡스(작은 자간), 값은 굵기 없는 <code>--sub</code> 본문체로 층을 가른다(티켓 행은 15px 굵은 mono +
+위 테두리). 농장은 스펙이 아니라 정체성이라 서브라인(지역 · 농장 · 생산자)에 둔다. 무엇이 어느 층에 가는지는
+<a href="apps/web/src/lib/spec-list.ts">apps/web/src/lib/spec-list.ts</a>가 정한다.
 브랜드는 카드 밖 페이지 푸터가 맡는다. 렌더는 <a href="apps/web/src/viewer.ts">apps/web/src/viewer.ts</a>.</li>
 <li><strong>월렛 카드(덱)</strong> — <strong>피크 밴드</strong>(<code>.w-band</code>)가 1급 설계 단위: 카드 높이를 고정하고 스택시 보이는 상단
 띠에 향미 그라데이션 + 산지 닷 + 헤드라인 + 경과일 + 로스터리·KEY를 모두 싣는다. 본문(노트·날짜)은
@@ -1499,7 +1506,7 @@ overflow-wrap: break-word; /* 단, 한 덩어리가 줄보다 길면(긴 URL 등
 </tr>
 <tr>
 <td><code>beans</code></td>
-<td><code>key</code>, <code>usercode</code>, <code>roastery</code>, <code>origin</code>, <code>region</code>, <code>producer</code>, <code>lot</code>, <code>washing_station</code>, <code>variety</code>, <code>process</code>, <code>altitude</code>, <code>harvest</code>, <code>roast_date</code>, <code>package_date</code>, <code>net_weight</code>, <code>agtron</code>, <code>tasting_note</code>, <code>memo</code>, <code>source_url</code>, <code>coffee_name</code>, <code>archived</code>, <code>created_at</code></td>
+<td><code>key</code>, <code>usercode</code>, <code>roastery</code>, <code>origin</code>, <code>region</code>, <code>producer</code>, <code>lot</code>, <code>washing_station</code>, <code>variety</code>, <code>process</code>, <code>altitude</code>, <code>harvest</code>, <code>roast_date</code>, <code>package_date</code>, <code>net_weight</code>, <code>agtron</code>, <code>tasting_note</code>, <code>memo</code>, <code>source_url</code>, <code>coffee_name</code>, <code>farm</code>, <code>district</code>, <code>process_detail</code>, <code>project</code>, <code>blend_ratio</code>, <code>archived</code>, <code>created_at</code></td>
 </tr>
 <tr>
 <td><code>logos</code></td>

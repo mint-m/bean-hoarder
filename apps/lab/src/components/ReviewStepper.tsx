@@ -55,8 +55,66 @@ const STEPS: StepDef[] = [
   {
     id: "detail",
     title: "상세 (선택)",
-    keys: ["ALTITUDE", "HARVEST", "PRODUCER", "LOT", "WASHING_STATION", "SOURCE_URL", "MEMO"],
+    // DETAIL_FIELDS 전부 — 여기 빠진 FormKey는 focusField 점프와 접힌 요약에서 사라진다(화면에서 도달 불가)
+    keys: [
+      "LOT",
+      "ALTITUDE",
+      "HARVEST",
+      "FARM",
+      "PRODUCER",
+      "PROCESS_DETAIL",
+      "DISTRICT",
+      "WASHING_STATION",
+      "PROJECT",
+      "BLEND_RATIO",
+      "SOURCE_URL",
+      "MEMO",
+    ],
     required: [],
+  },
+];
+
+/**
+ * 상세 스텝의 칸 — Dynamic Add(#77).
+ *
+ * 세부 정보는 나라마다 분류 체계가 다르고 원두마다 제공 정보가 크게 달라, 고정된 칸을 전부 펼쳐 두면
+ * 대부분 빈 채로 남는다. 그래서 **값이 있는 칸 ∪ 사용자가 꺼낸 칸**만 그리고, 나머지는 "+ 항목 추가"로
+ * 부른다. D1 컬럼은 고정이고 고르는 것은 "어떤 칸을 화면에 꺼낼지"뿐이다 — 자유 key-value로 가면
+ * CSV 백업 계약과 BEAN_FIELDS 단일 소스가 함께 무너진다. 순서가 곧 화면 순서·추가 목록 순서다.
+ */
+interface DetailDef {
+  key: FormKey;
+  label: string;
+  placeholder: string;
+  aux?: string;
+  /** 단위가 붙는 숫자 칸 — 저장할 때 붙는다(withUnit) */
+  unit?: string;
+  type?: "url" | "multiline";
+}
+const DETAIL_FIELDS: readonly DetailDef[] = [
+  { key: "LOT", label: "랏 (로트명)", placeholder: "Sewda Premium" },
+  { key: "ALTITUDE", label: "고도", placeholder: "1900-2100", unit: "m" },
+  { key: "HARVEST", label: "수확시기", placeholder: "25/26" },
+  { key: "FARM", label: "농장", placeholder: "Finca El Paraiso", aux: "농장·에스테이트 — 장소" },
+  { key: "PRODUCER", label: "생산자", placeholder: "Daniel Caro Lopez", aux: "사람·협동조합" },
+  { key: "PROCESS_DETAIL", label: "세부 프로세싱", placeholder: "72h anaerobic, thermal shock" },
+  { key: "DISTRICT", label: "세부 지역", placeholder: "Bruselas", aux: "지역보다 아래 — 마을·워레다" },
+  { key: "WASHING_STATION", label: "가공소", placeholder: "Gedeb CWS", aux: "워싱스테이션·팩토리 — 시설" },
+  { key: "PROJECT", label: "프로젝트", placeholder: "Lychee Project" },
+  {
+    key: "BLEND_RATIO",
+    label: "블렌드 구성",
+    placeholder: "Ethiopia West Arsi 50%\nEthiopia Karamo 50%",
+    aux: "한 줄에 구성 하나",
+    type: "multiline",
+  },
+  { key: "SOURCE_URL", label: "원본 페이지 URL", placeholder: "https://...", type: "url" },
+  {
+    key: "MEMO",
+    label: "기타 정보",
+    placeholder: "예) 게뎁 지역 소농들의 체리를 워카 사카로 워싱스테이션에서 함께 가공한 커뮤니티 랏입니다.",
+    aux: "산지·로스터리 스토리 — QR 조회 페이지에 공개 표시",
+    type: "multiline",
   },
 ];
 
@@ -101,7 +159,8 @@ function summarize(step: StepDef, form: FormState): string {
     .map((k) => {
       const v = (form[k] || "").trim();
       if (!v) return "";
-      return k.endsWith("_DATE") ? isoToDot(v) : v;
+      // 여러 줄 값(블렌드 구성)은 접힌 한 줄에서 구분자로 — 줄바꿈이 요약 줄을 깨지 않게
+      return k.endsWith("_DATE") ? isoToDot(v) : v.replace(/\s*\n\s*/g, " / ");
     })
     .filter(Boolean);
   if (!vals.length) return "";
@@ -120,6 +179,15 @@ export default function ReviewStepper(p: Props) {
   // (클래스만 다시 붙이면 CSS 애니메이션은 재생되지 않는다)
   const [blockedSeq, setBlockedSeq] = useState(0);
   const sections = useRef(new Map<StepId, HTMLElement | null>());
+  // 상세 스텝에서 사용자가 꺼낸 칸 — 값이 없어도 그린다. 값을 지우는 중에 칸이 사라지지 않도록
+  // 손댄 칸도 여기 넣는다(값이 있는 칸은 이 집합과 무관하게 늘 그린다).
+  const [revealed, setRevealed] = useState<Set<FormKey>>(new Set());
+  // 방금 꺼낸 칸 — 그 칸으로 포커스를 옮긴다. 마운트(autoFocus) 한 번에만 쓰고 바로 비운다 —
+  // 남겨 두면 스텝을 다시 열거나 칸이 다시 그려질 때 autoFocus가 또 발동해 포커스를 빼앗는다.
+  const [justAdded, setJustAdded] = useState<FormKey | null>(null);
+  useEffect(() => {
+    if (justAdded) setJustAdded(null);
+  }, [justAdded]);
 
   // 등록이 막히면 호출부가 첫 미충족 필드를 보낸다 — 그 스텝을 열고 화면까지 데려간다.
   // 지금까지는 "필수 항목을 입력하세요: 품종, 로스팅일" 문구만 뜨고 그 칸을 사용자가 직접 찾아야 했다.
@@ -129,6 +197,8 @@ export default function ReviewStepper(p: Props) {
     if (!focusSeq || !focusKey) return;
     const step = STEPS.find((s) => s.keys.includes(focusKey));
     if (!step) return;
+    // 상세 칸은 꺼내져 있어야 보인다
+    if (step.id === "detail") setRevealed((r) => new Set(r).add(focusKey));
     setOpenId(step.id);
     setAttempted((a) => new Set(a).add(step.id));
     sections.current.get(step.id)?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -375,56 +445,98 @@ export default function ReviewStepper(p: Props) {
           </>
         );
 
-      case "detail":
+      case "detail": {
+        // 블렌드면 구성 칸을 기본으로 꺼내 둔다 — 블렌드에서 가장 먼저 찾을 칸이라서다(검증이 아니라 노출 기본값)
+        const pinned = (k: FormKey) => k === "BLEND_RATIO" && p.form.ORIGIN === BLEND_VALUE;
+        const shown = (k: FormKey) => !!(p.form[k] || "").trim() || revealed.has(k) || pinned(k);
+        const visible = DETAIL_FIELDS.filter((d) => shown(d.key));
+        const addable = DETAIL_FIELDS.filter((d) => !shown(d.key));
+        const touch = (k: FormKey, v: string) => {
+          if (!revealed.has(k)) setRevealed((r) => new Set(r).add(k));
+          p.updateField(k, v);
+        };
+        const hide = (k: FormKey) =>
+          setRevealed((r) => {
+            const n = new Set(r);
+            n.delete(k);
+            return n;
+          });
         return (
           <>
-            <div className="row2">
-              <Field label="고도" fromAi={ai("ALTITUDE")}>
-                <span className="unit-wrap">
-                  <input type="text" autoComplete="off" placeholder="1900-2100" {...bind("ALTITUDE")} />
-                  <span className="unit">m</span>
-                </span>
-              </Field>
-              <Field label="수확시기" fromAi={ai("HARVEST")}>
-                <input type="text" autoComplete="off" placeholder="25/26" {...bind("HARVEST")} />
-              </Field>
-            </div>
-            <SuggestChips
-              ariaLabel="수확시기 추천"
-              options={HARVEST_OPTIONS}
-              value={p.form.HARVEST}
-              onPick={pick("HARVEST")}
-            />
-            <div className="row2">
-              <Field label="생산자 / 농장" fromAi={ai("PRODUCER")}>
-                <input type="text" autoComplete="off" placeholder="Daniel Caro Lopez" {...bind("PRODUCER")} />
-              </Field>
-              <Field label="랏 (로트명)" fromAi={ai("LOT")}>
-                <input type="text" autoComplete="off" placeholder="Sewda Premium" {...bind("LOT")} />
-              </Field>
-            </div>
-            <div className="row2">
-              <Field label="워싱스테이션" fromAi={ai("WASHING_STATION")}>
-                <input type="text" autoComplete="off" placeholder="Sewda" {...bind("WASHING_STATION")} />
-              </Field>
-              <Field label="원본 페이지 URL" fromAi={ai("SOURCE_URL")}>
-                <input type="url" autoComplete="off" placeholder="https://..." {...bind("SOURCE_URL")} />
-              </Field>
-            </div>
-            <Field
-              label="기타 정보"
-              aux="산지·로스터리 스토리 — QR 조회 페이지에 공개 표시"
-              fromAi={ai("MEMO")}
-            >
-              <textarea
-                className="memo-input"
-                placeholder="예) 게뎁 지역 소농들의 체리를 워카 사카로 워싱스테이션에서 함께 가공한 커뮤니티 랏입니다."
-                value={p.form.MEMO}
-                onChange={(e) => p.updateField("MEMO", e.target.value)}
-              />
-            </Field>
+            {visible.map((d) => {
+              const value = p.form[d.key];
+              const common = {
+                value,
+                placeholder: d.placeholder,
+                autoFocus: justAdded === d.key,
+                onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+                  touch(d.key, e.target.value),
+              };
+              const input =
+                d.type === "multiline" ? (
+                  <textarea className="memo-input" {...common} />
+                ) : (
+                  <input type={d.type === "url" ? "url" : "text"} autoComplete="off" {...common} />
+                );
+              return (
+                <div key={d.key} className="detail-item">
+                  {/* 빈 채로 꺼낸 칸은 닫을 수 있다 — 값이 있는 칸은 값을 지워야 닫힌다(값을 실수로 숨기지 않게).
+                      블렌드의 구성 칸은 늘 펼쳐 두는 칸이라 닫기가 없다(눌러도 닫히지 않는 단추가 된다) */}
+                  {!value.trim() && !pinned(d.key) && (
+                    <button
+                      type="button"
+                      className="detail-close"
+                      aria-label={`${d.label} 칸 닫기`}
+                      onClick={() => hide(d.key)}
+                    >
+                      ×
+                    </button>
+                  )}
+                  <Field label={d.label} aux={d.aux} fromAi={ai(d.key)}>
+                    {d.unit ? (
+                      <span className="unit-wrap">
+                        {input}
+                        <span className="unit">{d.unit}</span>
+                      </span>
+                    ) : (
+                      input
+                    )}
+                  </Field>
+                  {d.key === "HARVEST" && (
+                    <SuggestChips
+                      ariaLabel="수확시기 추천"
+                      options={HARVEST_OPTIONS}
+                      value={p.form.HARVEST}
+                      onPick={(v) => touch("HARVEST", v)}
+                    />
+                  )}
+                </div>
+              );
+            })}
+            {addable.length > 0 && (
+              <div className="select-wrap detail-add">
+                <select
+                  aria-label="상세 항목 추가"
+                  value=""
+                  onChange={(e) => {
+                    const k = e.target.value as FormKey;
+                    if (!k) return;
+                    setRevealed((r) => new Set(r).add(k));
+                    setJustAdded(k);
+                  }}
+                >
+                  <option value="">+ 항목 추가</option>
+                  {addable.map((d) => (
+                    <option key={d.key} value={d.key}>
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </>
         );
+      }
     }
   }
 

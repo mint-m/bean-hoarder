@@ -214,6 +214,75 @@ test("랩: 향미 피커는 오타에 어휘 표기를 제안하고, 그대로 �
   await expect(page.getByRole("option", { name: /혹시/ })).toHaveCount(0);
 });
 
+// 상세 스텝은 값이 있거나 꺼낸 칸만 그린다(#77). 고정 칸을 다 펼치면 대부분 빈 채로 남기 때문이다.
+test("랩: 상세 칸은 '+ 항목 추가'로 꺼내고, 빈 채로 꺼낸 칸은 닫을 수 있다", async ({ page }) => {
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  await page.getByRole("button", { name: /상세 \(선택\)/ }).click();
+
+  // 처음엔 아무 칸도 없다 — 추가 목록만
+  const add = page.getByRole("combobox", { name: "상세 항목 추가" });
+  await expect(add).toBeVisible();
+  await expect(page.getByPlaceholder("Finca El Paraiso")).toHaveCount(0);
+
+  // 꺼내면 그 칸이 생기고 포커스가 간다. 꺼낸 칸은 목록에서 빠진다
+  await add.selectOption({ label: "농장" });
+  const farm = page.getByPlaceholder("Finca El Paraiso");
+  await expect(farm).toBeFocused();
+  await expect(add.locator("option", { hasText: "농장" })).toHaveCount(0);
+
+  // 값이 있으면 닫기 단추가 없고, 지우는 중에도 칸이 사라지지 않는다
+  await farm.fill("La Cabaña");
+  await expect(page.getByRole("button", { name: "농장 칸 닫기" })).toHaveCount(0);
+  // 스텝을 접었다 다시 열어도 꺼낼 때의 autoFocus가 다시 발동해 포커스를 빼앗지 않는다
+  const detailHead = page.getByRole("button", { name: /상세 \(선택\)/ });
+  await detailHead.click();
+  await expect(farm).toHaveCount(0);
+  await detailHead.click();
+  await expect(farm).toBeVisible();
+  await expect(farm).not.toBeFocused();
+  await farm.fill("");
+  await expect(farm).toBeVisible();
+  await page.getByRole("button", { name: "농장 칸 닫기" }).click();
+  await expect(farm).toHaveCount(0);
+  await expect(add.locator("option", { hasText: "농장" })).toHaveCount(1);
+});
+
+// 블렌드 구성은 여러 줄이 정상이다(#77) — 랩 입력 → 저장 → 조회 카드까지 줄이 살아 있어야 한다.
+test("랩: 블렌드 원두를 끝까지 등록하면 조회 카드에 구성이 줄 그대로 뜬다", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+
+  await page.getByPlaceholder("SEY", { exact: true }).fill("E2E BLEND");
+  await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("블렌드"); // 가공·품종이 블렌드로 따라온다
+  await page.getByRole("button", { name: /상세 \(선택\)/ }).click();
+  // 블렌드면 구성 칸이 기본으로 꺼내져 있고, 늘 펼쳐 두는 칸이라 닫기 단추가 없다
+  await expect(page.getByRole("button", { name: "블렌드 구성 칸 닫기" })).toHaveCount(0);
+  await page
+    .getByRole("textbox", { name: /블렌드 구성/ })
+    .fill("Ethiopia West Arsi 50%\nEthiopia Karamo 50%");
+  await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  await expect(page.locator(".qr-card")).toContainText("확정 KEY", { timeout: 15_000 });
+  const key = (await page.locator(".qr-card").textContent())?.match(/TEST\d{2}-\d{3}/)?.[0];
+  expect(key).toBeTruthy();
+
+  await page.goto(`/${key}`);
+  const blend = page.locator("#f-blend");
+  await expect(blend).toBeVisible();
+  expect(await page.locator("#f-blend-body").textContent()).toBe(
+    "Ethiopia West Arsi 50%\nEthiopia Karamo 50%",
+  );
+  // 구성은 스펙 목록에 섞이지 않는다
+  await expect(page.locator("#f-specs")).not.toContainText("Karamo");
+});
+
 test("랩: 세션이 만료되면 안내와 함께 로그인 화면으로 돌아간다", async ({ page }) => {
   await page.goto("/lab/");
   await page.getByPlaceholder("ABCD").fill("TEST");

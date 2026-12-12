@@ -87,7 +87,7 @@
 | 테이블 | 컬럼 |
 |---|---|
 | `users` | `usercode`, `pass_hash`, `recovery_hash`, `created_at` |
-| `beans` | `key`, `usercode`, `roastery`, `origin`, `region`, `producer`, `lot`, `washing_station`, `variety`, `process`, `altitude`, `harvest`, `roast_date`, `package_date`, `net_weight`, `agtron`, `tasting_note`, `memo`, `source_url`, `coffee_name`, `archived`, `created_at` |
+| `beans` | `key`, `usercode`, `roastery`, `origin`, `region`, `producer`, `lot`, `washing_station`, `variety`, `process`, `altitude`, `harvest`, `roast_date`, `package_date`, `net_weight`, `agtron`, `tasting_note`, `memo`, `source_url`, `coffee_name`, `farm`, `district`, `process_detail`, `project`, `blend_ratio`, `archived`, `created_at` |
 | `logos` | `usercode`, `roastery`, `data_url`, `content_type`, `updated_at` |
 | `sessions` | `token_hash`, `usercode`, `created_at`, `expires_at` |
 | `auth_attempts` | `bucket`, `count`, `reset_at` |
