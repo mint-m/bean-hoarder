@@ -4,7 +4,7 @@
 // "어떤 라벨 소프트웨어에 얹어도 스캔되는 QR"과 그 QR이 도착하는 상세 페이지다.
 //
 // 등록(KEY 확정)은 입력 화면이 맡고, 여기는 확정된 KEY로 만든 결과물만 보여준다 — 한 화면에 한 맥락.
-// B1 Pro 직접 인쇄는 맨 위에 둔다 — 등록 직후 가장 흔한 다음 행동이 "바로 인쇄"라서, 라벨 도안 화면을
+// Niimbot 직접 인쇄는 맨 위에 둔다 — 등록 직후 가장 흔한 다음 행동이 "바로 인쇄"라서, 라벨 도안 화면을
 // 거치지 않고 마지막으로 쓴 라벨 설정 그대로 찍는다(바꿀 때만 라벨 도안으로 들어간다).
 import { type LabelDesign, QR_DOT_OPTIONS, qrSizeMM, renderPngBlob } from "@bnhd/label";
 import { copyImage, copyText, download } from "../lib/format";

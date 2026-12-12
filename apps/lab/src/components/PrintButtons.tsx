@@ -1,13 +1,13 @@
-// B1 Pro 직접 인쇄 버튼 — QR 화면과 라벨 화면이 함께 쓴다(인쇄까지 가는 길을 줄이려고 두 곳에 둔다).
+// Niimbot 직접 인쇄 버튼 — QR 화면과 라벨 화면이 함께 쓴다(인쇄까지 가는 길을 줄이려고 두 곳에 둔다).
 // 설정 없이 한 번 누르면 끝나게 둔다(흑백·용지·농도는 lib/niimbot이 정한다).
 import { type LabelDesign, SIZE_SPECS } from "@bnhd/label";
 import { useState } from "react";
-import { connectedTransport, printLabel, printSupport, type Transport } from "../lib/niimbot";
+import { connectedModel, connectedTransport, printLabel, printSupport, type Transport } from "../lib/niimbot";
 
 const TRANSPORT_KO: Record<Transport, string> = { usb: "USB", bluetooth: "블루투스" };
 
 interface Props {
-  /** 라벨에 들어가는 값(buildLabelSVG의 row) — 인쇄는 이 값으로 300dpi 도안을 다시 굽는다 */
+  /** 라벨에 들어가는 값(buildLabelSVG의 row) — 인쇄는 이 값으로 기기 dpi에 맞춘 도안을 다시 굽는다 */
   row: Record<string, string>;
   /** 인쇄할 라벨 디자인 — 마지막으로 저장된 사이즈·옵션 그대로 */
   design: LabelDesign;
@@ -18,7 +18,7 @@ interface Props {
 }
 
 /**
- * B1 Pro 직접 인쇄 — 설정 없이 한 번 누르면 끝나게 둔다(흑백·용지·농도는 lib/niimbot이 정한다).
+ * Niimbot 직접 인쇄 — 설정 없이 한 번 누르면 끝나게 둔다(흑백·용지·농도는 lib/niimbot이 정한다).
  * 연결 전에는 USB/블루투스 중 하나를 고르는 버튼, 연결 뒤에는 그 연결로 인쇄하는 버튼 하나.
  */
 export default function PrintButtons({ row, design, logoDataUrl, blocked, blockedReason }: Props) {
@@ -27,6 +27,7 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked, blocke
   const [status, setStatus] = useState<{ msg: string; cls: string }>({ msg: "", cls: "" });
   const [, rerender] = useState(0);
   const connected = connectedTransport();
+  const model = connectedModel() ?? "Niimbot";
   const size = `${SIZE_SPECS[design.size]?.W ?? ""}×${SIZE_SPECS[design.size]?.H ?? ""}`;
 
   async function run(t: Transport) {
@@ -51,7 +52,7 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked, blocke
       <>
         <div className="btnrow">
           <button type="button" disabled title={support.reason}>
-            B1 Pro로 인쇄
+            Niimbot으로 인쇄
           </button>
         </div>
         <div role="status" className="status-line">
@@ -66,7 +67,7 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked, blocke
       <div className="btnrow">
         {connected ? (
           <button type="button" className="primary" disabled={busy || blocked} onClick={() => run(connected)}>
-            {size} 라벨 인쇄 (B1 Pro · {TRANSPORT_KO[connected]})
+            {size} 라벨 인쇄 ({model} · {TRANSPORT_KO[connected]})
           </button>
         ) : (
           (["usb", "bluetooth"] as const).map((t) => (
@@ -78,7 +79,7 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked, blocke
               title={support[t] ? undefined : "이 브라우저는 이 연결 방식을 지원하지 않습니다."}
               onClick={() => run(t)}
             >
-              {size} 라벨 인쇄 (B1 Pro · {TRANSPORT_KO[t]})
+              {size} 라벨 인쇄 (Niimbot · {TRANSPORT_KO[t]})
             </button>
           ))
         )}

@@ -16,7 +16,7 @@ import PrintButtons from "./PrintButtons";
 
 interface Props {
   label: { svg: string; content: string };
-  /** 라벨에 들어가는 값(buildLabelSVG의 row) — 인쇄는 이 값으로 300dpi 도안을 다시 굽는다 */
+  /** 라벨에 들어가는 값(buildLabelSVG의 row) — 인쇄는 이 값으로 기기 dpi에 맞춘 도안을 다시 굽는다 */
   row: Record<string, string>;
   logoDataUrl: string | null;
   design: LabelDesign;
