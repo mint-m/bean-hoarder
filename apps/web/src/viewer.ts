@@ -23,7 +23,7 @@ const KEY_RE = /^[A-Z0-9]{4}\d{2}-\d{3}$/;
  * 덕분에 데모는 D1에 행을 두지 않아도 되고, 라이브와 저장소가 어긋날 여지 자체가 없다.
  */
 const DEMO_PREFIX = "DEMO";
-// 티켓 정보 행(날짜·용량·로스팅포인트)에 못 들어간 부가 스펙 — 한 줄 텍스트(specline)로 표시
+// 티켓 정보 행(로스팅일·로스팅 레벨)에 못 들어간 부가 스펙 — 한 줄 텍스트(specline)로 표시
 const SPEC_FIELDS: readonly (readonly [string, string])[] = [
   ["PROCESS", "PROCESS"],
   ["VARIETY", "VARIETY"],
@@ -258,15 +258,13 @@ function render(row: HeadlineRow, isPreview: boolean): void {
     }
   }
 
-  // 티켓 정보 행: RSTD / PKGD / NET / ROAST PT — 항공권의 게이트·좌석 자리
+  // 티켓 정보 행: RSTD / ROAST — 항공권의 게이트·좌석 자리 (PKGD·NET은 퇴역 #112)
   const setTicket = (boxId: string, valId: string, v: string) => {
     el(boxId).classList.toggle("hidden", !v);
     if (v) el(valId).textContent = v;
   };
   const rd = g("ROAST_DATE");
   setTicket("f-roasted-box", "f-roasted", shortDate(rd));
-  setTicket("f-packed-box", "f-packed", shortDate(g("PACKAGE_DATE")));
-  setTicket("f-net-box", "f-net", g("NET_WEIGHT"));
   // 로스팅은 레벨이 앞선다 — 애그트론 숫자는 로스터의 계측값이고, 카드를 읽는 사람이 알고 싶은
   // 것은 "얼마나 볶았나"다. 색 견본이 그 축을 한눈에 말하고, 못 알아본 값은 원문 그대로 둔다.
   const roast = parseRoastLevel(g("AGTRON"));

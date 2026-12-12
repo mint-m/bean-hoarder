@@ -62,7 +62,6 @@ const LABEL_SYNONYMS = {
   PROCESS: ["process", "processing", "가공방식", "가공"],
   ALTITUDE: ["altitude", "elevation", "고도"],
   HARVEST: ["harvest", "crop year", "수확시기", "수확"],
-  NET_WEIGHT: ["net weight", "weight", "용량", "중량"],
   TASTING_NOTE: [
     "tasting notes",
     "tasting note",
@@ -139,7 +138,7 @@ function monthDot(name, year) {
   const m = MONTHS[name.toLowerCase().replace(/\.$/, "")];
   return m ? `${String(year).slice(2)}.${String(m).padStart(2, "0")}` : null;
 }
-// "Month YYYY – Month YYYY" 또는 "Month YYYY" 형태를 로스팅일·소분일과 같은 점(dot) 표기(yy.mm)로 정규화.
+// "Month YYYY – Month YYYY" 또는 "Month YYYY" 형태를 로스팅일과 같은 점(dot) 표기(yy.mm)로 정규화.
 // 매칭 실패 시 원문 그대로 반환.
 function normalizeHarvestMonths(s) {
   let m = /([A-Za-z]{3,9})\.?\s+(20\d{2})\s*(?:[-–~]|to|and)\s*([A-Za-z]{3,9})\.?\s+(20\d{2})/i.exec(s);
@@ -244,7 +243,7 @@ export function parseBeanText(text) {
   }
 
   // 라벨 인식으로 채운 수확시기를 정규화: "2024/2025"→"24/25", 단일 "2024"→"24",
-  // "December 2025 – January 2026"→"25.12-26.01"(로스팅일·소분일과 같은 점 표기).
+  // "December 2025 – January 2026"→"25.12-26.01"(로스팅일과 같은 점 표기).
   if (out.HARVEST) {
     let m = /(20\d{2})\s*[/-]\s*(?:20)?(\d{2})/.exec(out.HARVEST);
     if (m) out.HARVEST = `${m[1].slice(2)}/${m[2]}`;
@@ -255,23 +254,12 @@ export function parseBeanText(text) {
     }
   }
 
-  // 라벨 인식으로 이미 채운 고도·용량은 표기가 제각각이므로("1900-2250m", "150g" 등)
+  // 라벨 인식으로 이미 채운 고도는 표기가 제각각이므로("1900-2250m" 등)
   // 폼의 단위 자동 부착(withUnit)과 겹치지 않도록 숫자만 남긴다.
   if (out.ALTITUDE) {
     const m = /(\d{3,4}\s*[-~–]\s*\d{3,4}|\d{3,4})/.exec(out.ALTITUDE);
     out.ALTITUDE = m ? m[1].replace(/\s+/g, "").replace(/[~–]/g, "-") : "";
     if (!out.ALTITUDE) delete out.ALTITUDE;
-  }
-  if (out.NET_WEIGHT) {
-    const m = /(\d+(?:\.\d+)?)\s*(kg|g)?/i.exec(out.NET_WEIGHT);
-    if (m) {
-      const grams =
-        (m[2] || "").toLowerCase() === "kg" ? Math.round(parseFloat(m[1]) * 1000) : parseInt(m[1], 10);
-      out.NET_WEIGHT = grams > 0 ? String(grams) : "";
-    } else {
-      out.NET_WEIGHT = "";
-    }
-    if (!out.NET_WEIGHT) delete out.NET_WEIGHT;
   }
 
   const whole = text.replace(/\s+/g, " ");
@@ -311,16 +299,7 @@ export function parseBeanText(text) {
     if (m) out.ALTITUDE = m[1].replace(/\s+/g, "").replace(/[~–]/g, "-");
   }
 
-  // 6) 용량: "150g" / "1kg" 등 — 숫자만 반환(그램 환산), 5kg 초과는 오탐으로 보고 무시
-  if (!out.NET_WEIGHT) {
-    const m = /\b([1-9]\d{0,3}(?:\.\d+)?)\s*(kg|g)\b/i.exec(whole);
-    if (m) {
-      const grams = m[2].toLowerCase() === "kg" ? Math.round(parseFloat(m[1]) * 1000) : parseInt(m[1], 10);
-      if (grams > 0 && grams <= 5000) out.NET_WEIGHT = String(grams);
-    }
-  }
-
-  // 7) 수확시기: "December 2025 – January 2026"(월 단위) → "2025/2026" → "25-26"/"25/26" → 단일 "2025" 순으로 시도
+  // 6) 수확시기: "December 2025 – January 2026"(월 단위) → "2025/2026" → "25-26"/"25/26" → 단일 "2025" 순으로 시도
   if (!out.HARVEST) {
     let m = /\b(20\d{2})\s*[/-]\s*(?:20)?(\d{2})\b/.exec(whole);
     const monthRange = normalizeHarvestMonths(whole);
@@ -339,7 +318,7 @@ export function parseBeanText(text) {
     }
   }
 
-  // 8) 테이스팅 노트: "flavor notes of ..." 류의 서술형 표현에서 뒤따르는 어구를 캡처(라벨 매칭 실패 시 보조)
+  // 7) 테이스팅 노트: "flavor notes of ..." 류의 서술형 표현에서 뒤따르는 어구를 캡처(라벨 매칭 실패 시 보조)
   if (!out.TASTING_NOTE) {
     const m =
       /(?:tasting notes?|flavou?r(?:s)?(?:\s*notes?)?|cup(?:ping)? notes?)\s*[:\-–]?\s*(?:of\s+)?([A-Za-z][A-Za-z ,&'’]{6,80})/i.exec(
@@ -348,7 +327,7 @@ export function parseBeanText(text) {
     if (m) out.TASTING_NOTE = m[1].replace(/\.$/, "").trim();
   }
 
-  // 9) 원본 URL: 텍스트에 링크가 포함되어 있으면 채택
+  // 8) 원본 URL: 텍스트에 링크가 포함되어 있으면 채택
   if (!out.SOURCE_URL) {
     const m = /https?:\/\/[^\s)]+/i.exec(text);
     if (m) out.SOURCE_URL = m[0];
@@ -368,7 +347,6 @@ export const FIELD_LABELS_KO = {
   PROCESS: "가공방식",
   ALTITUDE: "고도",
   HARVEST: "수확시기",
-  NET_WEIGHT: "용량",
   AGTRON: "로스팅 포인트",
   TASTING_NOTE: "플레이버 노트",
   SOURCE_URL: "원본 URL",

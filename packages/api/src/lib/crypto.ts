@@ -3,9 +3,9 @@
 /** 혼동 문자(0/O/1/I/L)를 뺀 유저코드 문자셋 */
 export const CODE_CHARS = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 
-function bufToHex(buf: ArrayBuffer | Uint8Array): string {
+export function bufToHex(buf: ArrayBuffer | Uint8Array): string {
   const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 function hexToBytes(hex: string): Uint8Array {
@@ -78,10 +78,7 @@ export function randomUsercode(): string {
 export function randomRecoveryKey(): string {
   const a = new Uint8Array(10);
   crypto.getRandomValues(a);
-  const hex = [...a]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("")
-    .toUpperCase();
+  const hex = bufToHex(a).toUpperCase();
   return (hex.match(/.{1,4}/g) || []).join("-");
 }
 
@@ -89,7 +86,7 @@ export function randomRecoveryKey(): string {
 export function randomSessionToken(): string {
   const a = new Uint8Array(16);
   crypto.getRandomValues(a);
-  return `bhs_${[...a].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+  return `bhs_${bufToHex(a)}`;
 }
 
 export function normalizeRecoveryKey(k: unknown): string {

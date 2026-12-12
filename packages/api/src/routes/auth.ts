@@ -21,8 +21,8 @@ import {
   OPEN_SIGNUP_BUCKET_PREFIX,
   OPEN_SIGNUP_LIMIT,
   RATE_LIMIT_ERROR,
-  releaseAttempt,
   reserveAttempt,
+  reserveAttempts,
 } from "../lib/ratelimit";
 import { createSession, revokeSession } from "../lib/session";
 import { getSignupMode } from "../lib/settings";
@@ -48,22 +48,20 @@ export async function signup(c: Context<AppEnv>): Promise<Response> {
   if (mode === "invite") {
     // 초대코드를 비교하기 **전에** 예약한다 — 한도 판정이 코드의 맞고 틀림보다 먼저다. 한도에 걸리면 맞는
     // 코드도 429여야 응답이 맞고 틀림을 알려 주지 않는다.
-    if (!(await reserveAttempt(db, signupBucket, IP_BUCKET_LIMIT))) {
-      return json({ ok: false, error: RATE_LIMIT_ERROR }, 429);
-    }
+    const reservation = await reserveAttempts(db, [[signupBucket, IP_BUCKET_LIMIT]]);
+    if (!reservation) return json({ ok: false, error: RATE_LIMIT_ERROR }, 429);
     if (!c.env.INVITE_CODE || body.invite !== c.env.INVITE_CODE) {
       return json({ ok: false, error: "초대코드가 올바르지 않습니다." }, 403); // 예약이 곧 실패 기록이다
     }
-    await releaseAttempt(db, signupBucket); // 맞혔다 — 오답 한도를 깎지 않는다
+    await reservation.release(); // 맞혔다 — 오답 한도를 깎지 않는다
   }
   const pin = body.password;
   if (!PIN_RE.test(pin)) return json({ ok: false, error: "암호는 숫자 4자리여야 합니다." }, 400);
   // 열린 모드에서는 가입을 센다 — 초대코드라는 문턱이 없는 대신 IP당 속도로 막는다(ratelimit.ts). 계정을 만들기
   // **전에** 예약해야 병렬 요청이 한도를 넘지 못한다. 만들지 못하고 끝나면(아래 500) 예약을 돌려준다.
   const openBucket = mode === "open" ? `${OPEN_SIGNUP_BUCKET_PREFIX}${clientIp(c.req.raw)}` : null;
-  if (openBucket && !(await reserveAttempt(db, openBucket, OPEN_SIGNUP_LIMIT))) {
-    return json({ ok: false, error: RATE_LIMIT_ERROR }, 429);
-  }
+  const openReservation = openBucket ? await reserveAttempts(db, [[openBucket, OPEN_SIGNUP_LIMIT]]) : null;
+  if (openBucket && !openReservation) return json({ ok: false, error: RATE_LIMIT_ERROR }, 429);
 
   const recoveryKey = randomRecoveryKey();
   const recoveryHash = await sha256hex(normalizeRecoveryKey(recoveryKey));
@@ -92,7 +90,7 @@ export async function signup(c: Context<AppEnv>): Promise<Response> {
       /* usercode 충돌 시 재시도 */
     }
   }
-  if (openBucket) await releaseAttempt(db, openBucket);
+  await openReservation?.release();
   return json({ ok: false, error: "유저코드 발급 실패 (재시도 요망)" }, 500);
 }
 
@@ -131,9 +129,8 @@ export async function recoverAccount(c: Context<AppEnv>): Promise<Response> {
   const db = createDb(c.env.DB);
   const recoverBucket = `recover:${clientIp(c.req.raw)}`;
   // 복구키를 찾기 **전에** 예약한다(로그인과 같은 이유 — 동시 요청이 한도를 넘지 못하게). 맞히면 돌려준다.
-  if (!(await reserveAttempt(db, recoverBucket, IP_BUCKET_LIMIT))) {
-    return json({ ok: false, error: RATE_LIMIT_ERROR }, 429);
-  }
+  const reservation = await reserveAttempts(db, [[recoverBucket, IP_BUCKET_LIMIT]]);
+  if (!reservation) return json({ ok: false, error: RATE_LIMIT_ERROR }, 429);
   const recoveryHash = await sha256hex(normalized);
   const row = await db
     .select({ usercode: schema.users.usercode })
@@ -141,7 +138,7 @@ export async function recoverAccount(c: Context<AppEnv>): Promise<Response> {
     .where(eq(schema.users.recovery_hash, recoveryHash))
     .get();
   if (!row) return json({ ok: false, error: "복구키가 일치하지 않습니다." }, 404); // 예약이 곧 실패 기록이다
-  await releaseAttempt(db, recoverBucket);
+  await reservation.release();
 
   const usercode = row.usercode;
   const newHash = await hashPassword(usercode, pin);

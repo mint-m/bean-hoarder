@@ -62,12 +62,10 @@ test("파생 상수: 기존 _lib.js와 동일한 순서·구성 (계약 고정)"
     variety: "품종",
     process: "가공방식",
     roast_date: "로스팅일",
-    package_date: "소분일",
   });
   assert.deepEqual(IMPORT_REQUIRED_LABELS, {
     origin: "국가(산지)",
     roast_date: "로스팅일",
-    package_date: "소분일",
   });
 });
 
@@ -98,12 +96,12 @@ test("pickFields: 대문자 키 매핑 + 길이 상한", () => {
   assert.equal(vals.memo.length, MAX_FIELD_LEN);
 });
 
-test("missingRequired: 로스터리·산지·날짜 필수", () => {
+test("missingRequired: 로스터리·산지·로스팅일 필수 (소분일은 퇴역이라 비어도 통과)", () => {
   const vals = pickFields({ ORIGIN: "", ROAST_DATE: "26.07.01", PACKAGE_DATE: "" });
   const missing = missingRequired("", vals);
   assert.ok(missing.includes("로스터리"));
   assert.ok(missing.includes("국가(산지)"));
-  assert.ok(missing.includes("소분일"));
+  assert.ok(!missing.includes("소분일"));
   assert.ok(!missing.includes("로스팅일"));
 });
 
@@ -121,13 +119,13 @@ test("missingRequired: 품종·가공방식도 필수 — 블렌드 선택 시�
   assert.ok(!blendMissing.includes("가공방식"));
 });
 
-test("missingRequired: CSV 복원(IMPORT_REQUIRED_LABELS)은 품종·가공방식이 비어 있어도 통과 — 필수화 이전 백업 호환", () => {
+test("missingRequired: CSV 복원(IMPORT_REQUIRED_LABELS)은 품종·가공방식·소분일이 비어 있어도 통과", () => {
   const vals = pickFields({
     ORIGIN: "ETHIOPIA",
     VARIETY: "",
     PROCESS: "",
     ROAST_DATE: "26.07.01",
-    PACKAGE_DATE: "26.07.05",
+    PACKAGE_DATE: "",
   });
   assert.deepEqual(missingRequired("ROASTERY", vals, IMPORT_REQUIRED_LABELS), []);
 

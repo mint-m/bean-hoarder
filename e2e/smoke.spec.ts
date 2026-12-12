@@ -43,6 +43,27 @@ test("데모: API를 전부 끊어도 덱과 카드가 그대로 뜬다", async 
   await expect(page.locator("body")).toContainText(key as string);
 });
 
+// 랜딩 간결화(#134): 데모 링크와 소개 문구(.tagline)는 지우고, 조회 입력과 덱·랩 링크만 남긴다.
+// 데모 카드(DEMO26-001) 조회와 빈 칸 조회(/demo 이동)는 그대로 동작한다.
+test("랜딩: 데모 링크와 소개 문구가 없고, DEMO26-001·빈 칸 조회는 그대로 동작한다", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator("#landing")).toBeVisible();
+  await expect(page.locator(".tagline")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "데모 둘러보기" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "내 원두 덱" })).toBeVisible();
+  await expect(page.getByRole("link", { name: /랩/ })).toBeVisible();
+
+  await page.locator("#code-input").fill("DEMO26-001");
+  await page.getByRole("button", { name: "조회" }).click();
+  await expect(page).toHaveURL(/\/DEMO26-001$/);
+  await expect(page.locator("#bean")).toBeVisible();
+  await expect(page.locator("body")).toContainText("DEMO26-001");
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "조회" }).click();
+  await expect(page).toHaveURL(/\/demo$/);
+});
+
 test("랩: 로그인 → 순차 검증 입력 → 등록 → QR 발급 → 덱에서 카드 확인", async ({ page }) => {
   // 같은 원두를 다시 등록하면 확인 창이 뜬다(식별 필드가 전부 일치). e2e DB는 실행 간 유지되므로
   // 두 번째 실행부터 실제로 걸린다 — 계속 진행을 선택해 원래 동선을 그대로 검증한다.
@@ -159,6 +180,40 @@ test("랩: 향미 피커는 한글 조합 중의 Enter를 담기로 받지 않�
   await expect(search).toHaveValue("");
 });
 
+// 어휘와 한두 글자 다른 말은 담기 전에 "혹시 …인가요?"를 내민다(#125). Enter는 제안을 담고,
+// 어휘에 없는 진짜 새 말일 수 있으니 "그대로 담기"도 함께 남는다(강제하지 않는다).
+test("랩: 향미 피커는 오타에 어휘 표기를 제안하고, 그대로 담기도 남긴다", async ({ page }) => {
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  await page.getByRole("button", { name: /플레이버 · 커피 이름/ }).click();
+
+  const search = page.getByRole("combobox", { name: "향미 검색" });
+  const tokens = page.locator(".note-token");
+
+  // ① 제안을 받아들이면(Enter) 어휘 표기로 담긴다
+  await search.fill("Bergamott");
+  await expect(page.getByRole("option", { name: /혹시 Bergamot인가요\?/ })).toBeVisible();
+  await expect(page.getByRole("option", { name: /그대로 담기/ })).toBeVisible();
+  await search.press("Enter");
+  await expect(tokens).toHaveCount(1);
+  await expect(tokens.first()).toHaveText(/^Bergamot\b/);
+
+  // ② 거절하면 친 그대로 담긴다
+  await search.fill("Lycheee");
+  await expect(page.getByRole("option", { name: /혹시 Lychee인가요\?/ })).toBeVisible();
+  await page.getByRole("option", { name: /그대로 담기/ }).click();
+  await expect(tokens).toHaveCount(2);
+  await expect(tokens.nth(1)).toHaveText(/^Lycheee\b/);
+
+  // ③ 비슷한 어휘가 없는 말에는 제안이 없다
+  await search.fill("Yakult");
+  await expect(page.getByRole("option", { name: /그대로 담기/ })).toBeVisible();
+  await expect(page.getByRole("option", { name: /혹시/ })).toHaveCount(0);
+});
+
 test("랩: 세션이 만료되면 안내와 함께 로그인 화면으로 돌아간다", async ({ page }) => {
   await page.goto("/lab/");
   await page.getByPlaceholder("ABCD").fill("TEST");
@@ -227,4 +282,97 @@ test("랩: /api/me가 AI 대행보다 늦게 와도 남은 횟수는 더 새 값
 
   await page.getByRole("button", { name: "설정" }).click();
   await expect(page.getByText("오늘 7번 남음", { exact: false })).toBeVisible();
+});
+
+// 퇴역(#112) 값 통과·기본값 검증: UI에서 걷어 낸 용량·소분일이
+// ① 새 원두에는 빈 문자열로 저장되고 (숨겨진 "오늘"이 새 원두마다 찍히면 안 된다),
+// ② 옛 원두를 수정 저장할 때는 PUT 덮어쓰기로 조용히 지워지지 않고 원문이 보존된다.
+test("랩: 퇴역한 용량·소분일은 새 원두엔 비어 있고, 옛 원두 수정 시에는 기존 값이 보존된다", async ({
+  page,
+}) => {
+  page.on("dialog", (d) => d.accept());
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
+
+  // ① 새 원두 등록 → API 응답에 PACKAGE_DATE·NET_WEIGHT가 모두 빈 문자열
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  await page.getByPlaceholder("SEY", { exact: true }).fill("RETIRE CHECK");
+  await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("PANAMA");
+  await page.getByRole("button", { name: /확인하고 다음/ }).click();
+  await page.getByPlaceholder("Washed", { exact: true }).fill("Natural");
+  await page.getByPlaceholder("SL9", { exact: true }).fill("Gesha");
+  await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  await expect(page.locator(".qr-card")).toContainText("확정 KEY", { timeout: 15_000 });
+  const newKeyText = (await page.locator(".qr-card").textContent()) ?? "";
+  const newKey = /TEST\d{2}-\d{3}/.exec(newKeyText)?.[0];
+  expect(newKey).toBeTruthy();
+
+  const created = (await (await page.request.get(`/api/bean/${newKey}`)).json()) as {
+    bean: { PACKAGE_DATE: string; NET_WEIGHT: string };
+  };
+  expect(created.bean.PACKAGE_DATE).toBe("");
+  expect(created.bean.NET_WEIGHT).toBe("");
+
+  // ①-b 라벨 도안 화면: 소분일(PKGD)은 오늘 자동 지정, 소분 용량(NET)은 필수 입력(DB에는 저장되지 않음)
+  await page.getByRole("button", { name: /라벨 도안까지 만들기/ }).click();
+  const dlBtn = page.getByRole("button", { name: "PNG 내려받기" });
+  await expect(dlBtn).toBeDisabled();
+  await expect(page.getByText("라벨을 출력하려면 소분 용량(g)을 입력하세요.")).toBeVisible();
+  const packDateVal = await page.locator('.label-split input[type="date"]').inputValue();
+  expect(packDateVal).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  await expect(page.locator(".preview-wrap svg")).toContainText("PKGD");
+
+  await page.locator('.label-split input[placeholder="20"]').fill("20");
+  await expect(dlBtn).toBeEnabled();
+  await expect(page.locator(".preview-wrap svg")).toContainText("NET");
+  await expect(page.locator(".preview-wrap svg")).toContainText("20g");
+
+  // 인쇄 시점 입력은 DB에 저장되지 않는다
+  const afterLabel = (await (await page.request.get(`/api/bean/${newKey}`)).json()) as {
+    bean: { PACKAGE_DATE: string; NET_WEIGHT: string };
+  };
+  expect(afterLabel.bean.PACKAGE_DATE).toBe("");
+  expect(afterLabel.bean.NET_WEIGHT).toBe("");
+
+  // ② 용량·소분일이 있는 옛 원두를 API로 만든 뒤 랩 편집 화면(?edit=KEY)에서 수정 저장 → 두 값 모두 보존
+  const token = await page.evaluate(() => localStorage.getItem("bh_session"));
+  const legacyRes = await page.request.post("/api/beans", {
+    headers: { Authorization: `Bearer ${token}` },
+    data: {
+      ROASTERY: "LEGACY ROASTERY",
+      ORIGIN: "GUATEMALA",
+      VARIETY: "Bourbon",
+      PROCESS: "Washed",
+      ROAST_DATE: "26.06.01",
+      PACKAGE_DATE: "26.06.10",
+      NET_WEIGHT: "150g",
+    },
+  });
+  const { key: legacyKey } = (await legacyRes.json()) as { key: string };
+
+  await page.goto(`/lab/?edit=${legacyKey}`);
+  await expect(page.getByText(`${legacyKey} 를 수정 중입니다`)).toBeVisible();
+  await page.getByRole("button", { name: /수정 저장/ }).click();
+  await expect(page.locator(".qr-card")).toContainText(legacyKey, { timeout: 15_000 });
+
+  const afterEdit = (await (await page.request.get(`/api/bean/${legacyKey}`)).json()) as {
+    bean: { PACKAGE_DATE: string; NET_WEIGHT: string };
+  };
+  expect(afterEdit.bean.PACKAGE_DATE).toBe("26.06.10");
+  expect(afterEdit.bean.NET_WEIGHT).toBe("150g");
+
+  // ②-b 재인쇄: 옛 용량은 라벨 칸의 초깃값으로 들어오고(바로 출력 가능), 소분일은 옛 값이 아니라 오늘이다
+  await page.getByRole("button", { name: /라벨 도안까지 만들기/ }).click();
+  await expect(page.locator('.label-split input[placeholder="20"]')).toHaveValue("150");
+  await expect(page.locator('.label-split input[type="date"]')).toHaveValue(packDateVal);
+  await expect(page.getByRole("button", { name: "PNG 내려받기" })).toBeEnabled();
+  await expect(page.locator(".preview-wrap svg")).toContainText("150g");
+
+  // ③ "생략" 칩으로 소분일을 비우면 라벨에서 PKGD가 빠진다
+  await page.getByRole("group", { name: "소분일 추천" }).getByRole("button", { name: "생략" }).click();
+  await expect(page.locator('.label-split input[type="date"]')).toHaveValue("");
+  await expect(page.locator(".preview-wrap svg")).not.toContainText("PKGD");
 });
