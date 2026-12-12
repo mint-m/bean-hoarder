@@ -123,14 +123,21 @@ function findFieldForLabelExact(raw) {
   return null;
 }
 
-// "라벨: 값" / "라벨 - 값" 한 줄인데 라벨이 동의어와 정확히 같은 줄 — 여러 줄 수집(블렌드 구성)의 끝을 가른다.
-// 라벨은 정확 일치로만 본다: 부분 일치로 보면 "Finca La Esmeralda - 40%" 같은 구성 줄의 "finca"가 FARM에
-// 걸려 구성 중간에서 끊긴다. 대시는 공백으로 감싼 것만 구분자로 본다("Wet-mill" 같은 이름을 가르지 않게).
-// 길이 하한이 1인 것은 1글자 동의어("랏") 때문이다.
+// "라벨: 값" / "라벨 - 값" 한 줄을 라벨과 값으로 가른다 — 줄 분류 규칙은 이 함수 하나뿐이다.
+// 1)의 라벨 인식과 블렌드 구성의 끝 판정(isExactLabeledLine)이 함께 쓴다. 둘이 규칙을 따로 들고 있던 때는
+// 끝 판정은 알아보는데 1)은 못 읽는 줄("랏: …", "- Farm: …")이 생겨 구성 수집은 멈추고 값은 버려졌다.
+// 불릿을 걷고, 라벨 자리에 한글과 1글자("랏")도 받는다.
+function splitLabeledLine(line) {
+  const m = /^([\w가-힣 /·]{1,24})\s*[:：\-–]\s*(.+)$/.exec(line.replace(/^[-•*]\s*/, ""));
+  return m ? { label: m[1], value: (m[2] ?? "").trim() } : null;
+}
+
+// 라벨이 동의어와 **정확히** 같은 "라벨: 값" 줄 — 여러 줄 수집(블렌드 구성)의 끝을 가른다. 1)은 부분 일치로
+// 넓게 받지만 여기서 부분 일치로 보면 "Finca La Esmeralda - 40%" 같은 구성 줄의 "finca"가 FARM에 걸려
+// 구성 중간에서 끊긴다.
 function isExactLabeledLine(line) {
-  const clean = line.replace(/^[-•*]\s*/, "");
-  const m = /^([^:：–-]{1,24}?)(?:\s*[:：]\s*|\s+[-–]\s+)\S/.exec(clean);
-  return !!m && !!findFieldForLabelExact(m[1]);
+  const parsed = splitLabeledLine(line);
+  return !!parsed && !!findFieldForLabelExact(parsed.label);
 }
 
 // 품종·가공방식처럼 원래 짧아야 하는 필드에 두 번째로 매칭되는 값이 문장형 문단이면
@@ -229,14 +236,11 @@ export function parseBeanText(text) {
   //    (지역 계층을 별도 필드로 쪼개지 않고 한 줄 자유 텍스트로 유지하기로 한 결정에 따름).
   for (const [idx, line] of lines.entries()) {
     if (blendIdx.has(idx)) continue;
-    // 라벨 자리에 한글도 받는다 — 동의어에 한글이 있는데 \w만 받던 때는 "농장: …" 같은 한 줄이 통째로 무시됐다.
-    // 불릿을 걷고 1글자 라벨("랏")도 받는다 — 블렌드 구성의 끝 판정(isExactLabeledLine)이 알아보는 줄을 여기서도
-    // 읽어야 한다. 안 그러면 구성 수집은 그 줄에서 멈추는데 값은 어디에도 들어가지 않는다.
-    const m = /^([\w가-힣 /·]{1,24})\s*[:：\-–]\s*(.+)$/.exec(line.replace(/^[-•*]\s*/, ""));
-    if (!m) continue;
-    const field = findFieldForLabel(m[1]);
+    const parsed = splitLabeledLine(line);
+    if (!parsed) continue;
+    const field = findFieldForLabel(parsed.label);
     if (!field) continue;
-    const value = m[2].trim();
+    const { value } = parsed;
     // 비율만 있는 값("Finca El Paraiso: 60%")은 블렌드 구성 줄이지 어떤 필드의 값도 아니다 — 라벨 자리의
     // "finca"가 부분 일치로 FARM에 걸려 FARM=60%가 되던 것을 막는다. 구성은 1b)의 BLEND_RATIO 수집이 맡는다.
     if (/^\d{1,3}(?:[.,]\d+)?\s*%$/.test(value)) continue;

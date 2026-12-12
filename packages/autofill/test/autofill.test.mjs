@@ -272,3 +272,19 @@ test("블렌드 구성 블록 안의 줄은 비율 뒤에 무엇이 붙어도 �
   assert.equal(c.BLEND_RATIO, "Lot 1: Colombia 50%\nLot 2: Ethiopia 50%");
   assert.equal(c.PROCESS, "Natural");
 });
+
+// 불변식 — 블렌드 구성 수집을 끊는 줄은 반드시 어떤 필드의 값으로도 읽힌다(줄 분류 규칙이 하나라서 성립).
+test("구성 수집을 끊는 라벨 줄은 형식(콜론·대시·불릿·1글자)과 무관하게 값이 버려지지 않는다", () => {
+  const cases = [
+    ["랏: Lot 7", "LOT", "Lot 7"],
+    ["- Farm: La Cabaña", "FARM", "La Cabaña"],
+    ["• Variety: Gesha", "VARIETY", "Gesha"],
+    ["Process - Natural", "PROCESS", "Natural"],
+    ["고도: 2000", "ALTITUDE", "2000"],
+  ];
+  for (const [line, field, value] of cases) {
+    const out = parseBeanText(`Blend Composition\nA 50%\nB 50%\n${line}`);
+    assert.equal(out.BLEND_RATIO, "A 50%\nB 50%", line);
+    assert.equal(out[field], value, line);
+  }
+});
