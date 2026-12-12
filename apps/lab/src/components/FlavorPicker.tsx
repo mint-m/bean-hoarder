@@ -6,7 +6,9 @@
 //
 // **저장값은 영문**이다(@bnhd/schema/flavor). 한글은 검색을 돕는 보조어일 뿐 — 이 값이 인쇄 라벨에
 // 그대로 찍히고 조회 카드의 색을 정한다. 목록에 없는 향미는 친 그대로 들어간다(막지 않는다).
-import { norm, parseNotes, searchNotes, serializeNotes } from "@bnhd/schema/flavor";
+// 다만 어휘와 한두 글자만 다르면 "혹시 …인가요?"를 먼저 내민다(#125) — 오타는 저장되기 전에 잡는 편이
+// 카드 색·승격 후보 모두에 깨끗하다. 판정은 서버의 승격 힌트와 같은 nearestKnown이다.
+import { nearestKnown, norm, parseNotes, searchNotes, serializeNotes } from "@bnhd/schema/flavor";
 import { useId, useRef, useState } from "react";
 import { capitalizeNoteSegments } from "../lib/format";
 
@@ -73,6 +75,17 @@ export default function FlavorPicker({
    * 실수 한 번으로 깨진다. 목록에 없을 때는 견줄 대상 자체가 없어 그 위험이 없다.
    */
   const showNew = open && !!typed && !results.length && !has(typed);
+  /**
+   * 오타 교정 제안 — 탈출구가 열릴 때(어휘에 걸리는 말이 없을 때)만 본다.
+   *
+   * 제안 줄이 탈출구 **위**에 서고 기본 강조도 받는다: Enter 한 번이면 어휘 표기로 담긴다. 그래도
+   * 강제는 아니다 — 바로 아래 "그대로 담기"가 함께 보여서, 어휘에 없는 진짜 새 말이면 그걸 고르면 된다.
+   * 이미 담은 표기를 다시 권하지는 않는다.
+   */
+  const nearest = showNew ? nearestKnown(typed) : null;
+  const suggest = nearest && !has(nearest) ? nearest : null;
+  const suggestRow = suggest ? results.length : -1;
+  const newRow = results.length + (suggest ? 1 : 0);
 
   function add(v: string) {
     if (v && !has(v)) onChange(serializeNotes([...tokens, v]));
@@ -87,6 +100,7 @@ export default function FlavorPicker({
   function commit() {
     const picked = results[active];
     if (picked) add(picked.value);
+    else if (suggest && active === suggestRow) add(suggest);
     else if (typed) add(typed);
   }
 
@@ -95,7 +109,7 @@ export default function FlavorPicker({
     // keydown과 확정 뒤 keydown을 둘 다 보내, "자스민"+Enter 한 번에 Jasmine이 담기고 남은 "민"이나
     // 빈 검색어의 첫 후보(Floral)가 하나 더 담긴다. Safari는 isComposing 대신 keyCode 229로 알린다.
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    const rows = results.length + (showNew ? 1 : 0);
+    const rows = results.length + (suggest ? 1 : 0) + (showNew ? 1 : 0);
     if (e.key === "Enter") {
       e.preventDefault(); // 폼 제출을 막는다 — 여기서 Enter는 "담기"다
       commit();
@@ -170,14 +184,28 @@ export default function FlavorPicker({
                 <span className={`notepick-ko${n.mine ? " mine" : ""}`}>{n.hint}</span>
               </button>
             ))}
+            {suggest && (
+              <button
+                type="button"
+                role="option"
+                aria-selected={active === suggestRow}
+                className={`notepick-opt notepick-suggest${active === suggestRow ? " on" : ""}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setActive(suggestRow)}
+                onClick={() => add(suggest)}
+              >
+                {suggest}
+                <span className="notepick-ko">혹시 {suggest}인가요?</span>
+              </button>
+            )}
             {showNew && (
               <button
                 type="button"
                 role="option"
-                aria-selected={active === results.length}
-                className={`notepick-opt notepick-new${active === results.length ? " on" : ""}`}
+                aria-selected={active === newRow}
+                className={`notepick-opt notepick-new${active === newRow ? " on" : ""}`}
                 onMouseDown={(e) => e.preventDefault()}
-                onMouseEnter={() => setActive(results.length)}
+                onMouseEnter={() => setActive(newRow)}
                 onClick={() => add(typed)}
               >
                 {typed}

@@ -233,3 +233,51 @@ export function isKnownNote(note: string): boolean {
 export function canonicalizeNotes(value: string): string {
   return serializeNotes(parseNotes(value).map(canonicalNote));
 }
+
+// ── 오타 교정 후보 ─────────────────────────────────────────────
+
+/** 편집 거리(삽입·삭제·치환 각 1) — 어휘 크기가 백여 개라 O(nm)으로 충분하다. */
+function editDistance(a: string, b: string): number {
+  const prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let diag = prev[0] ?? 0;
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const up = prev[j] ?? 0;
+      prev[j] = Math.min(up + 1, (prev[j - 1] ?? 0) + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diag = up;
+    }
+  }
+  return prev[b.length] ?? 0;
+}
+
+/**
+ * 허용 거리 — 짧은 말은 한 글자만 달라도 다른 말이라 길이에 따라 둔다. 한글은 한 글자가 한 음절이라 두 글자
+ * 노트(자몽·라임)가 흔하다 — 라틴 문자 기준(3자 미만 0)을 그대로 쓰면 그 오타(자뭉)는 영영 힌트를 못 받는다.
+ */
+const maxEdits = (t: string): number => {
+  if (/[가-힣]/.test(t)) return t.length < 2 ? 0 : t.length < 5 ? 1 : 2;
+  return t.length < 3 ? 0 : t.length < 8 ? 1 : 2;
+};
+
+/**
+ * 어휘에서 가장 가까운 표기(영문·한글·별칭 중 무엇에 가깝든 영문 표기로) — 허용 거리 안에 없으면 null.
+ *
+ * 오타 판정은 여기 한 곳이다(#125) — 관리 화면의 승격 후보 힌트(서버)와 랩 향미 피커의 "혹시 …인가요?"(입력
+ * 시점 교정)가 같은 규칙을 써야, 한쪽에서 오타라던 말을 다른 쪽이 그냥 통과시키는 일이 없다.
+ * 어휘에 있는 말을 넣으면 거리 0으로 그 표기가 나온다 — 호출부는 어휘 밖 말에만 쓴다.
+ */
+export function nearestKnown(token: string): string | null {
+  const t = norm(token);
+  const limit = maxEdits(t);
+  if (!limit) return null;
+  let best: { en: string; d: number } | null = null;
+  for (const n of FLAVOR_NOTES) {
+    // 별칭도 본다 — 별칭 표기의 오타는 그 별칭에 가장 가깝다
+    for (const form of [n.en, n.ko, ...(n.alias ?? [])]) {
+      const d = editDistance(t, norm(form));
+      if (d <= limit && (!best || d < best.d)) best = { en: n.en, d };
+    }
+  }
+  return best?.en ?? null;
+}

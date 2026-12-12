@@ -159,6 +159,40 @@ test("랩: 향미 피커는 한글 조합 중의 Enter를 담기로 받지 않�
   await expect(search).toHaveValue("");
 });
 
+// 어휘와 한두 글자 다른 말은 담기 전에 "혹시 …인가요?"를 내민다(#125). Enter는 제안을 담고,
+// 어휘에 없는 진짜 새 말일 수 있으니 "그대로 담기"도 함께 남는다(강제하지 않는다).
+test("랩: 향미 피커는 오타에 어휘 표기를 제안하고, 그대로 담기도 남긴다", async ({ page }) => {
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  await page.getByRole("button", { name: /플레이버 · 커피 이름/ }).click();
+
+  const search = page.getByRole("combobox", { name: "향미 검색" });
+  const tokens = page.locator(".note-token");
+
+  // ① 제안을 받아들이면(Enter) 어휘 표기로 담긴다
+  await search.fill("Bergamott");
+  await expect(page.getByRole("option", { name: /혹시 Bergamot인가요\?/ })).toBeVisible();
+  await expect(page.getByRole("option", { name: /그대로 담기/ })).toBeVisible();
+  await search.press("Enter");
+  await expect(tokens).toHaveCount(1);
+  await expect(tokens.first()).toHaveText(/^Bergamot\b/);
+
+  // ② 거절하면 친 그대로 담긴다
+  await search.fill("Lycheee");
+  await expect(page.getByRole("option", { name: /혹시 Lychee인가요\?/ })).toBeVisible();
+  await page.getByRole("option", { name: /그대로 담기/ }).click();
+  await expect(tokens).toHaveCount(2);
+  await expect(tokens.nth(1)).toHaveText(/^Lycheee\b/);
+
+  // ③ 비슷한 어휘가 없는 말에는 제안이 없다
+  await search.fill("Yakult");
+  await expect(page.getByRole("option", { name: /그대로 담기/ })).toBeVisible();
+  await expect(page.getByRole("option", { name: /혹시/ })).toHaveCount(0);
+});
+
 test("랩: 세션이 만료되면 안내와 함께 로그인 화면으로 돌아간다", async ({ page }) => {
   await page.goto("/lab/");
   await page.getByPlaceholder("ABCD").fill("TEST");
