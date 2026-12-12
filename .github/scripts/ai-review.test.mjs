@@ -165,6 +165,10 @@ describe("diff 밖 참조", () => {
     expect(changedSymbols(wrap("+export { /* a */ deltaFour // b */ epsilonFive", "+} from './y';"))).toEqual(
       ["deltaFour"],
     );
+    // 블록 주석 안의 //·}도 먼저 연 블록 주석의 일부다 — //를 먼저 지우는 2패스면 alphaOne이 사라진다
+    expect(
+      changedSymbols(wrap("+export { /* http://x } */ alphaOne,", "+  betaTwo,", "+} from './y';")),
+    ).toEqual(["alphaOne", "betaTwo"]);
   });
 
   it("여러 줄 목록을 한 줄로 합친 diff도 이름을 읽고, 생성 문서 속 export 예시는 세지 않는다", () => {
