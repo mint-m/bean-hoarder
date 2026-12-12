@@ -17,6 +17,7 @@ import QrCard from "./components/QrCard";
 import ReviewStepper from "./components/ReviewStepper";
 import { api } from "./lib/api";
 import { insertByPriority, loadDesign, saveDesign } from "./lib/design";
+import { findDuplicate } from "./lib/duplicate";
 import { capitalizeNoteSegments, dotToIso, download, isoOffset, isoToDot, withUnit } from "./lib/format";
 import { geminiExtract } from "./lib/gemini";
 import { collectMyNotes } from "./lib/suggest";
@@ -40,36 +41,6 @@ function normalizeFieldValue(key: FormKey, value: string): string {
   return value;
 }
 
-/**
- * "같은 원두"를 가르는 필드 — 이 전부가 같을 때만 중복으로 본다.
- *
- * 헤드라인(@bnhd/schema/headline)이 쓰는 식별 필드에 품종·가공방식을 더한 것이다. 둘은 등록
- * 필수라 늘 채워져 있고, 같은 로스터리·같은 산지·같은 날짜라도 이 둘이 다르면 다른 원두다.
- * 상세 5열(#77)도 넣는다 — 농장·세부 지역·세부 프로세싱은 예전엔 생산자·지역·가공방식 칸에 섞여 들어가던
- * 정보라, 빼면 "같은 생산자의 다른 발효 랏"처럼 그 칸만 다른 원두를 중복으로 오인한다.
- */
-const DUP_KEYS = [
-  "ROASTERY",
-  "ORIGIN",
-  "COFFEE_NAME",
-  "REGION",
-  "DISTRICT",
-  "FARM",
-  "PRODUCER",
-  "WASHING_STATION",
-  "LOT",
-  "PROJECT",
-  "VARIETY",
-  "PROCESS",
-  "PROCESS_DETAIL",
-  "BLEND_RATIO",
-  "ROAST_DATE",
-] as const;
-
-const norm = (v: unknown): string =>
-  String(v ?? "")
-    .trim()
-    .toUpperCase();
 const LOGO_MAX_LEN = 140_000; // 서버와 동일한 상한 (base64 문자 수 ≈ 원본 100KB)
 const YY = String(new Date().getFullYear() % 100).padStart(2, "0");
 
@@ -454,7 +425,7 @@ export default function Workspace({
     // 경우는 같은 출처에서 같은 값이 채워지므로 전부 일치해 여전히 걸린다.
     // (출처 URL이 같은 경우는 인테이크가 가져오기 전에 먼저 걸러 낸다 — findByUrl)
     if (mode === "new") {
-      const dup = (beans || []).find((b) => DUP_KEYS.every((k) => norm(b[k]) === norm(row[k])));
+      const dup = findDuplicate(beans || [], row);
       if (
         dup &&
         !confirm(

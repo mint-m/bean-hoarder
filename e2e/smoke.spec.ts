@@ -237,6 +237,13 @@ test("랩: 상세 칸은 '+ 항목 추가'로 꺼내고, 빈 채로 꺼낸 칸�
   // 값이 있으면 닫기 단추가 없고, 지우는 중에도 칸이 사라지지 않는다
   await farm.fill("La Cabaña");
   await expect(page.getByRole("button", { name: "농장 칸 닫기" })).toHaveCount(0);
+  // 스텝을 접었다 다시 열어도 꺼낼 때의 autoFocus가 다시 발동해 포커스를 빼앗지 않는다
+  const detailHead = page.getByRole("button", { name: /상세 \(선택\)/ });
+  await detailHead.click();
+  await expect(farm).toHaveCount(0);
+  await detailHead.click();
+  await expect(farm).toBeVisible();
+  await expect(farm).not.toBeFocused();
   await farm.fill("");
   await expect(farm).toBeVisible();
   await page.getByRole("button", { name: "농장 칸 닫기" }).click();
