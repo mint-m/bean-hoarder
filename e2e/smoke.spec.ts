@@ -112,12 +112,16 @@ test("랩: 로그인 → 순차 검증 입력 → 등록 → QR 발급 → 덱�
 
   // 등록 직후 가장 흔한 다음 행동은 바로 인쇄다 — 라벨 화면을 거치지 않게 QR 화면 맨 위에 둔다.
   // (기기 연결 API가 없는 브라우저에선 비활성 버튼과 이유가 뜬다 — 어느 쪽이든 버튼은 있어야 한다)
-  await expect(
-    page
-      .locator(".qr-card")
-      .getByRole("button", { name: /라벨 인쇄|Niimbot으로 인쇄/ })
-      .first(),
-  ).toBeVisible();
+  const qrPrint = page
+    .locator(".qr-card")
+    .getByRole("button", { name: /라벨 인쇄|Niimbot으로 인쇄/ })
+    .first();
+  await expect(qrPrint).toBeVisible();
+  // 소분 용량(#112)은 DB에 없어 등록 직후엔 비어 있다 — QR 화면에서 바로 골라야 인쇄가 열린다.
+  await expect(qrPrint).toBeDisabled();
+  await page.locator(".qr-card").getByLabel("소분 용량", { exact: true }).fill("20");
+  const canConnect = await page.evaluate(() => window.isSecureContext && "serial" in navigator);
+  if (canConnect) await expect(qrPrint).toBeEnabled();
 
   // 같은 오리진 세션으로 덱에서 카드가 보인다
   await page.goto("/deck");

@@ -910,6 +910,8 @@ export default function Workspace({
           row={labelRow}
           design={design}
           logoDataUrl={logo.dataUrl}
+          printWeight={printWeight}
+          setPrintWeight={updatePrintWeight}
         />
       )}
 
