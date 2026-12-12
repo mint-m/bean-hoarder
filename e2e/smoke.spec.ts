@@ -256,7 +256,8 @@ test("랩: 블렌드 원두를 끝까지 등록하면 조회 카드에 구성이
   await page.getByPlaceholder("SEY", { exact: true }).fill("E2E BLEND");
   await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("블렌드"); // 가공·품종이 블렌드로 따라온다
   await page.getByRole("button", { name: /상세 \(선택\)/ }).click();
-  // 블렌드면 구성 칸이 기본으로 꺼내져 있다
+  // 블렌드면 구성 칸이 기본으로 꺼내져 있고, 늘 펼쳐 두는 칸이라 닫기 단추가 없다
+  await expect(page.getByRole("button", { name: "블렌드 구성 칸 닫기" })).toHaveCount(0);
   await page
     .getByRole("textbox", { name: /블렌드 구성/ })
     .fill("Ethiopia West Arsi 50%\nEthiopia Karamo 50%");

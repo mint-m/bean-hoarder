@@ -182,8 +182,12 @@ export default function ReviewStepper(p: Props) {
   // 상세 스텝에서 사용자가 꺼낸 칸 — 값이 없어도 그린다. 값을 지우는 중에 칸이 사라지지 않도록
   // 손댄 칸도 여기 넣는다(값이 있는 칸은 이 집합과 무관하게 늘 그린다).
   const [revealed, setRevealed] = useState<Set<FormKey>>(new Set());
-  // 방금 꺼낸 칸 — 그 칸으로 포커스를 옮긴다
+  // 방금 꺼낸 칸 — 그 칸으로 포커스를 옮긴다. 마운트(autoFocus) 한 번에만 쓰고 바로 비운다 —
+  // 남겨 두면 스텝을 다시 열거나 칸이 다시 그려질 때 autoFocus가 또 발동해 포커스를 빼앗는다.
   const [justAdded, setJustAdded] = useState<FormKey | null>(null);
+  useEffect(() => {
+    if (justAdded) setJustAdded(null);
+  }, [justAdded]);
 
   // 등록이 막히면 호출부가 첫 미충족 필드를 보낸다 — 그 스텝을 열고 화면까지 데려간다.
   // 지금까지는 "필수 항목을 입력하세요: 품종, 로스팅일" 문구만 뜨고 그 칸을 사용자가 직접 찾아야 했다.
@@ -443,10 +447,8 @@ export default function ReviewStepper(p: Props) {
 
       case "detail": {
         // 블렌드면 구성 칸을 기본으로 꺼내 둔다 — 블렌드에서 가장 먼저 찾을 칸이라서다(검증이 아니라 노출 기본값)
-        const shown = (k: FormKey) =>
-          !!(p.form[k] || "").trim() ||
-          revealed.has(k) ||
-          (k === "BLEND_RATIO" && p.form.ORIGIN === BLEND_VALUE);
+        const pinned = (k: FormKey) => k === "BLEND_RATIO" && p.form.ORIGIN === BLEND_VALUE;
+        const shown = (k: FormKey) => !!(p.form[k] || "").trim() || revealed.has(k) || pinned(k);
         const visible = DETAIL_FIELDS.filter((d) => shown(d.key));
         const addable = DETAIL_FIELDS.filter((d) => !shown(d.key));
         const touch = (k: FormKey, v: string) => {
@@ -478,8 +480,9 @@ export default function ReviewStepper(p: Props) {
                 );
               return (
                 <div key={d.key} className="detail-item">
-                  {/* 빈 채로 꺼낸 칸은 닫을 수 있다 — 값이 있는 칸은 값을 지워야 닫힌다(값을 실수로 숨기지 않게) */}
-                  {!value.trim() && (
+                  {/* 빈 채로 꺼낸 칸은 닫을 수 있다 — 값이 있는 칸은 값을 지워야 닫힌다(값을 실수로 숨기지 않게).
+                      블렌드의 구성 칸은 늘 펼쳐 두는 칸이라 닫기가 없다(눌러도 닫히지 않는 단추가 된다) */}
+                  {!value.trim() && !pinned(d.key) && (
                     <button
                       type="button"
                       className="detail-close"
