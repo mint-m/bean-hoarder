@@ -30,11 +30,7 @@ export function walletCardHTML(b: HeadlineRow, { notes: notesEnabled, menu }: Wa
     .map((k) => displayValue(g(k)))
     .filter(Boolean)
     .join(" · ");
-  const foot = [
-    g("ROAST_DATE") && `RSTD ${g("ROAST_DATE")}`,
-    g("NET_WEIGHT") && `NET ${g("NET_WEIGHT")}`,
-    g("AGTRON").split(/\s+/)[0],
-  ]
+  const foot = [g("ROAST_DATE") && `RSTD ${g("ROAST_DATE")}`, g("AGTRON").split(/\s+/)[0]]
     .filter(Boolean)
     .join(" · ");
   const note = notesEnabled && g("TASTING_NOTE");

@@ -112,8 +112,8 @@ export const ROASTPOINT_OPTIONS: readonly ChipOption[] = ROAST_LEVELS.map((l) =>
 
 export const HARVEST_OPTIONS = [`${PREV_YY}/${YY}`, YY, PREV_YY];
 
-/** 소분 보관이 목적이라 소용량이 앞에 온다 (단위 g은 폼이 붙인다). */
-export const WEIGHT_OPTIONS = ["20", "50", "100", "200", "250", "500"];
+/** 라벨 출력 시점 소분 용량 추천 — 원두 DB가 아니라 라벨 인쇄 화면에서만 쓴다(#112). */
+export const WEIGHT_OPTIONS = ["15", "18", "20", "50", "100", "200"];
 
 /** 자주 쓰는 플레이버 — 누르면 콤마 목록에 덧붙는다(교체가 아니라 누적). */
 export const NOTE_OPTIONS = [
@@ -131,13 +131,7 @@ export const NOTE_OPTIONS = [
   "Winey",
 ];
 
-/**
- * 소분일 추천 — 달력을 열지 않고 흔한 값을 한 번에 넣는다.
- *
- * 소분일은 "내가 원두를 받아 나눠 담은 날"이라 거의 오늘이거나 며칠 안쪽이다. 그래서 절대 날짜
- * 칩이 스테퍼보다 빠르고, 셋이면 충분하다. 로스팅일은 성격이 달라(몇 주~몇 달 전) 누적 스테퍼가
- * 맡는다 — 이 목록을 거기에 쓰지 않는다.
- */
+/** 라벨 출력 시점 소분일(PKGD) 추천 — 기본값 오늘, 달력을 열지 않고 빠르게 바꾼다(#112). */
 export function packageDateChips(): { label: string; value: string }[] {
   return [
     { label: "오늘", value: isoOffset(0) },

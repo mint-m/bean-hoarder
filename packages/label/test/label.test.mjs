@@ -74,7 +74,7 @@ for (const size of Object.keys(SIZE_SPECS)) {
   });
 }
 
-test("50x60(세로형): QR이 우측·하단에 배치, 로스팅일·소분일은 좌측에 배치", () => {
+test("50x60(세로형): QR이 우측·하단에 배치, 로스팅일은 좌측에 배치", () => {
   const { svg } = buildLabelSVG(ROW, designFor("50x60"));
   const S = SIZE_SPECS["50x60"];
   const module = S.qrDots * 0.125;
@@ -104,10 +104,8 @@ test("라벨은 값의 대소문자를 바꾸지 않는다 — 로스터리도 �
 test("빈 옵션 필드는 라벨에서 생략, 긴 텍스트는 말줄임", () => {
   const { svg } = buildLabelSVG({ KEY: "TEST26-002", ROASTERY: "R", ORIGIN: "BRAZIL" }, designFor("40x20"));
   assert.ok(!svg.includes("NET")); // 스펙 값 없음 → 셀 생략 (옵션 스펙만 해당)
-  assert.ok(
-    svg.includes("RSTD") && svg.includes("PKGD"),
-    "로스팅일·소분일은 필수 정보라 값이 비어도 고정 푸터 라벨은 항상 인쇄된다",
-  );
+  assert.ok(svg.includes("RSTD"), "로스팅일은 필수 정보라 값이 비어도 고정 푸터 라벨은 항상 인쇄된다");
+  assert.ok(!svg.includes("PKGD"), "소분일이 비어 있으면 PKGD 라벨은 생략된다");
   const long = buildLabelSVG(
     Object.assign({}, ROW, {
       ORIGIN: "A VERY LONG ORIGIN NAME THAT WILL NEVER FIT ON A TINY LABEL AT ALL",
@@ -212,7 +210,7 @@ test("헤드라인은 저장된 대소문자 그대로 라벨에 렌더된다 (�
 test("노트 렌더링 보장: 스펙이 많아도 테이스팅 노트는 드롭되지 않는다", () => {
   const d = designFor("40x20");
   d.subFields = [];
-  d.specFields = ["NET_WEIGHT", "AGTRON", "PROCESS", "VARIETY", "ALTITUDE", "HARVEST"];
+  d.specFields = ["PROCESS", "VARIETY", "AGTRON", "ALTITUDE", "HARVEST"];
   const row = Object.assign({}, ROW, {
     ALTITUDE: "1900-2250m",
     HARVEST: "25/26",
@@ -279,9 +277,10 @@ test("50x60(세로형): 로스팅일·소분일이 QR 옆(좌측)에 한 줄로 
   }
 });
 
-test("풀 구성: 가공·품종은 스펙 칸, 지역·랏·워싱스테이션·생산자는 부제목 줄", () => {
+test("풀 구성: 용량·가공·품종은 스펙 칸, 지역·랏·워싱스테이션·생산자는 부제목 줄", () => {
   const specKeys = SPEC_POOL.map(([k]) => k);
   const subKeys = SUB_POOL.map(([k]) => k);
+  assert.equal(specKeys[0], "NET_WEIGHT", "용량(NET)이 스펙 풀 1순위");
   assert.ok(specKeys.includes("PROCESS") && specKeys.includes("VARIETY"), "가공·품종이 스펙 풀에 있음");
   assert.ok(!subKeys.includes("PROCESS") && !subKeys.includes("VARIETY"), "가공·품종이 부제목 풀엔 없음");
   for (const k of ["REGION", "LOT", "WASHING_STATION", "PRODUCER"]) {
@@ -295,7 +294,7 @@ test("풀 구성: 가공·품종은 스펙 칸, 지역·랏·워싱스테이션�
 test("노트: 콤마 항목이 한 줄에 다 안 들어가면 말줄임(…) 대신 다 들어가는 항목까지만 표시", () => {
   const d = designFor("40x20");
   d.subFields = [];
-  d.specFields = ["NET_WEIGHT", "ALTITUDE"];
+  d.specFields = ["PROCESS", "ALTITUDE"];
   const row = Object.assign({}, ROW, {
     REGION: "", // 헤드라인 말줄임과 분리 — 이 테스트는 노트 항목 단위 축약만 검증
     ALTITUDE: "1850-1910m",
@@ -310,7 +309,7 @@ test("노트: 콤마 항목이 한 줄에 다 안 들어가면 말줄임(…) �
 test("노트: 스펙 그리드가 짧게 끝나도 노트는 본문 최하단(고정 푸터 바로 위)에 위치", () => {
   const d = designFor("50x30");
   d.subFields = [];
-  d.specFields = ["NET_WEIGHT"]; // 스펙 한 줄만 → 그 아래 여백이 넉넉히 남음
+  d.specFields = ["PROCESS"]; // 스펙 한 줄만 → 그 아래 여백이 넉넉히 남음
   const { svg } = buildLabelSVG(ROW, d);
   const S = SIZE_SPECS["50x30"];
   const note = /<text x="[\d.]+" y="([\d.]+)"[^>]*font-style="italic"[^>]*>/.exec(svg);
@@ -321,7 +320,7 @@ test("노트: 스펙 그리드가 짧게 끝나도 노트는 본문 최하단(�
 test("노트 우선: 스펙이 공간을 다 채워도 노트(2순위)는 보장되고 스펙(3순위)이 먼저 드롭된다", () => {
   const d = designFor("40x20");
   d.subFields = [];
-  d.specFields = ["NET_WEIGHT", "AGTRON", "PROCESS", "VARIETY", "ALTITUDE", "HARVEST"];
+  d.specFields = ["PROCESS", "VARIETY", "AGTRON", "ALTITUDE", "HARVEST"];
   const row = Object.assign({}, ROW, {
     REGION: "",
     PROCESS: "Extended Anaerobic Natural Fermentation Process Description",

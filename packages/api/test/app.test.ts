@@ -164,20 +164,42 @@ test("등록: 필수 항목 누락 400 (메시지에 누락 라벨), 성공 시 
     "필수 항목 누락: 국가(산지), 품종, 로스팅일",
   );
 
-  // 라벨은 스키마(BEAN_FIELDS)에서 파생되므로 오류 문구가 곧 계약이다. PACKAGE_DATE의 표시 이름을
-  // "패키징일"에서 "소분일"로 바꾼 것은 의도된 변경이라(로스터가 포장한 날이 아니라 내가 나눠 담은
-  // 날), 그 사실을 여기 남긴다 — 저장 키는 PACKAGE_DATE 그대로다.
-  const noPack = await api("/beans", {
-    ...jsonBody({ ROASTERY: "R", ORIGIN: "KENYA", VARIETY: "SL28", PROCESS: "P", ROAST_DATE: "26.07.01" }),
-    headers: user.auth,
-  });
-  expect(noPack.status).toBe(400);
-  expect(((await noPack.json()) as { error: string }).error).toBe("필수 항목 누락: 소분일");
-
   const first = await addBean(user.auth);
   expect(first.data.key).toBe(`${user.usercode}${YY}-001`);
   const second = await addBean(user.auth, { ORIGIN: "COLOMBIA" });
   expect(second.data.key).toBe(`${user.usercode}${YY}-002`);
+
+  // 계약 변경(#112): PACKAGE_DATE(소분일)는 퇴역으로 필수에서 해제(400→200 완화).
+  // 누락해도 등록·수정·CSV 복원이 모두 통과하고, 기존 값 보존을 위해 컬럼·응답 키는 그대로 둔다.
+  const noPack = await api("/beans", {
+    ...jsonBody({ ROASTERY: "R", ORIGIN: "KENYA", VARIETY: "SL28", PROCESS: "P", ROAST_DATE: "26.07.01" }),
+    headers: user.auth,
+  });
+  expect(noPack.status).toBe(200);
+  const noPackKey = ((await noPack.json()) as { key: string }).key;
+  expect(noPackKey).toBe(`${user.usercode}${YY}-003`);
+
+  const noPackPut = await api(`/bean/${noPackKey}`, {
+    ...jsonBody({
+      ROASTERY: "R",
+      ORIGIN: "KENYA",
+      VARIETY: "SL28",
+      PROCESS: "Washed",
+      ROAST_DATE: "26.07.01",
+    }),
+    method: "PUT",
+    headers: user.auth,
+  });
+  expect(noPackPut.status).toBe(200);
+
+  const noPackCsv = `KEY,ROASTERY,ORIGIN,ROAST_DATE\r\n${noPackKey},R,KENYA,26.07.02`;
+  const noPackImp = await api("/import", {
+    method: "POST",
+    headers: { ...user.auth, "Content-Type": "text/csv" },
+    body: noPackCsv,
+  });
+  expect(noPackImp.status).toBe(200);
+  expect(((await noPackImp.json()) as { updated: number }).updated).toBe(1);
 });
 
 test("공개 조회: 인증 없이 GET, KEY 형식 오류 400, 미등록 404, 빈 필드 포함 전체 형태", async () => {

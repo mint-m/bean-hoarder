@@ -31,10 +31,10 @@ export const AI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/mod
 export const AI_MAX_CHARS = 30000;
 
 /**
- * 출력 토큰 상한 — 필드 15개짜리 JSON은 1,000토큰 안팎이지만, 생각(thinking)을 켠 모델은 생각한 토큰도 이 상한에서
+ * 출력 토큰 상한 — 필드 14개짜리 JSON은 1,000토큰 안팎이지만, 생각(thinking)을 켠 모델은 생각한 토큰도 이 상한에서
  * 함께 쓴다. 2만 자 페이지를 읽다 생각이 길어지면 JSON을 쓰기도 전에 상한에 닿아(`MAX_TOKENS`) 인식이 통째로 실패하고,
  * `temperature: 0`이라 다시 해도 같다. 그래서 생각 몫까지 넉넉히 둔다. 범용 생성기 악용은 이 상한이 아니라
- * 응답 스키마·허용 키·값 길이 상한(AI_VALUE_MAX)이 막는다 — 길게 써도 폼에 남는 건 필드 15개 × 1,000자다.
+ * 응답 스키마·허용 키·값 길이 상한(AI_VALUE_MAX)이 막는다 — 길게 써도 폼에 남는 건 필드 14개 × 1,000자다.
  * (`thinkingConfig`로 생각을 끄는 쪽은 모델마다 받는 값이 달라, 맞지 않으면 400 — 후보를 넘기지 않는 오류 — 으로
  * 기능 전체가 죽는다. 실제 키로 재기 전에는 넣지 않는다.)
  */
@@ -48,7 +48,7 @@ export const AI_MAX_OUTPUT_TOKENS = 16384;
 export const AI_VALUE_MAX = 1000;
 
 /**
- * AI가 채울 수 있는 필드 — 로스팅일·소분일은 페이지에 없는 정보라 제외한다.
+ * AI가 채울 수 있는 필드 — 로스팅일은 페이지에 없는 정보이고, 용량·소분일은 퇴역(#112)이라 제외한다.
  * SOURCE_URL도 뺐다: 모델에는 본문 텍스트만 가고 주소는 가지 않으므로, 요구하면 본문 속 아무
  * 링크나 지어내게 된다. 상품 주소는 랩이 가져온 URL로 직접 채운다(IntakeCard).
  */
@@ -64,7 +64,6 @@ export const AI_FIELD_KEYS = [
   "PROCESS",
   "ALTITUDE",
   "HARVEST",
-  "NET_WEIGHT",
   "AGTRON",
   "TASTING_NOTE",
   "MEMO",
@@ -110,7 +109,6 @@ export const AI_EXAMPLE_OUTPUT = {
   VARIETY: "74158",
   PROCESS: "Washed",
   ALTITUDE: "1890",
-  NET_WEIGHT: "500",
   TASTING_NOTE: "Jasmine, Peach, Black Tea",
   MEMO: "잘 익은 체리만 손으로 수확해 36시간 발효한 뒤 아프리칸 베드에서 12일간 건조했다.",
 };
@@ -142,8 +140,6 @@ export const AI_PROMPT = `너는 커피 원두 상품 페이지에서 원두 정
 - ALTITUDE: 미터 숫자 또는 범위만, 단위 없이 (예: "1900-2100"). 피트(ft)로 적혀 있으면 미터로 환산해
   정수로 반올림한다 (6,200ft → "1890").
 - HARVEST: 수확시기 (예: "25/26", "25.12-26.01").
-- NET_WEIGHT: 한 봉의 그램 숫자만 (예: "200"). kg·oz·lb는 그램으로 환산해 정수로 (1kg → "1000", 12oz → "340").
-  용량 옵션이 여럿이라 하나로 정할 수 없으면 생략한다.
 - AGTRON: 로스팅 포인트. 라이트~다크 표현(Light/Medium/City/Full City/Vienna/French roast 등)이나 숫자
   (Agtron/아그트론 값)가 있으면 다음 6단계 중 가장 가까운 것으로 아래 표기 그대로 옮긴다
   (원문이 한국어여도 영문 표기로):
@@ -153,7 +149,7 @@ export const AI_PROMPT = `너는 커피 원두 상품 페이지에서 원두 정
   (파인애플 → "Pineapple", 자스민 → "Jasmine", 다크 초콜릿 → "Dark Chocolate"). 라벨 인쇄와 기존 데이터가 영문 표기를 전제한다.
 - MEMO: 산지·농장의 배경 스토리, 또는 다른 필드에 넣기엔 너무 긴 상세 설명(발효 시간, 건조 방식, 컵핑 히스토리 등
   문단형 서술)이 있으면 2~3문장으로 한국어 요약, 없으면 생략.
-- 로스팅일·소분일은 추출하지 않는다.
+- 로스팅일·소분일·용량은 추출하지 않는다.
 
 예시 (형식 참고용 — 값을 베끼지 말 것):
 ${PAGE_START}

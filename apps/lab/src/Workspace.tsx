@@ -17,7 +17,7 @@ import QrCard from "./components/QrCard";
 import ReviewStepper from "./components/ReviewStepper";
 import { api } from "./lib/api";
 import { insertByPriority, loadDesign, saveDesign } from "./lib/design";
-import { capitalizeNoteSegments, dotToIso, download, isoToDot, withUnit } from "./lib/format";
+import { capitalizeNoteSegments, dotToIso, download, isoOffset, isoToDot, withUnit } from "./lib/format";
 import { geminiExtract } from "./lib/gemini";
 import { collectMyNotes } from "./lib/suggest";
 import { type BeanPublicRow, emptyForm, type FormKey, type FormState, type StatusLine } from "./types";
@@ -71,6 +71,8 @@ const SPEC_KEYS = SPEC_POOL.map(([k]) => k) as FormKey[];
 
 // 품종·가공방식처럼 원래 짧아야 하는 필드에 문장형 문단이 들어오면 메모 후보로 돌린다
 const SHORT_FIELDS = ["PROCESS", "VARIETY", "WASHING_STATION", "LOT"];
+// 퇴역(#112) — FormState에는 옛 원두 수정 시 값 보존을 위해 남아 있지만 자동 채우기로 채우지 않는다
+const RETIRED_FIELDS = new Set<string>(["PACKAGE_DATE", "NET_WEIGHT"]);
 const isParagraphLike = (v: string) => v.length > 50 || /[.!?]\s+[A-Z]/.test(v) || v.includes("\n");
 
 export interface LogoState {
@@ -112,6 +114,10 @@ export default function Workspace({
   const [verify, setVerify] = useState<{ text: string; cls: string }>({ text: "", cls: "" });
   // 인쇄용 QR 모듈 크기(도트 수) — 라벨과 같은 도트 격자를 쓴다
   const [qrDots, setQrDots] = useState(3);
+  // 라벨 출력 시점 소분 정보 — DB에 저장하지 않고 라벨 도안·출력에만 쓴다(#112).
+  // 패키징일(소분일)은 오늘이 기본값이고, 소분 용량은 라벨 출력 시 필수 입력이다.
+  const [printWeight, setPrintWeight] = useState("");
+  const [printPackDate, setPrintPackDate] = useState(() => isoOffset(0));
   // AI가 채운 필드 — 검증 스텝에서 "확인이 필요한 자리"로 표시하고, 사용자가 손대면 지운다
   const [aiFilled, setAiFilled] = useState<Set<FormKey>>(new Set());
   // 인테이크(링크 붙여넣기)를 지나 검증 단계에 들어섰는지
@@ -193,8 +199,9 @@ export default function Workspace({
       ALTITUDE: withUnit(form.ALTITUDE, "m"),
       HARVEST: form.HARVEST.trim(),
       ROAST_DATE: isoToDot(form.ROAST_DATE),
-      PACKAGE_DATE: isoToDot(form.PACKAGE_DATE),
-      NET_WEIGHT: withUnit(form.NET_WEIGHT, "g"),
+      // 퇴역(#112) — 원두 폼에서 편집하지 않으므로 옛 원두에서 불러온 원문을 그대로 통과시킨다.
+      PACKAGE_DATE: form.PACKAGE_DATE.trim(),
+      NET_WEIGHT: form.NET_WEIGHT.trim(),
       AGTRON: form.AGTRON.trim(),
       TASTING_NOTE: form.TASTING_NOTE.trim(),
       MEMO: form.MEMO.trim(),
@@ -203,7 +210,37 @@ export default function Workspace({
     [form, roasteryUpper, currentKey],
   );
 
-  const label = useMemo(() => buildLabelSVG(row, design, logo.dataUrl), [row, design, logo.dataUrl]);
+  // 라벨 렌더 전용 행 — 원두 정보(row)에 인쇄 시점 소분 용량·소분일을 얹는다(DB 저장 대상 아님, #112)
+  const labelRow = useMemo(
+    () => ({
+      ...row,
+      NET_WEIGHT: withUnit(printWeight, "g"),
+      PACKAGE_DATE: isoToDot(printPackDate),
+    }),
+    [row, printWeight, printPackDate],
+  );
+  const labelForm = useMemo<FormState>(
+    () => ({ ...form, NET_WEIGHT: printWeight, PACKAGE_DATE: printPackDate }),
+    [form, printWeight, printPackDate],
+  );
+  const label = useMemo(
+    () => buildLabelSVG(labelRow, design, logo.dataUrl),
+    [labelRow, design, logo.dataUrl],
+  );
+
+  const updatePrintWeight = useCallback(
+    (value: string) => {
+      setPrintWeight(value);
+      const nowHas = !!value.trim();
+      setDesign((d) => {
+        if (!nowHas) return { ...d, specFields: d.specFields.filter((k) => k !== "NET_WEIGHT") };
+        if (!d.specFields.includes("NET_WEIGHT"))
+          return { ...d, specFields: insertByPriority(d.specFields, "NET_WEIGHT") };
+        return d;
+      });
+    },
+    [setDesign],
+  );
 
   // 인쇄용 QR 단독 — 라벨과 같은 내용(BASE_URL/KEY)·같은 도트 격자를 쓴다.
   const qr = useMemo(() => buildQrSVG(currentKey, qrDots), [currentKey, qrDots]);
@@ -386,7 +423,6 @@ export default function Workspace({
     need(row.VARIETY, "VARIETY", "품종");
     need(row.PROCESS, "PROCESS", "가공방식");
     need(row.ROAST_DATE, "ROAST_DATE", "로스팅일");
-    need(row.PACKAGE_DATE, "PACKAGE_DATE", "소분일");
     if (missing.length) {
       setStatus({ msg: `필수 항목을 입력하세요: ${missing.join(", ")}`, cls: "error" });
       // 문구만 띄우면 그 칸을 사용자가 직접 찾아야 한다 — 첫 미충족 칸이 있는 스텝으로 데려간다.
@@ -406,10 +442,13 @@ export default function Workspace({
         !confirm(
           `이미 같은 원두가 등록돼 있습니다 — ${dup.KEY}\n` +
             `산지·지역·생산자·랏·품종·가공방식·로스팅일이 모두 같습니다.\n\n` +
-            `소분해서 라벨을 더 만드는 경우라면 그대로 진행하세요. 새로 등록할까요?`,
+            `같은 원두는 기존 KEY의 라벨을 다시 뽑으세요. 그래도 새로 등록할까요?`,
         )
       ) {
-        setStatus({ msg: `등록을 취소했습니다 — 기존 ${dup.KEY}를 목록에서 확인해 보세요.`, cls: "" });
+        setStatus({
+          msg: `등록을 취소했습니다 — 기존 ${dup.KEY}를 목록에서 열어 라벨을 다시 뽑아 보세요.`,
+          cls: "",
+        });
         return;
       }
     }
@@ -456,6 +495,8 @@ export default function Workspace({
     setAiNudge(false);
     setAiQuotaLeft(null);
     setAiServiceDown(false);
+    setPrintWeight("");
+    setPrintPackDate(isoOffset(0));
     setStarted(false); // 인테이크(링크 붙여넣기)부터 다시
     setFormSeq((s) => s + 1); // 검증 스텝의 완료·건너뜀 상태 초기화
     pruneSelections(next);
@@ -488,8 +529,9 @@ export default function Workspace({
       ALTITUDE: g("ALTITUDE").replace(/m$/, ""),
       HARVEST: g("HARVEST"),
       ROAST_DATE: dotToIso(g("ROAST_DATE")),
-      PACKAGE_DATE: dotToIso(g("PACKAGE_DATE")),
-      NET_WEIGHT: g("NET_WEIGHT").replace(/g$/, ""),
+      // 퇴역(#112) — 수정 저장 시 기존 값이 지워지지 않도록 원문 그대로 통과시킨다.
+      PACKAGE_DATE: g("PACKAGE_DATE"),
+      NET_WEIGHT: g("NET_WEIGHT"),
       AGTRON: canonicalRoast(g("AGTRON")),
       TASTING_NOTE: notes,
       MEMO: g("MEMO"),
@@ -504,6 +546,10 @@ export default function Workspace({
       cls: "ok",
     });
     setAiFilled(new Set()); // 저장된 값이므로 "AI가 채운 미확인 값"이 아니다
+    // 옛 원두에 남은 용량은 재인쇄 칸의 초깃값으로만 쓴다(바꿔 뽑을 수 있다). 소분일은 지금 나눠 담는
+    // 날이므로 옛 값을 끌어오지 않고 오늘로 둔다. 둘 다 DB에는 다시 쓰지 않는다(#112).
+    updatePrintWeight(g("NET_WEIGHT").replace(/\s*g$/i, ""));
+    setPrintPackDate(isoOffset(0));
     setStarted(true); // 이미 값이 다 있으니 인테이크는 건너뛴다
     setFormSeq((s) => s + 1); // 전 스텝을 완료 상태로 다시 구성
     pruneSelections(next);
@@ -587,7 +633,9 @@ export default function Workspace({
   function fillParsed(parsed: Record<string, string>, sourceLabel: string, overwrite: boolean): boolean {
     // 실패했을 때 "왜 실패했는지"를 정확히 말하려면 두 경우를 갈라야 한다:
     // 아무것도 못 알아본 것과, 알아봤지만 이미 다 채워져 있는 것은 사용자가 할 일이 다르다.
-    const recognized = Object.entries(parsed).filter(([f, v]) => f in emptyForm() && !!v).length;
+    const recognized = Object.entries(parsed).filter(
+      ([f, v]) => f in emptyForm() && !RETIRED_FIELDS.has(f) && !!v,
+    ).length;
     const filled: string[] = [];
     const filledKeys = new Set<FormKey>();
     let memoOverflow: string | null = null;
@@ -595,14 +643,14 @@ export default function Workspace({
     const prev = formRef.current;
     const next = { ...prev };
     for (const [field, v] of Object.entries(parsed)) {
-      if (!(field in next) || !v) continue;
+      if (!(field in next) || RETIRED_FIELDS.has(field) || !v) continue;
       const key = field as FormKey;
       if (!overwrite && next[key].trim()) continue;
       if (SHORT_FIELDS.includes(field) && isParagraphLike(v)) {
         if (!memoOverflow) memoOverflow = v;
         continue;
       }
-      // 파서는 단위 없는 값을 주므로 원문 그대로 폼에 (ALTITUDE·NET_WEIGHT 포함)
+      // 파서는 단위 없는 값을 주므로 원문 그대로 폼에 (ALTITUDE 포함)
       // 노트는 영문 표기로 되돌린 뒤 담는다 — AI가 "파인애플"을 주는 일이 있었고, 그대로 저장되면
       // 라벨에 한글이 찍히고 같은 향미가 카드마다 달라진다. 어휘 밖의 말은 그대로 둔다.
       next[key] = normalizeFieldValue(
@@ -859,15 +907,19 @@ export default function Workspace({
           label={label}
           design={design}
           setDesign={setDesign}
-          form={form}
+          form={labelForm}
           pruneSelections={pruneSelections}
           currentKey={currentKey}
+          printWeight={printWeight}
+          setPrintWeight={updatePrintWeight}
+          printPackDate={printPackDate}
+          setPrintPackDate={setPrintPackDate}
           onBack={() => goStage("qr")}
         >
           <DesignCard
             design={design}
             setDesign={setDesign}
-            form={form}
+            form={labelForm}
             logo={logo}
             setLogo={setLogo}
             logosMap={logosMap}
