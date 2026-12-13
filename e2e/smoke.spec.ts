@@ -112,31 +112,60 @@ test("랩: 로그인 → 순차 검증 입력 → 등록 → QR 발급 → 덱�
 
   // 등록 직후 가장 흔한 다음 행동은 바로 인쇄다 — 라벨 화면을 거치지 않게 QR 화면 맨 위에 둔다.
   // (기기 연결 API가 없는 브라우저에선 비활성 버튼과 이유가 뜬다 — 어느 쪽이든 버튼은 있어야 한다)
-  const qrPrint = page
-    .locator(".qr-card")
-    .getByRole("button", { name: /라벨 인쇄|Niimbot으로 인쇄/ })
-    .first();
-  await expect(qrPrint).toBeVisible();
-  // 소분 용량(#112)은 DB에 없어 기본값(20g)으로 시작하고, QR 화면에서 바로 바꿀 수 있다.
-  // 연결 API가 없는 브라우저에선 용량 칸 자체를 내지 않는다.
-  const canConnect = await page.evaluate(
-    () => window.isSecureContext && ("serial" in navigator || "bluetooth" in navigator),
-  );
-  if (canConnect) {
-    const weight = page.locator(".qr-card").getByLabel("소분 용량", { exact: true });
+  // 바로 인쇄는 QR 화면 맨 위에 있다. 소분 용량(#112)은 DB에 없어 기본값(20g)으로 시작하고 여기서 바로 바꾼다.
+  // 버튼은 연결 방식마다 따로라, 이 브라우저가 지원하는 방식의 버튼만 켜지는지 본다.
+  const qrCard = page.locator(".qr-card");
+  await expect(qrCard.getByRole("button", { name: /라벨 인쇄|Niimbot으로 인쇄/ }).first()).toBeVisible();
+  const support = await page.evaluate(() => ({
+    usb: window.isSecureContext && "serial" in navigator,
+    bluetooth: window.isSecureContext && "bluetooth" in navigator,
+  }));
+  const transportButtons = [
+    ...(support.usb ? [qrCard.getByRole("button", { name: /Niimbot · USB/ })] : []),
+    ...(support.bluetooth ? [qrCard.getByRole("button", { name: /Niimbot · 블루투스/ })] : []),
+  ];
+  if (transportButtons.length) {
+    const weight = qrCard.getByLabel("소분 용량", { exact: true });
     await expect(weight).toHaveValue("20");
-    await expect(qrPrint).toBeEnabled();
+    for (const b of transportButtons) await expect(b).toBeEnabled();
     await weight.fill("");
-    await expect(qrPrint).toBeDisabled();
+    for (const b of transportButtons) await expect(b).toBeDisabled();
     await weight.fill("20");
-    await expect(qrPrint).toBeEnabled();
-  } else {
-    await expect(page.locator(".qr-card").getByLabel("소분 용량", { exact: true })).toHaveCount(0);
+    for (const b of transportButtons) await expect(b).toBeEnabled();
   }
 
   // 같은 오리진 세션으로 덱에서 카드가 보인다
   await page.goto("/deck");
   await expect(page.locator(".wcard").first()).toBeVisible();
+});
+
+// 프린터 연결 API가 없는 브라우저(Safari·Firefox·iPhone): 인쇄 버튼은 꺼진 채 이유를 말하고,
+// 인쇄로 이어지지 않는 QR 화면의 소분 용량 칸은 내지 않는다.
+test("랩: 연결 API가 없는 브라우저에선 인쇄가 꺼지고 QR 화면 용량 칸이 없다", async ({ page }) => {
+  await page.addInitScript(() => {
+    for (const k of ["serial", "bluetooth"]) {
+      delete (Navigator.prototype as unknown as Record<string, unknown>)[k];
+    }
+  });
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await page.getByRole("button", { name: "내 원두 목록 →" }).click();
+  await page
+    .locator(".bean-row", { hasText: "TEST26-001" })
+    .getByRole("button", { name: "인쇄", exact: true })
+    .click();
+
+  const stage = page.locator(".label-stage");
+  await expect(stage.getByRole("button", { name: "Niimbot으로 인쇄" })).toBeDisabled();
+  await expect(stage.getByText(/Chrome이나 Edge/)).toBeVisible();
+
+  await stage.locator(".stage-back").click();
+  const qrCard = page.locator(".qr-card");
+  await expect(qrCard.getByRole("button", { name: "Niimbot으로 인쇄" })).toBeDisabled();
+  await expect(qrCard.getByLabel("소분 용량", { exact: true })).toHaveCount(0);
+  await expect(qrCard.getByRole("group", { name: "소분 용량 추천" })).toHaveCount(0);
 });
 
 // 재인쇄가 목록에서 가장 흔한 일이다 — 수정 폼을 거치지 않고 라벨 화면으로 바로 가고,

@@ -1,7 +1,7 @@
 // Niimbot 직접 인쇄 버튼 — QR 화면과 라벨 화면이 함께 쓴다(인쇄까지 가는 길을 줄이려고 두 곳에 둔다).
 // 설정 없이 한 번 누르면 끝나게 둔다(흑백·용지·농도는 lib/niimbot이 정한다).
 import { type LabelDesign, SIZE_SPECS } from "@bnhd/label";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   disconnectPrinter,
   getPrinterSnapshot,
@@ -40,14 +40,24 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked, blocke
   const size = `${SIZE_SPECS[design.size]?.W ?? ""}×${SIZE_SPECS[design.size]?.H ?? ""}`;
 
   // 원두·사이즈·소분 정보가 바뀌면 직전 인쇄 결과 문구는 더 이상 이 라벨 얘기가 아니다.
+  // 세대 번호로 바뀜을 센다 — 인쇄가 끝났을 때 그사이 대상이 바뀌었으면 "무엇을" 찍었는지 밝혀 적는다.
+  const targetGen = useRef(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: 라벨 대상이 바뀔 때만 지운다
-  useEffect(() => setStatus({ msg: "", cls: "" }), [row.KEY, design.size, row.NET_WEIGHT, row.PACKAGE_DATE]);
+  useEffect(() => {
+    targetGen.current += 1;
+    setStatus({ msg: "", cls: "" });
+  }, [row.KEY, design.size, row.NET_WEIGHT, row.PACKAGE_DATE]);
 
   async function run(t: Transport) {
+    const gen = targetGen.current;
+    const what = [row.KEY, size, row.NET_WEIGHT].filter(Boolean).join(" · ");
     setStatus({ msg: connected ? "인쇄 중…" : `${TRANSPORT_KO[t]}로 연결 중…`, cls: "" });
     try {
       await printLabel(t, row, design, logoDataUrl);
-      setStatus({ msg: "인쇄했습니다.", cls: "ok" });
+      setStatus({
+        msg: gen === targetGen.current ? "인쇄했습니다." : `직전 라벨(${what})을 인쇄했습니다.`,
+        cls: "ok",
+      });
     } catch (e) {
       // 기기 선택 창을 닫은 것만 오류가 아니다 — 나머지는 메시지에 "cancel"이 들어 있어도 알린다.
       if (e instanceof PrintCancelledError) setStatus({ msg: "", cls: "" });
