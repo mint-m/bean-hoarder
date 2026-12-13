@@ -487,7 +487,7 @@ npx wrangler pages dev dist --binding INVITE_CODE=test \
 <h3 id="claude-d1-스키마"><a class="anchor" href="#claude-d1-스키마" aria-hidden="true">#</a>D1·스키마</h3>
 <ul>
 <li>필드는 지우지 않고 퇴역시킨다 — BEAN_FIELDS 항목·컬럼·CSV 키는 남기고 화면·자동 채우기·라벨에서만 뺀다.
-새 필드는 BEAN_FIELDS 맨 끝에 둔다.</li>
+옛 원두를 수정해 저장해도 퇴역 필드의 기존 값은 그대로 둔다. 새 필드는 BEAN_FIELDS 맨 끝에 둔다.</li>
 <li>D1 변경은 새 <code>migrate_*.sql</code>로(기존 파일 수정 금지) 하고 <code>db/schema.sql</code>에도 반영한다. 원격 적용이 끝난
 migrate 파일은 지운다 — <code>db/</code>에 남은 migrate 파일은 &quot;원격 미적용&quot;이라는 뜻이다.</li>
 </ul>
