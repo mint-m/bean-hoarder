@@ -10,6 +10,8 @@ interface Props {
   design: LabelDesign;
   setDesign: (updater: (d: LabelDesign) => LabelDesign) => void;
   form: FormState;
+  /** 켜져 있지만 자리가 모자라 지금 라벨에서 빠진 스펙 — 꺼진 것으로 보여 준다(숨김을 사용자가 알 수 있게) */
+  droppedSpecs: string[];
   logo: LogoState;
   setLogo: (l: LogoState) => void;
   logosMap: Record<string, string>;
@@ -187,15 +189,17 @@ export default function DesignCard(p: Props) {
       </div>
 
       <p className="hint" style={{ margin: "14px 0 10px" }}>
-        하단 스펙 칸 — ↑↓로 우선순위 변경, 자리가 부족하면 낮은 순위부터 숨겨집니다. 날짜는 항상 표시.
+        하단 스펙 칸 — ↑↓로 우선순위 변경, 자리가 부족하면 낮은 순위부터 꺼집니다. 날짜는 항상 표시.
       </p>
       <div className="toggles">
         {specOrder.map((key) => {
           const pool = SPEC_POOL.find(([k]) => k === key);
           if (!pool) return null;
           const label = pool[2];
-          const checked = design.specFields.includes(key);
+          const dropped = p.droppedSpecs.includes(key);
+          const checked = design.specFields.includes(key) && !dropped;
           const idx = design.specFields.indexOf(key);
+          const shownCount = design.specFields.length - p.droppedSpecs.length;
           return (
             <div className="spec-row" key={key}>
               <label>
@@ -204,14 +208,20 @@ export default function DesignCard(p: Props) {
                   checked={checked}
                   disabled={!hasVal(key)}
                   onChange={(e) => {
-                    setDesign((d) =>
-                      e.target.checked
-                        ? { ...d, specFields: insertByPriority(d.specFields, key) }
-                        : { ...d, specFields: d.specFields.filter((k) => k !== key) },
-                    );
+                    setDesign((d) => {
+                      if (!e.target.checked)
+                        return { ...d, specFields: d.specFields.filter((k) => k !== key) };
+                      if (!dropped) return { ...d, specFields: insertByPriority(d.specFields, key) };
+                      // 자리 부족으로 빠진 항목을 켜면 지금 보이는 것 중 가장 낮은 순위 자리로 올린다 —
+                      // 그 항목이 대신 빠진다.
+                      const rest = d.specFields.filter((k) => k !== key);
+                      rest.splice(Math.max(shownCount - 1, 0), 0, key);
+                      return { ...d, specFields: rest };
+                    });
                   }}
                 />{" "}
                 {label}
+                {dropped && <span className="hint"> · 자리 부족으로 꺼짐</span>}
               </label>
               <span className={`reorder-btns${checked ? "" : " hidden"}`}>
                 <button

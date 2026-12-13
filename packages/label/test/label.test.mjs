@@ -15,6 +15,7 @@ import {
   qrDotsFor,
   qrSizeMM,
   refitTextToFonts,
+  SIZE_DEFAULT_FIELDS,
   SIZE_SPECS,
   SPEC_POOL,
   SUB_POOL,
@@ -411,20 +412,33 @@ function qrRects(svg) {
   ].map((m) => ({ x: +m[1], y: +m[2], s: +m[3] }));
 }
 
-test("203dpi 기본 경로: 출력이 dpi 도입 전과 바이트 단위로 같다 (스냅샷)", () => {
-  // dpi 인자 도입 전(main 4df55c1)에 같은 입력으로 뽑은 SVG 해시.
-  const expected = {
-    "40x20 mono": "85f012eae0785724",
-    "40x20 color": "b4a8df145a4405c4",
-    "50x30 mono": "7717041ceb90f4f9",
-    "50x30 color": "2d6eb436da78176b",
-    "50x60 mono": "5c149a573b7d145e",
-    "50x60 color": "3d58ce106ebac48c",
+test("203dpi 기본 경로: QR은 dpi 도입 전과 바이트 단위로 같고, 기본값·dpi:203 명시도 같다 (스냅샷)", () => {
+  // QR 모듈 rect 해시 — dpi 인자 도입 전(main 4df55c1)과 같아야 한다. 인쇄된 라벨과 같은 QR이 나온다는 보증.
+  const qrExpected = {
+    "40x20": "6a4a70100e01c415",
+    "50x30": "e9ba03cf4c1d09b6",
+    "50x60": "b85fb0f2e0995659",
   };
+  // 전체 SVG 해시 — 실기기 피드백(#140: 헤드라인 크기 맞춤·KEY 폭·기본 표시 항목 전부 켬)으로 다시 뽑았다.
+  // 글자 배치를 일부러 바꿀 때만 갱신한다.
+  const expected = {
+    "40x20 mono": "153e76fafe2dc9a0",
+    "40x20 color": "d5596d70ffb9e4d2",
+    "50x30 mono": "6da675bb614dfd45",
+    "50x30 color": "acd9fbb28dcfef85",
+    "50x60 mono": "dc2f8fb6383f5f84",
+    "50x60 color": "d929f7fffaa7c282",
+  };
+  const qrOf = (svg) =>
+    [...svg.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="\3" fill="#000"\/>/g)]
+      .map((m) => m[0])
+      .join("");
   for (const [k, hash] of Object.entries(expected)) {
     const [size, colorMode] = k.split(" ");
     const d = { ...designFor(size), colorMode };
-    assert.equal(sha(buildLabelSVG(ROW, d).svg), hash, `${k} 기본값`);
+    const svg = buildLabelSVG(ROW, d).svg;
+    assert.equal(sha(qrOf(svg)), qrExpected[size], `${k} QR`);
+    assert.equal(sha(svg), hash, `${k} 기본값`);
     assert.equal(sha(buildLabelSVG(ROW, d, null, { dpi: 203 }).svg), hash, `${k} dpi:203 명시`);
   }
 });
@@ -538,4 +552,40 @@ test("refitTextToFonts: 폭을 잴 수 없으면(0) 원본 그대로", () => {
     refitTextToFonts(svg, () => 0),
     svg,
   );
+});
+
+// ── 실기기 피드백(#140) ─────────────────────────────────────
+test("헤드라인: 폭이 넘치면 말줄임 전에 최소 크기까지 줄여 전문을 싣는다", () => {
+  const row = { ...ROW, REGION: "Yirgacheffe" };
+  for (const dpi of [203, 300]) {
+    const { svg } = buildLabelSVG(row, designFor("40x20"), null, { dpi });
+    assert.match(svg, />ETHIOPIA Yirgacheffe</, `${dpi}dpi`);
+  }
+});
+
+test("헤드라인(카드형): 단어 중간에서 줄을 바꾸지 않는다", () => {
+  const { svg } = buildLabelSVG({ ...ROW, REGION: "Yirgacheffe" }, designFor("50x60"), null, { dpi: 300 });
+  assert.ok(!/>[^<]*Yirgac<|>heffe</.test(svg), "Yirgac / heffe로 쪼개지 않음");
+  assert.match(svg, />Yirgacheffe</);
+});
+
+test("KEY: 300dpi의 좁은 QR 아래에서도 잘리지 않는다", () => {
+  for (const size of Object.keys(SIZE_SPECS)) {
+    const { svg } = buildLabelSVG(ROW, designFor(size), null, { dpi: 300 });
+    assert.match(svg, />TEST26-001</, size);
+  }
+});
+
+test("기본 표시 항목은 전부 켜져 있고, 자리가 모자라 빠진 스펙은 droppedSpecs로 알린다", () => {
+  for (const size of Object.keys(SIZE_SPECS)) {
+    assert.deepEqual(
+      SIZE_DEFAULT_FIELDS[size].specFields,
+      SPEC_POOL.map(([k]) => k),
+    );
+  }
+  const { droppedSpecs } = buildLabelSVG(ROW, designFor("40x20"));
+  assert.ok(droppedSpecs.length > 0, "40×20에는 스펙 6개가 다 들어가지 않는다");
+  const present = designFor("40x20").specFields.filter((k) => ROW[k]);
+  assert.deepEqual(droppedSpecs, present.slice(-droppedSpecs.length), "값 있는 항목 중 낮은 순위부터");
+  assert.deepEqual(buildLabelSVG(ROW, designFor("50x60")).droppedSpecs, []);
 });

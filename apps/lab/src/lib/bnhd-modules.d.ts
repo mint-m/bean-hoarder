@@ -18,6 +18,7 @@ declare module "@bnhd/label" {
     }
   >;
   export const SIZE_DEFAULT_FIELDS: Record<string, { subFields: string[]; specFields: string[] }>;
+  export const LEGACY_DEFAULT_FIELDS: Record<string, { subFields: string[]; specFields: string[] }>;
   export interface LabelDesign {
     size: string;
     headlineSize: number;
@@ -33,7 +34,15 @@ declare module "@bnhd/label" {
     design?: LabelDesign,
     logoDataUrl?: string | null,
     opts?: { dpi?: number },
-  ): { svg: string; content: string; moduleCount: number; W: number; H: number };
+  ): {
+    svg: string;
+    content: string;
+    moduleCount: number;
+    W: number;
+    H: number;
+    /** 켜져 있지만 자리가 모자라 이번 라벨에서 빠진 스펙(우선순위 낮은 것부터) */
+    droppedSpecs: string[];
+  };
   export function dotPitch(dpi?: number): number;
   export function qrDotsFor(size: string, dpi?: number): number;
   export const QR_DOT_OPTIONS: number[];

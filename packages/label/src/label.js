@@ -190,7 +190,18 @@ export const SIZE_SPECS = {
 // (사용자가 직접 토글을 바꾼 뒤에는 사이즈를 바꿔도 이 기본값으로 되돌리지 않는다 — lab.js 참고)
 // 2순위(가공·품종)를 기본 노출하고, 사이즈가 커질수록 3순위(고도)까지 더한다.
 // 테이스팅 노트는 별도 토글 없이 값이 있으면 항상 표시된다(buildLabelSVG의 노트 예약 로직).
+// 기본은 전부 켠다 — 값 없는 항목은 랩이 걷어 내고, 자리가 모자라면 우선순위 낮은 스펙부터 빠진다
+// (buildLabelSVG의 droppedSpecs로 랩이 "자리 부족"을 보여 준다). 부제목은 최대 3개라 풀 앞 3개.
+const ALL_SUB = SUB_POOL.slice(0, 3).map(([k]) => k);
+const ALL_SPEC = SPEC_POOL.map(([k]) => k);
 export const SIZE_DEFAULT_FIELDS = {
+  "40x20": { subFields: ALL_SUB, specFields: ALL_SPEC },
+  "50x30": { subFields: ALL_SUB, specFields: ALL_SPEC },
+  "50x60": { subFields: ALL_SUB, specFields: ALL_SPEC },
+};
+
+/** 전부 켜기 전의 사이즈별 기본값 — 저장된 디자인이 이것과 같으면 손대지 않은 것으로 보고 새 기본값으로 올린다. */
+export const LEGACY_DEFAULT_FIELDS = {
   "40x20": { subFields: ["REGION"], specFields: ["NET_WEIGHT", "PROCESS"] },
   "50x30": { subFields: ["REGION"], specFields: ["NET_WEIGHT", "PROCESS", "VARIETY"] },
   "50x60": { subFields: ["REGION"], specFields: ["NET_WEIGHT", "PROCESS", "VARIETY", "ALTITUDE"] },
@@ -235,6 +246,13 @@ function fitText(text, size, factor, maxW) {
   return `${out.trimEnd()}…`;
 }
 
+// 한 줄 텍스트가 폭에 넘치면 min까지 글자 크기를 줄여 본다 — 그래도 넘칠 때만 fitText가 말줄임한다.
+function fitSize(text, size, min, factor, maxW) {
+  const need = textUnits(text) * factor;
+  if (!need || need * size <= maxW) return size;
+  return Math.max(min, Math.floor((maxW / need) * 100) / 100);
+}
+
 // 폭 예산에 맞춰 최대 maxLines줄로 나누고, 마지막 줄이 넘치면 말줄임.
 function wrapN(text, size, factor, maxW, maxLines) {
   const unitW = size * factor;
@@ -258,7 +276,8 @@ function wrapN(text, size, factor, maxW, maxLines) {
         break;
       }
     }
-    if (lastSpace > cut * 0.55) cut = lastSpace;
+    // 단어 중간에서 끊지 않는다 — 공백이 있으면 그 자리에서(한 단어가 한 줄보다 길 때만 글자 단위로).
+    if (lastSpace > 0) cut = lastSpace;
     if (cut <= 0) cut = 1;
     lines.push(chars.slice(0, cut).join("").trim());
     rest = chars.slice(cut).join("").trim();
@@ -417,7 +436,11 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
     yCur = hy - headlineSize * 1.15 + S.infoLH + 0.9;
   } else {
     els.push(
-      textEl(S.margin, S.headY, origin, headlineSize, { factor: 0.68, maxW: headMax, weight: "bold" }),
+      textEl(S.margin, S.headY, origin, fitSize(origin, headlineSize, S.headline.min, 0.68, headMax), {
+        factor: 0.68,
+        maxW: headMax,
+        weight: "bold",
+      }),
     );
     yCur = S.infoStart;
   }
@@ -588,14 +611,16 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
   els.push(
     textEl(QR_X + QR_SIZE / 2, QR_Y + QR_SIZE + S.keyGap, key, S.keySize, {
       factor: 0.55,
-      maxW: QR_SIZE + 1.0,
+      // QR 폭보다 조금 넓게 허용한다 — 300dpi QR(약 8.5mm)은 KEY 10자보다 좁아 KEY가 잘렸다.
+      maxW: QR_SIZE + 2 * Math.min(S.quiet, S.margin),
       font: MONO,
       anchor: "middle",
     }),
   );
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}mm" height="${H}mm" viewBox="0 0 ${W} ${H}">\n<rect width="${W}" height="${H}" fill="#fff"/>\n${els.filter(Boolean).join("\n")}\n</svg>`;
-  return { svg, content, moduleCount: n, W, H };
+  const droppedSpecs = allSpecs.slice(specList.length).map(([f]) => f);
+  return { svg, content, moduleCount: n, W, H, droppedSpecs };
 }
 
 // ── QR 단독 (라벨 없이 QR만) ──────────────────────────────────

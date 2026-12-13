@@ -2,6 +2,7 @@
 import {
   DEFAULT_DESIGN,
   type LabelDesign,
+  LEGACY_DEFAULT_FIELDS,
   SIZE_DEFAULT_FIELDS,
   SIZE_SPECS,
   SPEC_POOL,
@@ -29,6 +30,14 @@ export function loadDesign(): LabelDesign {
     if (Array.isArray(saved.specFields))
       d.specFields = saved.specFields.filter((k: string) => specKeys.includes(k)).slice(0, 8);
     if (typeof saved.showLogo === "boolean") d.showLogo = saved.showLogo;
+    // 예전 기본값(대부분 꺼짐) 그대로 저장된 디자인은 손대지 않은 것이다 — 지금 기본값(전부 켬)으로 올린다.
+    // 값 없는 항목은 화면에 들어올 때 pruneSelections가 걷어 낸다.
+    const legacy = LEGACY_DEFAULT_FIELDS[d.size];
+    const now = SIZE_DEFAULT_FIELDS[d.size];
+    if (legacy && now) {
+      if (sameFieldSet(d.subFields, legacy.subFields)) d.subFields = [...now.subFields];
+      if (sameFieldSet(d.specFields, legacy.specFields)) d.specFields = [...now.specFields];
+    }
   } catch (_e) {
     /* 손상된 저장값은 기본값으로 */
   }

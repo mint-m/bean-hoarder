@@ -935,6 +935,7 @@ export default function Workspace({
             design={design}
             setDesign={setDesign}
             form={labelForm}
+            droppedSpecs={label.droppedSpecs}
             logo={logo}
             setLogo={setLogo}
             logosMap={logosMap}
