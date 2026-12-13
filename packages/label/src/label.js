@@ -117,9 +117,9 @@ export const SIZE_SPECS = {
     infoStart: 8.4,
     infoLH: 1.9,
     infoSize: 1.55,
-    divOffset: 0.55,
+    divOffset: 0.75,
     divMin: 7.4,
-    specTopOff: 1.95,
+    specTopOff: 1.75,
     specLH: 2.4,
     specLabelSize: 1.5,
     specLabelW: 3.4,
@@ -155,9 +155,9 @@ export const SIZE_SPECS = {
     infoStart: 9.6,
     infoLH: 2.05,
     infoSize: 1.7,
-    divOffset: 0.7,
+    divOffset: 0.9,
     divMin: 8.8,
-    specTopOff: 2.5,
+    specTopOff: 2.0,
     specLH: 3.0,
     specLabelSize: 1.6,
     specLabelW: 4.2,
@@ -192,7 +192,7 @@ export const SIZE_SPECS = {
     headMaxLines: 2,
     infoLH: 2.6,
     infoSize: 2.0,
-    divOffset: 0.8,
+    divOffset: 1.15,
     specTopOff: 3.0,
     specLH: 4.2,
     specLabelSize: 1.8,
@@ -299,8 +299,9 @@ function wrapN(text, size, factor, maxW, maxLines) {
     // 단어 중간에서 끊지 않는다 — 공백이 있으면 그 자리에서(한 단어가 한 줄보다 길 때만 글자 단위로).
     if (lastSpace > 0) cut = lastSpace;
     if (cut <= 0) cut = 1;
-    lines.push(chars.slice(0, cut).join("").trim());
-    rest = chars.slice(cut).join("").trim();
+    // 구분점(·)은 줄 끝에 남기지도, 다음 줄 첫머리에 끌고 가지도 않는다.
+    lines.push(chars.slice(0, cut).join("").trim().replace(/\s*·$/, ""));
+    rest = chars.slice(cut).join("").trim().replace(/^·\s*/, "");
   }
   return lines;
 }
@@ -345,9 +346,24 @@ function textEl(x, y, text, size, opts) {
   return `<text ${attrs}>${esc(fitted)}</text>`;
 }
 
+// 항목 라벨(NET·PROC·RSTD…) — 값과 위계를 가르려고 글꼴부터 다르게 둔다: 라벨은 좁은 산세리프 Medium
+// 마이크로 캡스(자간), 값은 굵은 고정폭. 굵기 300은 랩이 Medium 파일에 매핑한다(label-fonts.ts) — 감열에서
+// 너무 가늘게 빠지지 않는 가장 가벼운 단계다.
+const LABEL_WEIGHT = "300";
+function labelEl(x, y, label, S, ink, maxW = S.specLabelW) {
+  return textEl(x, y, label, S.specLabelSize, {
+    factor: 0.5,
+    maxW,
+    font: SANS,
+    weight: LABEL_WEIGHT,
+    spacing: 0.1,
+    fill: ink,
+  });
+}
+
 function specCell(S, x, y, label, value, size, ink) {
   return (
-    textEl(x, y, label, S.specLabelSize, { factor: 0.55, maxW: S.specLabelW, font: MONO, fill: ink }) +
+    labelEl(x, y, label, S, ink) +
     textEl(x + S.specGapX, y, value, size, { factor: 0.55, maxW: S.specValueMax, font: MONO, weight: "bold" })
   );
 }
@@ -546,15 +562,7 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
     } else if (row.lines) {
       const [f] = row.items[0];
       row.lines.forEach((line, i) => {
-        if (i === 0)
-          els.push(
-            textEl(colX[0], rowY, labelOf(f), S.specLabelSize, {
-              factor: 0.55,
-              maxW: S.specLabelW,
-              font: MONO,
-              fill: INK,
-            }),
-          );
+        if (i === 0) els.push(labelEl(colX[0], rowY, labelOf(f), S, INK));
         els.push(
           textEl(colX[0] + S.specGapX, rowY + i * S.specLH, line, specValueSize, {
             factor: 0.55,
@@ -599,10 +607,8 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
         ["PKGD", pkgd],
       ].forEach(([label, value], i) => {
         if (i > 0) dx += pairGap;
-        els.push(
-          textEl(dx, dateY, label, S.specLabelSize, { factor: 0.55, maxW: 12, font: MONO, fill: INK }),
-        );
-        dx += textUnits(label) * S.specLabelSize * 0.55 + tightGap;
+        els.push(labelEl(dx, dateY, label, S, INK, 12));
+        dx += textUnits(label) * (S.specLabelSize * 0.5 + 0.1) + tightGap;
         els.push(
           textEl(dx, dateY, value, specValueSize, { factor: 0.55, maxW: 14, font: MONO, weight: "bold" }),
         );

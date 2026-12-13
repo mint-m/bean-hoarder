@@ -422,15 +422,15 @@ test("203dpi 기본 경로: QR은 dpi 도입 전과 바이트 단위로 같고, 
     "50x30": "e9ba03cf4c1d09b6",
     "50x60": "b85fb0f2e0995659",
   };
-  // 전체 SVG 해시 — 실기기 피드백(#140: 헤드라인 크기 맞춤·KEY 폭·기본 표시 항목 전부 켬·라벨 글꼴)으로 다시 뽑았다.
+  // 전체 SVG 해시 — 실기기 피드백(#140: 헤드라인 크기 맞춤·KEY 폭·기본 표시 항목 전부 켬·라벨 글꼴·항목 라벨 위계·간격)으로 다시 뽑았다.
   // 글자 배치를 일부러 바꿀 때만 갱신한다.
   const expected = {
-    "40x20 mono": "2b4343478a2c17b8",
-    "40x20 color": "b50a0cbd7ea85c2b",
-    "50x30 mono": "275061b47841e476",
-    "50x30 color": "07d2fd1b4474d174",
-    "50x60 mono": "6cb5b6b9a18e21cc",
-    "50x60 color": "7fdc0b9d681905e8",
+    "40x20 mono": "3fb56c3ccb222563",
+    "40x20 color": "b7278c1f9360086e",
+    "50x30 mono": "a44be30ebea5d0b9",
+    "50x30 color": "6e05e9fc09a1cfb5",
+    "50x60 mono": "dd22f81cbf6c4513",
+    "50x60 color": "eee2cc55e2ef9e94",
   };
   const qrOf = (svg) =>
     [...svg.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="\3" fill="#000"\/>/g)]
@@ -609,4 +609,22 @@ test("라벨 글꼴: 텍스트는 내장 글꼴을 먼저 찾고 시스템 글�
     assert.match(m[1], new RegExp(`^'(${LABEL_FONT_SANS}|${LABEL_FONT_MONO})'`));
   }
   assert.ok(!svg.includes('font-style="italic"'));
+});
+
+test("항목 라벨은 값과 다른 글꼴·굵기다 — 라벨은 산세리프 가벼운 굵기, 값은 굵은 고정폭", () => {
+  const { svg } = buildLabelSVG(ROW, designFor("50x30"));
+  const net = /<text [^>]*>NET<\/text>/.exec(svg)?.[0] ?? "";
+  assert.ok(net.includes(`font-family="'${LABEL_FONT_SANS}'`), "라벨은 산세리프");
+  assert.match(net, /font-weight="300"/);
+  assert.match(
+    svg,
+    /<text [^>]*font-family="'[^']*Mono[^>]*font-weight="bold"[^>]*>Washed</,
+    "값은 굵은 고정폭",
+  );
+});
+
+test("헤드라인 줄바꿈은 구분점(·)을 줄 첫머리로 끌고 가지 않는다", () => {
+  const row = { ...ROW, ORIGIN: "COLOMBIA", REGION: "", PRODUCER: "Elias Roa", LOT: "La Cabaña" };
+  const { svg } = buildLabelSVG(row, designFor("50x60"), null, { dpi: 300 });
+  assert.ok(!/>·/.test(svg), "줄 첫머리 구분점 없음");
 });
