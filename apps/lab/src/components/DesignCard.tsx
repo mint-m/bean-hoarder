@@ -171,7 +171,7 @@ export default function DesignCard(p: Props) {
           <label key={key}>
             <input
               type="checkbox"
-              checked={design.subFields.includes(key)}
+              checked={hasVal(key) && design.subFields.includes(key)}
               disabled={!hasVal(key)}
               onChange={(e) => {
                 setDesign((d) => {
@@ -197,9 +197,10 @@ export default function DesignCard(p: Props) {
           if (!pool) return null;
           const label = pool[2];
           const dropped = p.droppedSpecs.includes(key);
-          const checked = design.specFields.includes(key) && !dropped;
+          const checked = hasVal(key) && design.specFields.includes(key) && !dropped;
           const idx = design.specFields.indexOf(key);
-          const shownCount = design.specFields.length - p.droppedSpecs.length;
+          // 지금 라벨에 실제로 찍히는 항목 중 가장 낮은 순위 — 값 없는 항목은 세지 않는다
+          const lastShown = design.specFields.filter((k) => hasVal(k) && !p.droppedSpecs.includes(k)).at(-1);
           return (
             <div className="spec-row" key={key}>
               <label>
@@ -215,7 +216,8 @@ export default function DesignCard(p: Props) {
                       // 자리 부족으로 빠진 항목을 켜면 지금 보이는 것 중 가장 낮은 순위 자리로 올린다 —
                       // 그 항목이 대신 빠진다.
                       const rest = d.specFields.filter((k) => k !== key);
-                      rest.splice(Math.max(shownCount - 1, 0), 0, key);
+                      const at = lastShown ? rest.indexOf(lastShown) : 0;
+                      rest.splice(Math.max(at, 0), 0, key);
                       return { ...d, specFields: rest };
                     });
                   }}

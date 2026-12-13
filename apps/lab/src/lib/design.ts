@@ -9,6 +9,9 @@ import {
   SUB_POOL,
 } from "@bnhd/label";
 
+/** 저장 형식 버전 — 2: 표시 항목 기본값을 전부 켬으로 바꾼 뒤(#140). 그 전 저장값만 옛 기본값을 승격한다 */
+const DESIGN_VERSION = 2;
+
 export function loadDesign(): LabelDesign {
   const d = structuredClone(DEFAULT_DESIGN);
   try {
@@ -32,9 +35,10 @@ export function loadDesign(): LabelDesign {
     if (typeof saved.showLogo === "boolean") d.showLogo = saved.showLogo;
     // 예전 기본값(대부분 꺼짐) 그대로 저장된 디자인은 손대지 않은 것이다 — 지금 기본값(전부 켬)으로 올린다.
     // 값 없는 항목은 화면에 들어올 때 pruneSelections가 걷어 낸다.
+    // 버전 표식(v)이 없는 옛 저장값에만 한 번 적용한다 — 지금 같은 조합을 일부러 고른 사용자를 되돌리지 않게.
     const legacy = LEGACY_DEFAULT_FIELDS[d.size];
     const now = SIZE_DEFAULT_FIELDS[d.size];
-    if (legacy && now) {
+    if ((saved.v ?? 1) < DESIGN_VERSION && legacy && now) {
       if (sameFieldSet(d.subFields, legacy.subFields)) d.subFields = [...now.subFields];
       if (sameFieldSet(d.specFields, legacy.specFields)) d.specFields = [...now.specFields];
     }
@@ -45,7 +49,7 @@ export function loadDesign(): LabelDesign {
 }
 
 export function saveDesign(design: LabelDesign): void {
-  localStorage.setItem("bh_design", JSON.stringify(design));
+  localStorage.setItem("bh_design", JSON.stringify({ ...design, v: DESIGN_VERSION }));
 }
 
 /** design.specFields 우선순위(SPEC_POOL 순서) 자리에 새 항목을 끼워 넣는다 */
