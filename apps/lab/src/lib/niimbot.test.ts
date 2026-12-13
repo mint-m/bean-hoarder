@@ -70,3 +70,9 @@ test("선택 창 취소만 취소로 본다 — 같은 NotFoundError라도 다�
   expect(isChooserCancel(new Error("Print job cancelled"))).toBe(false);
   expect(isChooserCancel(null)).toBe(false);
 });
+
+test("흑백 변환: 가는 글자의 옅은 회색(180)도 검게 — 획이 끊기지 않게 문턱을 높게 둔다", () => {
+  const img = px(180, 180, 180, 255, 230, 230, 230, 255);
+  toMonochrome(img);
+  expect([...img.data]).toEqual([0, 0, 0, 255, 255, 255, 255, 255]);
+});

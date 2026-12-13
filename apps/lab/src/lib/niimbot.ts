@@ -49,8 +49,11 @@ export function printSupport(): { usb: boolean; bluetooth: boolean; reason: stri
 /**
  * 캔버스 픽셀을 순수 흑/백으로 만든다(제자리). 인코더는 흰색(0xffffff)이 아닌 픽셀을 전부 검게 찍으므로
  * 안티앨리어싱 회색을 그대로 보내면 글자가 번진다. 투명은 흰 바탕으로 본다.
+ * 문턱을 중간(128)보다 높게(200) 둔다 — 1.2mm KEY·스펙 라벨 같은 가는 고정폭 글자는 획이 1px 남짓이라
+ * 대부분 회색으로 그려지는데, 128이면 그 회색이 흰색으로 떨어져 획이 끊긴다(실기기에서 KEY가 안 읽혔다).
  */
-export function toMonochrome(image: { data: Uint8ClampedArray }, threshold = 128): void {
+export const MONO_THRESHOLD = 200;
+export function toMonochrome(image: { data: Uint8ClampedArray }, threshold = MONO_THRESHOLD): void {
   const d = image.data;
   for (let i = 0; i < d.length; i += 4) {
     const a = (d[i + 3] ?? 255) / 255;
