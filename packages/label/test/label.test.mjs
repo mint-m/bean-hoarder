@@ -11,6 +11,8 @@ import {
   canvasGeometry,
   DEFAULT_DESIGN,
   dotPitch,
+  LABEL_FONT_MONO,
+  LABEL_FONT_SANS,
   QR_DOT_OPTIONS,
   qrDotsFor,
   qrSizeMM,
@@ -19,6 +21,7 @@ import {
   SIZE_SPECS,
   SPEC_POOL,
   SUB_POOL,
+  withEmbeddedFonts,
 } from "@bnhd/label";
 import { test } from "vitest";
 
@@ -318,7 +321,8 @@ test("노트: 스펙 그리드가 짧게 끝나도 노트는 본문 최하단(�
   d.specFields = ["PROCESS"]; // 스펙 한 줄만 → 그 아래 여백이 넉넉히 남음
   const { svg } = buildLabelSVG(ROW, d);
   const S = SIZE_SPECS["50x30"];
-  const note = /<text x="[\d.]+" y="([\d.]+)"[^>]*font-style="italic"[^>]*>/.exec(svg);
+  // 노트는 이탤릭을 쓰지 않으므로(감열 시인성) 내용으로 찾는다
+  const note = /<text x="[\d.]+" y="([\d.]+)"[^>]*>Jasmine/.exec(svg);
   assert.ok(note, "노트가 인쇄됨");
   assert.ok(+note[1] > S.H * 0.7, `노트가 하단(날짜 바로 위)에 위치 (y=${note[1]})`);
 });
@@ -335,8 +339,7 @@ test("노트 우선: 스펙이 공간을 다 채워도 노트(2순위)는 보장
     TASTING_NOTE: "Jasmine, Bergamot",
   });
   const { svg } = buildLabelSVG(row, d);
-  assert.ok(/font-style="italic"/.test(svg), "공간이 빡빡해도 노트는 항상 표시된다");
-  assert.ok(svg.includes("Jasmine"), "노트 내용이 라벨에 존재");
+  assert.ok(/<text [^>]*>Jasmine, Bergamot</.test(svg), "공간이 빡빡해도 노트는 항상 표시된다");
 });
 
 // ── QR 단독(buildQrSVG) ──────────────────────────────────────
@@ -419,15 +422,15 @@ test("203dpi 기본 경로: QR은 dpi 도입 전과 바이트 단위로 같고, 
     "50x30": "e9ba03cf4c1d09b6",
     "50x60": "b85fb0f2e0995659",
   };
-  // 전체 SVG 해시 — 실기기 피드백(#140: 헤드라인 크기 맞춤·KEY 폭·기본 표시 항목 전부 켬)으로 다시 뽑았다.
+  // 전체 SVG 해시 — 실기기 피드백(#140: 헤드라인 크기 맞춤·KEY 폭·기본 표시 항목 전부 켬·라벨 글꼴)으로 다시 뽑았다.
   // 글자 배치를 일부러 바꿀 때만 갱신한다.
   const expected = {
-    "40x20 mono": "153e76fafe2dc9a0",
-    "40x20 color": "d5596d70ffb9e4d2",
-    "50x30 mono": "6da675bb614dfd45",
-    "50x30 color": "acd9fbb28dcfef85",
-    "50x60 mono": "dc2f8fb6383f5f84",
-    "50x60 color": "d929f7fffaa7c282",
+    "40x20 mono": "2b4343478a2c17b8",
+    "40x20 color": "b50a0cbd7ea85c2b",
+    "50x30 mono": "275061b47841e476",
+    "50x30 color": "07d2fd1b4474d174",
+    "50x60 mono": "6cb5b6b9a18e21cc",
+    "50x60 color": "7fdc0b9d681905e8",
   };
   const qrOf = (svg) =>
     [...svg.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="\3" fill="#000"\/>/g)]
@@ -588,4 +591,22 @@ test("기본 표시 항목은 전부 켜져 있고, 자리가 모자라 빠진 �
   const present = designFor("40x20").specFields.filter((k) => ROW[k]);
   assert.deepEqual(droppedSpecs, present.slice(-droppedSpecs.length), "값 있는 항목 중 낮은 순위부터");
   assert.deepEqual(buildLabelSVG(ROW, designFor("50x60")).droppedSpecs, []);
+});
+
+test("withEmbeddedFonts: <svg> 바로 뒤에 @font-face를 심고, CSS가 없으면 원본 그대로", () => {
+  const { svg } = buildLabelSVG(ROW, designFor("40x20"));
+  assert.equal(withEmbeddedFonts(svg, ""), svg);
+  const css = "@font-face{font-family:'X';src:url(data:font/woff2;base64,AA==)}";
+  const out = withEmbeddedFonts(svg, css);
+  assert.match(out, /^<svg [^>]*>\n<style>@font-face/);
+  assert.equal(out.replace(`\n<style>${css}</style>`, ""), svg);
+});
+
+test("라벨 글꼴: 텍스트는 내장 글꼴을 먼저 찾고 시스템 글꼴로 내려간다, 노트는 이탤릭이 아니다", () => {
+  const { svg } = buildLabelSVG(ROW, designFor("50x30"));
+  assert.ok(!svg.includes("Courier"), "가는 세리프 대체 글꼴을 쓰지 않는다");
+  for (const m of svg.matchAll(/font-family="([^"]*)"/g)) {
+    assert.match(m[1], new RegExp(`^'(${LABEL_FONT_SANS}|${LABEL_FONT_MONO})'`));
+  }
+  assert.ok(!svg.includes('font-style="italic"'));
 });

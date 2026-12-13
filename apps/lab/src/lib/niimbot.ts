@@ -4,8 +4,16 @@
 // 기종 차이는 연결된 기기의 메타데이터(dpi·출력 방향·헤드 폭)로만 흡수한다 — 모델 이름으로 분기하지 않는다.
 // 사용자가 만질 설정은 두지 않는다 — 흑백 강제, 용지(다이컷 WithGaps), 농도(기기 기본값)는 여기서 정한다.
 // niimbluelib은 버튼을 누를 때 dynamic import로 불러온다(랩 초기 번들에 넣지 않는다).
-import { buildLabelSVG, type LabelDesign, refitTextToFonts, renderCanvas, verifyQrPixels } from "@bnhd/label";
+import {
+  buildLabelSVG,
+  type LabelDesign,
+  refitTextToFonts,
+  renderCanvas,
+  verifyQrPixels,
+  withEmbeddedFonts,
+} from "@bnhd/label";
 import type { NiimbotAbstractClient } from "@mmote/niimbluelib";
+import { loadLabelFonts } from "./label-fonts";
 
 export type Transport = "usb" | "bluetooth";
 
@@ -236,7 +244,12 @@ export async function rasterizeForPrint(
     dpi,
   });
   // 이 기기의 실제 글꼴 폭으로 다시 맞춘다 — 추정 폭(textLength) 강제는 대체 글꼴에서 글자를 찌그러뜨린다.
-  const { canvas, ctx, pxW, pxH } = await renderCanvas(refitTextToFonts(svg, measureText), dpi);
+  // 라벨 글꼴을 먼저 싣는다 — 폭 측정과 래스터화가 같은 글꼴을 봐야 맞춘 폭이 맞는다.
+  const fontCss = await loadLabelFonts();
+  const { canvas, ctx, pxW, pxH } = await renderCanvas(
+    withEmbeddedFonts(refitTextToFonts(svg, measureText), fontCss),
+    dpi,
+  );
   const image = ctx.getImageData(0, 0, pxW, pxH);
   toMonochrome(image);
   ctx.putImageData(image, 0, 0);

@@ -15,8 +15,28 @@ import qrcode from "qrcode-generator";
 
 export const BASE_URL = "HTTPS://BNHD.PAGES.DEV";
 
-const SANS = "Arial, Helvetica, sans-serif";
-const MONO = "Consolas, 'Courier New', monospace";
+// 라벨 글꼴 — 감열 인쇄 시인성을 위해 오픈 글꼴(IBM Plex Sans Condensed·Mono, OFL)을 쓴다.
+// 이 모듈은 글꼴 파일을 모른다: 랩이 같은 이름으로 FontFace를 등록하고(미리보기·폭 측정), 래스터화·내려받기
+// 직전에 withEmbeddedFonts로 SVG에 심는다(<img>로 그리는 SVG는 문서 글꼴을 못 본다).
+// 글꼴이 없으면(테스트·다른 환경) 뒤의 시스템 글꼴로 내려간다. 예전 Consolas→Courier New 대체는 Mac에서
+// 가는 세리프가 돼 실기기 인쇄에서 KEY가 읽히지 않았다.
+// 헤드라인 폭 추정 계수(글자 크기 대비 평균 글자 폭) — 좁은 라벨 글꼴(Plex Sans Condensed Bold) 기준.
+// 실제 폭은 인쇄 직전 refitTextToFonts가 그 기기 글꼴로 다시 재서 넘치면 줄이므로, 추정은 약간 넉넉하면 된다.
+const HEAD_FACTOR = 0.52;
+export const LABEL_FONT_SANS = "BNHD Label Sans";
+export const LABEL_FONT_MONO = "BNHD Label Mono";
+const SANS = `'${LABEL_FONT_SANS}', 'Arial Narrow', Arial, Helvetica, sans-serif`;
+const MONO = `'${LABEL_FONT_MONO}', Menlo, Consolas, monospace`;
+
+/**
+ * SVG에 @font-face CSS를 심는다 — <img>·파일로 열 때도 같은 글꼴로 그려지게.
+ * @param {string} svg buildLabelSVG 결과
+ * @param {string} fontCss data: URL을 담은 @font-face 규칙들. 비어 있으면 원본 그대로
+ */
+export function withEmbeddedFonts(svg, fontCss) {
+  if (!fontCss) return svg;
+  return svg.replace(/(<svg [^>]*>)/, `$1\n<style>${fontCss}</style>`);
+}
 const _QUIET = 1.3;
 
 // 감열 라벨 프린터(203dpi) 도트 피치 ≈ 0.12512mm. 렌더 캔버스가 mm→px 반올림되므로
@@ -83,7 +103,7 @@ export const SIZE_SPECS = {
     qrDots: 3,
     qrRightGap: 1.3,
     qrY: 8.4,
-    keySize: 1.2,
+    keySize: 1.5,
     keyGap: 1.7,
     // 40×20은 물리적으로 가장 작아 감열(203dpi) 인쇄 시 가독성이 관건 — 표시 정보량을 줄이더라도
     // 글자를 키운다. 자세한 정보는 QR로 확인하고, 라벨엔 핵심(산지·부제목·날짜)만 크게 싣는다.
@@ -101,12 +121,12 @@ export const SIZE_SPECS = {
     divMin: 7.4,
     specTopOff: 1.95,
     specLH: 2.4,
-    specLabelSize: 1.3,
+    specLabelSize: 1.5,
     specLabelW: 3.4,
     specGapX: 3.8,
     specValueMax: 9.0,
     col2: 12.8,
-    noteSize: 1.45,
+    noteSize: 1.6,
     noteGapSpec: 1.9,
     noteGapDiv: 1.7,
     bottom: 19.4,
@@ -123,7 +143,7 @@ export const SIZE_SPECS = {
     qrDots: 3,
     qrRightGap: 1.6,
     qrY: 18.0,
-    keySize: 1.5,
+    keySize: 1.8,
     keyGap: 2.0,
     headline: { def: 3.6, min: 2.8, max: 4.6 },
     specVal: { def: 2.1, min: 1.7, max: 2.6 },
@@ -139,12 +159,12 @@ export const SIZE_SPECS = {
     divMin: 8.8,
     specTopOff: 2.5,
     specLH: 3.0,
-    specLabelSize: 1.35,
+    specLabelSize: 1.6,
     specLabelW: 4.2,
     specGapX: 4.6,
     specValueMax: 12.0,
     col2: 16.5,
-    noteSize: 1.65,
+    noteSize: 1.8,
     noteGapSpec: 2.3,
     noteGapDiv: 2.1,
     bottom: 29.0,
@@ -160,10 +180,10 @@ export const SIZE_SPECS = {
     quiet: 1.8,
     qrDots: 3,
     qrY: 46.75,
-    keySize: 1.8,
+    keySize: 2.1,
     keyGap: 2.2,
     headline: { def: 4.4, min: 3.4, max: 5.4 },
-    specVal: { def: 2.3, min: 1.8, max: 3.0 },
+    specVal: { def: 2.6, min: 1.8, max: 3.0 },
     roasterySize: 2.3,
     roasteryY: 5.0,
     dotR: 0.58,
@@ -174,12 +194,12 @@ export const SIZE_SPECS = {
     infoSize: 2.0,
     divOffset: 0.8,
     specTopOff: 3.0,
-    specLH: 3.8,
-    specLabelSize: 1.5,
+    specLH: 4.2,
+    specLabelSize: 1.8,
     specLabelW: 5.0,
     specGapX: 5.6,
     specValueMax: 15.5,
-    noteSize: 2.0,
+    noteSize: 2.1,
     noteGapSpec: 2.8,
     noteGapDiv: 2.4,
     logoBox: [39.6, 2.0, 8.0, 6.5],
@@ -427,17 +447,19 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
   // Yirgacheffe·La Cabaña 같은 고유명사의 결을 뭉갠다. 로스터리·KEY는 마이크로 캡스라 그대로 둔다.
   const origin = buildHeadline(row);
   if (portrait) {
-    const headLines = wrapN(origin, headlineSize, 0.68, headMax, S.headMaxLines || 2);
+    const headLines = wrapN(origin, headlineSize, HEAD_FACTOR, headMax, S.headMaxLines || 2);
     let hy = S.headY;
     for (const line of headLines) {
-      els.push(textEl(S.margin, hy, line, headlineSize, { factor: 0.68, maxW: headMax, weight: "bold" }));
+      els.push(
+        textEl(S.margin, hy, line, headlineSize, { factor: HEAD_FACTOR, maxW: headMax, weight: "bold" }),
+      );
       hy += headlineSize * 1.15;
     }
     yCur = hy - headlineSize * 1.15 + S.infoLH + 0.9;
   } else {
     els.push(
-      textEl(S.margin, S.headY, origin, fitSize(origin, headlineSize, S.headline.min, 0.68, headMax), {
-        factor: 0.68,
+      textEl(S.margin, S.headY, origin, fitSize(origin, headlineSize, S.headline.min, HEAD_FACTOR, headMax), {
+        factor: HEAD_FACTOR,
         maxW: headMax,
         weight: "bold",
       }),
@@ -553,10 +575,7 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
   // 않고 날짜 바로 위에 자리잡는다. 위에서 노트 한 줄을 예약해 뒀으므로 스펙과 겹치지 않는다(항상 표시).
   if (hasNote) {
     const line = fitNoteLine(g("TASTING_NOTE"), S.noteSize, 0.5, TEXT_MAX);
-    if (line)
-      els.push(
-        textEl(S.margin, CONTENT_BOTTOM, line, S.noteSize, { factor: 0.5, maxW: TEXT_MAX, style: "italic" }),
-      );
+    if (line) els.push(textEl(S.margin, CONTENT_BOTTOM, line, S.noteSize, { factor: 0.5, maxW: TEXT_MAX }));
   }
 
   // 세로형: QR 스텁 구획을 절취선으로 표시 (보딩패스의 티켓 스텁)

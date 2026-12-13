@@ -5,10 +5,11 @@
 // 소분 용량(NET, 필수)과 소분일(PKGD, 기본값 오늘)은 DB가 아니라 이 인쇄 화면에서만 입력한다(#112) —
 // 같은 원두(KEY)로 용량만 바꿔 여러 장 바로 출력할 수 있게. Niimbot 직접 인쇄가 주 버튼이고(#140)
 // PNG/SVG 다운로드가 그 뒤, 세부 옵션은 children(DesignCard).
-import { type LabelDesign, renderPngBlob, SIZE_SPECS } from "@bnhd/label";
-import type { ReactNode } from "react";
+import { type LabelDesign, renderPngBlob, SIZE_SPECS, withEmbeddedFonts } from "@bnhd/label";
+import { type ReactNode, useEffect } from "react";
 import { designForSize } from "../lib/design";
 import { download } from "../lib/format";
+import { loadLabelFonts } from "../lib/label-fonts";
 import { CHIP_LIMIT, packageDateChips, WEIGHT_OPTIONS } from "../lib/suggest";
 import type { FormState } from "../types";
 import { Field, SuggestChips } from "./FormBits";
@@ -37,6 +38,11 @@ interface Props {
 
 export default function LabelPanel(p: Props) {
   const hasWeight = !!p.printWeight.trim();
+  // 미리보기가 인쇄와 같은 글꼴로 보이게 — 실리면 브라우저가 알아서 다시 그린다.
+  useEffect(() => {
+    void loadLabelFonts();
+  }, []);
+  const svgWithFonts = async () => withEmbeddedFonts(p.label.svg, await loadLabelFonts());
 
   function selectSize(key: string) {
     p.setDesign((d) => designForSize(d, key));
@@ -116,7 +122,7 @@ export default function LabelPanel(p: Props) {
           type="button"
           disabled={!hasWeight}
           onClick={async () =>
-            download(`${p.currentKey}_${p.design.size}.png`, await renderPngBlob(p.label.svg, 203))
+            download(`${p.currentKey}_${p.design.size}.png`, await renderPngBlob(await svgWithFonts(), 203))
           }
         >
           PNG 내려받기
@@ -125,7 +131,10 @@ export default function LabelPanel(p: Props) {
           type="button"
           disabled={!hasWeight}
           onClick={async () =>
-            download(`${p.currentKey}_${p.design.size}_고해상도.png`, await renderPngBlob(p.label.svg, 320))
+            download(
+              `${p.currentKey}_${p.design.size}_고해상도.png`,
+              await renderPngBlob(await svgWithFonts(), 320),
+            )
           }
         >
           PNG (고해상도)
@@ -133,10 +142,10 @@ export default function LabelPanel(p: Props) {
         <button
           type="button"
           disabled={!hasWeight}
-          onClick={() =>
+          onClick={async () =>
             download(
               `${p.currentKey}_${p.design.size}.svg`,
-              new Blob([p.label.svg], { type: "image/svg+xml" }),
+              new Blob([await svgWithFonts()], { type: "image/svg+xml" }),
             )
           }
         >

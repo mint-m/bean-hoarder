@@ -18,6 +18,9 @@ declare module "@bnhd/label" {
     }
   >;
   export const SIZE_DEFAULT_FIELDS: Record<string, { subFields: string[]; specFields: string[] }>;
+  export const LABEL_FONT_SANS: string;
+  export const LABEL_FONT_MONO: string;
+  export function withEmbeddedFonts(svg: string, fontCss: string): string;
   export const LEGACY_DEFAULT_FIELDS: Record<string, { subFields: string[]; specFields: string[] }>;
   export interface LabelDesign {
     size: string;
