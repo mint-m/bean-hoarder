@@ -62,6 +62,9 @@ export interface LogoState {
 // 한 번에 한 맥락만 보여준다 — 입력하다가 QR·라벨·목록이 같이 눈에 들어오면 무엇을 하던 중인지 흐려진다.
 type Stage = "input" | "qr" | "label" | "list";
 
+/** 원두 폼이 아니라 인쇄할 때 정하는 표시 항목 — 폼 값으로 정리하지 않는다(#112) */
+const isPrintTimeField = (k: string) => k === "NET_WEIGHT";
+
 export default function Workspace({
   account,
   onSessionExpired,
@@ -290,13 +293,19 @@ export default function Workspace({
     [setDesign],
   );
 
-  /** 여러 필드가 한번에 바뀌는 시점(편집 진입·초기화·사이즈 변경): 값이 없어진 선택만 정리 */
+  /**
+   * 여러 필드가 한번에 바뀌는 시점(편집 진입·초기화·사이즈 변경): 값이 없어진 선택만 정리.
+   * 소분 용량(NET_WEIGHT)은 원두 폼이 아니라 인쇄 시점 입력이라(#112) 여기서 건드리지 않는다 —
+   * updatePrintWeight가 따로 맞춘다. 폼으로 판단하면 기본 20g이 있어도 라벨에서 NET이 빠진다.
+   */
   const pruneSelections = useCallback(
     (nextForm: FormState) => {
       setDesign((d) => ({
         ...d,
         subFields: d.subFields.filter((k) => !!(nextForm[k as FormKey] || "").trim()),
-        specFields: d.specFields.filter((k) => !!(nextForm[k as FormKey] || "").trim()),
+        specFields: d.specFields.filter(
+          (k) => isPrintTimeField(k) || !!(nextForm[k as FormKey] || "").trim(),
+        ),
       }));
     },
     [setDesign],
@@ -713,7 +722,7 @@ export default function Workspace({
   function pruneSelectionsAndAutoCheck(prev: FormState, next: FormState) {
     setDesign((d) => {
       let subFields = d.subFields.filter((k) => !!(next[k as FormKey] || "").trim());
-      let specFields = d.specFields.filter((k) => !!(next[k as FormKey] || "").trim());
+      let specFields = d.specFields.filter((k) => isPrintTimeField(k) || !!(next[k as FormKey] || "").trim());
       for (const key of SUB_KEYS) {
         if (!prev[key].trim() && next[key].trim() && !subFields.includes(key) && subFields.length < 3)
           subFields = [...subFields, key];
