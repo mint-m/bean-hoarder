@@ -117,14 +117,18 @@ test("랩: 로그인 → 순차 검증 입력 → 등록 → QR 발급 → 덱�
     .getByRole("button", { name: /라벨 인쇄|Niimbot으로 인쇄/ })
     .first();
   await expect(qrPrint).toBeVisible();
-  // 소분 용량(#112)은 DB에 없어 등록 직후엔 비어 있다 — QR 화면에서 바로 골라야 인쇄가 열린다.
-  await expect(qrPrint).toBeDisabled();
+  // 소분 용량(#112)은 DB에 없어 기본값(20g)으로 시작하고, QR 화면에서 바로 바꿀 수 있다.
   // 연결 API가 없는 브라우저에선 용량 칸 자체를 내지 않는다.
   const canConnect = await page.evaluate(
     () => window.isSecureContext && ("serial" in navigator || "bluetooth" in navigator),
   );
   if (canConnect) {
-    await page.locator(".qr-card").getByLabel("소분 용량", { exact: true }).fill("20");
+    const weight = page.locator(".qr-card").getByLabel("소분 용량", { exact: true });
+    await expect(weight).toHaveValue("20");
+    await expect(qrPrint).toBeEnabled();
+    await weight.fill("");
+    await expect(qrPrint).toBeDisabled();
+    await weight.fill("20");
     await expect(qrPrint).toBeEnabled();
   } else {
     await expect(page.locator(".qr-card").getByLabel("소분 용량", { exact: true })).toHaveCount(0);
@@ -430,6 +434,9 @@ test("랩: 퇴역한 용량·소분일은 새 원두엔 비어 있고, 옛 원�
   // ①-b 라벨 도안 화면: 소분일(PKGD)은 오늘 자동 지정, 소분 용량(NET)은 필수 입력(DB에는 저장되지 않음)
   await page.getByRole("button", { name: /라벨 도안 보기·바꾸기/ }).click();
   const dlBtn = page.getByRole("button", { name: "PNG 내려받기" });
+  const weightInput = page.locator('.label-split input[placeholder="20"]');
+  await expect(weightInput).toHaveValue("20"); // 기본 20g
+  await weightInput.fill("");
   await expect(dlBtn).toBeDisabled();
   await expect(page.getByText("라벨을 출력하려면 소분 용량(g)을 입력하세요.")).toBeVisible();
   const packDateVal = await page.locator('.label-split input[type="date"]').inputValue();

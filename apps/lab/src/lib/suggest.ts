@@ -113,7 +113,10 @@ export const ROASTPOINT_OPTIONS: readonly ChipOption[] = ROAST_LEVELS.map((l) =>
 export const HARVEST_OPTIONS = [`${PREV_YY}/${YY}`, YY, PREV_YY];
 
 /** 라벨 출력 시점 소분 용량 추천 — 원두 DB가 아니라 라벨 인쇄 화면에서만 쓴다(#112). */
-export const WEIGHT_OPTIONS = ["15", "18", "20", "50", "100", "200"];
+/** 소분 용량 후보(g) — 소분이라 작은 단위만. 100·200g은 원두 한 봉 단위라 칩에서 뺐다. */
+export const WEIGHT_OPTIONS = ["15", "18", "20", "50"];
+/** 라벨 화면·QR 바로 인쇄의 소분 용량 초깃값(g) */
+export const DEFAULT_PRINT_WEIGHT = "20";
 
 /** 자주 쓰는 플레이버 — 누르면 콤마 목록에 덧붙는다(교체가 아니라 누적). */
 export const NOTE_OPTIONS = [

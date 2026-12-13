@@ -20,7 +20,7 @@ import { insertByPriority, loadDesign, saveDesign } from "./lib/design";
 import { findDuplicate } from "./lib/duplicate";
 import { capitalizeNoteSegments, dotToIso, download, isoOffset, isoToDot, withUnit } from "./lib/format";
 import { geminiExtract } from "./lib/gemini";
-import { collectMyNotes } from "./lib/suggest";
+import { collectMyNotes, DEFAULT_PRINT_WEIGHT } from "./lib/suggest";
 import { type BeanPublicRow, emptyForm, type FormKey, type FormState, type StatusLine } from "./types";
 
 const SITE = "https://bnhd.pages.dev";
@@ -95,7 +95,7 @@ export default function Workspace({
   const [qrDots, setQrDots] = useState(3);
   // 라벨 출력 시점 소분 정보 — DB에 저장하지 않고 라벨 도안·출력에만 쓴다(#112).
   // 패키징일(소분일)은 오늘이 기본값이고, 소분 용량은 라벨 출력 시 필수 입력이다.
-  const [printWeight, setPrintWeight] = useState("");
+  const [printWeight, setPrintWeight] = useState(DEFAULT_PRINT_WEIGHT);
   const [printPackDate, setPrintPackDate] = useState(() => isoOffset(0));
   // AI가 채운 필드 — 검증 스텝에서 "확인이 필요한 자리"로 표시하고, 사용자가 손대면 지운다
   const [aiFilled, setAiFilled] = useState<Set<FormKey>>(new Set());
@@ -484,7 +484,7 @@ export default function Workspace({
     setAiNudge(false);
     setAiQuotaLeft(null);
     setAiServiceDown(false);
-    setPrintWeight("");
+    updatePrintWeight(DEFAULT_PRINT_WEIGHT);
     setPrintPackDate(isoOffset(0));
     setStarted(false); // 인테이크(링크 붙여넣기)부터 다시
     setFormSeq((s) => s + 1); // 검증 스텝의 완료·건너뜀 상태 초기화
@@ -539,7 +539,7 @@ export default function Workspace({
     setAiFilled(new Set()); // 저장된 값이므로 "AI가 채운 미확인 값"이 아니다
     // 옛 원두에 남은 용량은 재인쇄 칸의 초깃값으로만 쓴다(바꿔 뽑을 수 있다). 소분일은 지금 나눠 담는
     // 날이므로 옛 값을 끌어오지 않고 오늘로 둔다. 둘 다 DB에는 다시 쓰지 않는다(#112).
-    updatePrintWeight(g("NET_WEIGHT").replace(/\s*g$/i, ""));
+    updatePrintWeight(g("NET_WEIGHT").replace(/\s*g$/i, "") || DEFAULT_PRINT_WEIGHT);
     setPrintPackDate(isoOffset(0));
     setStarted(true); // 이미 값이 다 있으니 인테이크는 건너뛴다
     setFormSeq((s) => s + 1); // 전 스텝을 완료 상태로 다시 구성
