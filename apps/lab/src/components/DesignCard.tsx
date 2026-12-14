@@ -1,5 +1,5 @@
-// 라벨 디자인 카드 — 인쇄 색상 · 부제목/스펙 토글(우선순위 ↑↓) · 글자 크기 · 로고 관리.
-import { type LabelDesign, SPEC_POOL, SUB_POOL } from "@bnhd/label";
+// 라벨 디자인 카드 — 표시 정보(부제목/스펙) 및 실험·개발자 기능(라벨 유형 · 색상 · 글자 크기 · 로고).
+import { LABEL_STYLES, type LabelDesign, type LabelStyle, SPEC_POOL, SUB_POOL } from "@bnhd/label";
 import type { ApiResult } from "../lib/api";
 import { insertByPriority } from "../lib/design";
 import { downscaleLogo } from "../lib/format";
@@ -9,6 +9,8 @@ import type { LogoState } from "../Workspace";
 interface Props {
   design: LabelDesign;
   setDesign: (updater: (d: LabelDesign) => LabelDesign) => void;
+  /** 실험·개발자 기능 활성화 시에만 인쇄 색상·글자 크기 조정·로고 옵션을 노출한다 */
+  devMode?: boolean;
   form: FormState;
   /** 켜져 있지만 자리가 모자라 지금 라벨에서 빠진 스펙 — 꺼진 것으로 보여 준다(숨김을 사용자가 알 수 있게) */
   droppedSpecs: string[];
@@ -136,36 +138,13 @@ export default function DesignCard(p: Props) {
     logoStateCls = "none";
   }
 
-  // 프리뷰 아래 접힌 아코디언 — 라벨 옵션은 매번 만지는 게 아니라 "결과물을 조정할 때"만 편다
+  // 프리뷰 아래 접힌 아코디언 — 라벨 옵션은 매번 만지는 게 아니라 "결과물을 조정할 때"만 편다.
+  // 인쇄 색상·글자 크기 조정·로고는 실험·개발자 기능이 켜졌을 때만 노출한다.
   return (
     <details className="card acc">
-      <summary>라벨 옵션 — 인쇄 색상 · 표시 정보 · 글자 크기 · 로고</summary>
-      <p className="hint" style={{ margin: "10px 0" }}>
-        인쇄 색상
-      </p>
-      <div className="toggles">
-        {(
-          [
-            ["color", "컬러 (레드+블랙)"],
-            ["mono", "흑백"],
-          ] as ["color" | "mono", string][]
-        ).map(([v, label]) => (
-          <label key={v}>
-            <input
-              type="radio"
-              name="color-mode"
-              value={v}
-              checked={design.colorMode === v}
-              onChange={() => setDesign((d) => ({ ...d, colorMode: v }))}
-            />{" "}
-            {label}
-          </label>
-        ))}
-      </div>
+      <summary>{p.devMode ? "라벨 옵션 — 표시 정보 · 실험 기능" : "라벨 옵션 — 표시 정보"}</summary>
 
-      <p className="hint" style={{ margin: "14px 0 10px" }}>
-        부제목 줄 — 값이 있는 항목만 고를 수 있습니다
-      </p>
+      <p className="hint opt-label">부제목 줄 — 값이 있는 항목만 고를 수 있습니다</p>
       <div className="toggles">
         {SUB_POOL.map(([key, label]) => (
           <label key={key}>
@@ -188,10 +167,11 @@ export default function DesignCard(p: Props) {
         ))}
       </div>
 
-      <p className="hint" style={{ margin: "14px 0 10px" }}>
-        하단 스펙 칸 — ↑↓로 우선순위 변경, 자리가 부족하면 낮은 순위부터 꺼집니다. 날짜는 항상 표시.
+      <p className="hint opt-label">
+        스펙 — ↑↓로 우선순위 변경, 자리가 부족하면 낮은 순위부터 꺼집니다. 날짜와 용량은 맨 아래 칸에 크게
+        찍힙니다.
       </p>
-      <div className="toggles">
+      <div className="toggles spec-list">
         {specOrder.map((key) => {
           const pool = SPEC_POOL.find(([k]) => k === key);
           if (!pool) return null;
@@ -248,89 +228,133 @@ export default function DesignCard(p: Props) {
         })}
       </div>
 
-      <details className="adv">
-        <summary>글자 크기 조정</summary>
-        <SliderField
-          label="헤드라인 크기"
-          value={design.headlineSize}
-          display={`${design.headlineSize.toFixed(1)}mm`}
-          size={design.size}
-          kind="headline"
-          onChange={(v) => setDesign((d) => ({ ...d, headlineSize: v }))}
-        />
-        <SliderField
-          label="스펙 값 크기"
-          value={design.specValueSize}
-          display={`${design.specValueSize.toFixed(2)}mm`}
-          size={design.size}
-          kind="specVal"
-          onChange={(v) => setDesign((d) => ({ ...d, specValueSize: v }))}
-        />
-      </details>
+      {p.devMode && (
+        <details className="adv">
+          <summary>실험 · 개발자 기능 — 라벨 유형 · 색상 · 글자 크기 · 로고</summary>
 
-      <div className="field" style={{ margin: "12px 0 0" }}>
-        <label style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--ink)" }}>
-          <input
-            type="checkbox"
-            checked={design.showLogo}
-            onChange={(e) => setDesign((d) => ({ ...d, showLogo: e.target.checked }))}
-          />{" "}
-          로고 표시 (라벨 우상단)
-        </label>
-        <p className="hint" style={{ margin: "4px 0 8px" }}>
-          로스터리 이름과 함께 저장되어, 다음부터 이름만 넣으면 자동 적용됩니다.
-        </p>
-        <div className="logo-row">
-          <div className="logo-thumb">
-            {p.logo.dataUrl ? (
-              <img src={p.logo.dataUrl} alt="로고 미리보기" />
-            ) : (
-              <span className="logo-thumb-empty">
-                로고
-                <br />
-                없음
-              </span>
-            )}
+          <p className="hint" style={{ margin: "10px 0" }}>
+            라벨 유형
+          </p>
+          <div className="toggles" style={{ marginBottom: 14 }}>
+            {(Object.entries(LABEL_STYLES) as [LabelStyle, { label: string }][]).map(([key, S]) => (
+              <label key={key}>
+                <input
+                  type="radio"
+                  name="lbl-style"
+                  value={key}
+                  checked={design.style === key}
+                  onChange={() => setDesign((d) => ({ ...d, style: key }))}
+                />{" "}
+                {S.label}
+              </label>
+            ))}
           </div>
-          <div className="logo-controls">
-            <div className={`logo-state ${logoStateCls}`}>{logoStateText}</div>
-            <input
-              type="file"
-              accept="image/png,image/svg+xml,image/jpeg,image/webp"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = "";
-                if (!file) return;
-                const reader = new FileReader();
-                reader.onload = () => setManualLogo(reader.result as string);
-                reader.readAsDataURL(file);
-              }}
-            />
-            <LogoUrlLoader onLoad={loadLogoFromUrl} />
-            <div
-              role="status"
-              className={`status-line logo-status ${p.logoStatus.cls}`}
-              style={{ marginTop: 6 }}
-            >
-              {p.logoStatus.msg}
+
+          <p className="hint" style={{ margin: "10px 0" }}>
+            인쇄 색상
+          </p>
+          <div className="toggles" style={{ marginBottom: 14 }}>
+            {(
+              [
+                ["mono", "흑백 (기본)"],
+                ["color", "컬러 (레드+블랙)"],
+              ] as ["color" | "mono", string][]
+            ).map(([v, label]) => (
+              <label key={v}>
+                <input
+                  type="radio"
+                  name="color-mode"
+                  value={v}
+                  checked={design.colorMode === v}
+                  onChange={() => setDesign((d) => ({ ...d, colorMode: v }))}
+                />{" "}
+                {label}
+              </label>
+            ))}
+          </div>
+
+          <SliderField
+            label="헤드라인 크기"
+            value={design.headlineSize}
+            display={`${design.headlineSize.toFixed(1)}mm`}
+            size={design.size}
+            kind="headline"
+            onChange={(v) => setDesign((d) => ({ ...d, headlineSize: v }))}
+          />
+          <SliderField
+            label="날짜·용량 크기"
+            value={design.specValueSize}
+            display={`${design.specValueSize.toFixed(2)}mm`}
+            size={design.size}
+            kind="specVal"
+            onChange={(v) => setDesign((d) => ({ ...d, specValueSize: v }))}
+          />
+
+          <div className="field" style={{ margin: "12px 0 0" }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--ink)" }}>
+              <input
+                type="checkbox"
+                checked={design.showLogo}
+                onChange={(e) => setDesign((d) => ({ ...d, showLogo: e.target.checked }))}
+              />{" "}
+              로고 표시 ({design.style === "basic" ? "라벨 우상단" : "라벨 우하단"})
+            </label>
+            <p className="hint" style={{ margin: "4px 0 8px" }}>
+              로스터리 이름과 함께 저장되어, 다음부터 이름만 넣으면 자동 적용됩니다.
+            </p>
+            <div className="logo-row">
+              <div className="logo-thumb">
+                {p.logo.dataUrl ? (
+                  <img src={p.logo.dataUrl} alt="로고 미리보기" />
+                ) : (
+                  <span className="logo-thumb-empty">
+                    로고
+                    <br />
+                    없음
+                  </span>
+                )}
+              </div>
+              <div className="logo-controls">
+                <div className={`logo-state ${logoStateCls}`}>{logoStateText}</div>
+                <input
+                  type="file"
+                  accept="image/png,image/svg+xml,image/jpeg,image/webp"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => setManualLogo(reader.result as string);
+                    reader.readAsDataURL(file);
+                  }}
+                />
+                <LogoUrlLoader onLoad={loadLogoFromUrl} />
+                <div
+                  role="status"
+                  className={`status-line logo-status ${p.logoStatus.cls}`}
+                  style={{ marginTop: 6 }}
+                >
+                  {p.logoStatus.msg}
+                </div>
+              </div>
+            </div>
+            <div className="btnrow" style={{ marginTop: 8 }}>
+              <button
+                type="button"
+                onClick={() => {
+                  p.setLogo({ dataUrl: null, source: null });
+                  p.setLogoStatus({ msg: "현재 로고를 지웠습니다 (저장된 로고는 그대로).", cls: "" });
+                }}
+              >
+                현재 로고 지우기
+              </button>
+              <button type="button" className="danger" onClick={deleteSavedLogo}>
+                저장된 로고 삭제
+              </button>
             </div>
           </div>
-        </div>
-        <div className="btnrow" style={{ marginTop: 8 }}>
-          <button
-            type="button"
-            onClick={() => {
-              p.setLogo({ dataUrl: null, source: null });
-              p.setLogoStatus({ msg: "현재 로고를 지웠습니다 (저장된 로고는 그대로).", cls: "" });
-            }}
-          >
-            현재 로고 지우기
-          </button>
-          <button type="button" className="danger" onClick={deleteSavedLogo}>
-            저장된 로고 삭제
-          </button>
-        </div>
-      </div>
+        </details>
+      )}
     </details>
   );
 }

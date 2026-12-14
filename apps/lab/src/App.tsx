@@ -5,6 +5,7 @@ import AuthView from "./AuthView";
 import SettingsMenu, { type AiQuota } from "./components/SettingsMenu";
 import { clearAdminToken } from "./lib/admin-token";
 import { api } from "./lib/api";
+import { loadDevMode, saveDevMode } from "./lib/design";
 import Workspace from "./Workspace";
 
 const EXPIRED_NOTICE = "로그인이 만료되었습니다. 다시 로그인해 주세요.";
@@ -32,6 +33,11 @@ export default function App() {
   // 버려지고, 뒤늦게 도착한 /api/me의 옛 값이 새 값을 덮는다 — CI에서 실제로 그렇게 깨졌다.
   const [aiRemaining, setAiRemaining] = useState<{ value: number; at: number } | null>(null);
   const [adminRoute, setAdminRoute] = useState(wantsAdmin);
+  const [devMode, setDevModeRaw] = useState(loadDevMode);
+  const setDevMode = useCallback((next: boolean) => {
+    saveDevMode(next);
+    setDevModeRaw(next);
+  }, []);
   const signedIn = !!account?.usercode && !!account?.token;
   // 관리 화면은 주소가 #admin이고 서버가 관리자라고 답했을 때만이다. 비관리자에겐 #admin이 아무 뜻도 없다.
   const view: "work" | "admin" = adminRoute && me?.is_admin ? "admin" : "work";
@@ -186,6 +192,9 @@ export default function App() {
             open={settingsOpen}
             setOpen={setSettingsOpen}
             aiQuota={me ? { ...me.ai_quota, remaining: aiRemaining?.value ?? me.ai_quota.remaining } : null}
+            showDevToggle={Boolean(me?.is_admin || devMode)}
+            devMode={devMode}
+            setDevMode={setDevMode}
           />
         </div>
       </header>
@@ -194,6 +203,7 @@ export default function App() {
       ) : signedIn && adminRoute && meStatus === "loading" ? null : signedIn ? (
         <Workspace
           account={account}
+          devMode={devMode}
           onSessionExpired={handleSessionExpired}
           onOpenSettings={() => setSettingsOpen(true)}
           onAiRemaining={handleAiRemaining}

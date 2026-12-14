@@ -34,10 +34,14 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked, blocke
   const support = printSupport();
   const printer = useSyncExternalStore(subscribePrinter, getPrinterSnapshot);
   const [status, setStatus] = useState<{ msg: string; cls: string }>({ msg: "", cls: "" });
+  const [rotateForRoll, setRotateForRoll] = useState(true);
   const connected = printer.transport;
   const busy = printer.printing;
   const model = printer.model ?? "Niimbot";
-  const size = `${SIZE_SPECS[design.size]?.W ?? ""}×${SIZE_SPECS[design.size]?.H ?? ""}`;
+  const spec = SIZE_SPECS[design.size];
+  const size = `${spec?.W ?? ""}×${spec?.H ?? ""}`;
+  // 20×40·30×50 세로 도안은 보통 가로 용지(40×20·50×30)에 90° 돌려 찍는다 — 세로 전용 용지면 끌 수 있다.
+  const rotatable = design.size === "20x40" || design.size === "30x50";
 
   // 원두·사이즈·소분 정보가 바뀌면 직전 인쇄 결과 문구는 더 이상 이 라벨 얘기가 아니다.
   // 세대 번호로 바뀜을 센다 — 인쇄가 끝났을 때 그사이 대상이 바뀌었으면 "무엇을" 찍었는지 밝혀 적는다.
@@ -46,14 +50,24 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked, blocke
   useEffect(() => {
     targetGen.current += 1;
     setStatus({ msg: "", cls: "" });
-  }, [row.KEY, design.size, row.NET_WEIGHT, row.PACKAGE_DATE]);
+  }, [
+    row.KEY,
+    design.size,
+    design.style,
+    design.font,
+    row.NET_WEIGHT,
+    row.PACKAGE_DATE,
+    row.ORIGIN,
+    row.DECAF,
+    row.INFUSED,
+  ]);
 
   async function run(t: Transport) {
     const gen = targetGen.current;
     const what = [row.KEY, size, row.NET_WEIGHT].filter(Boolean).join(" · ");
     setStatus({ msg: connected ? "인쇄 중…" : `${TRANSPORT_KO[t]}로 연결 중…`, cls: "" });
     try {
-      await printLabel(t, row, design, logoDataUrl);
+      await printLabel(t, row, design, logoDataUrl, { rotate90: rotatable && rotateForRoll });
       setStatus({
         msg: gen === targetGen.current ? "인쇄했습니다." : `직전 라벨(${what})을 인쇄했습니다.`,
         cls: "ok",
@@ -82,6 +96,18 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked, blocke
 
   return (
     <>
+      {rotatable && spec && (
+        <div className="toggles print-rotate">
+          <label>
+            <input
+              type="checkbox"
+              checked={rotateForRoll}
+              onChange={(e) => setRotateForRoll(e.target.checked)}
+            />{" "}
+            가로 용지({spec.H}×{spec.W})에 90° 돌려 인쇄
+          </label>
+        </div>
+      )}
       <div className="btnrow">
         {connected ? (
           <>

@@ -16,7 +16,7 @@ import LabelPanel from "./components/LabelPanel";
 import QrCard from "./components/QrCard";
 import ReviewStepper from "./components/ReviewStepper";
 import { api } from "./lib/api";
-import { insertByPriority, loadDesign, saveDesign } from "./lib/design";
+import { effectiveLabelDesign, insertByPriority, loadDesign, saveDesign } from "./lib/design";
 import { findDuplicate } from "./lib/duplicate";
 import { capitalizeNoteSegments, dotToIso, download, isoOffset, isoToDot, withUnit } from "./lib/format";
 import { geminiExtract } from "./lib/gemini";
@@ -67,11 +67,14 @@ const isPrintTimeField = (k: string) => k === "NET_WEIGHT";
 
 export default function Workspace({
   account,
+  devMode = false,
   onSessionExpired,
   onOpenSettings,
   onAiRemaining,
 }: {
   account: Account;
+  /** 실험·개발자 기능 활성화 여부 — 꺼져 있으면 색상·글자 크기·로고 옵션을 숨기고 기본값으로 고정한다 */
+  devMode?: boolean;
   onSessionExpired: () => void;
   onOpenSettings: () => void;
   /** 서버가 알려 준 오늘 남은 AI 대행 횟수 — 설정 서랍의 "오늘 N번 남음"이 같은 숫자를 보게 App에 올린다(#103) */
@@ -198,6 +201,8 @@ export default function Workspace({
           .map((l) => l.trim())
           .filter(Boolean)
           .join("\n"),
+        DECAF: form.DECAF.trim(),
+        INFUSED: form.INFUSED.trim(),
       }) satisfies Record<FormKey | "KEY", string>,
     [form, roasteryUpper, currentKey],
   );
@@ -215,9 +220,11 @@ export default function Workspace({
     () => ({ ...form, NET_WEIGHT: printWeight, PACKAGE_DATE: printPackDate }),
     [form, printWeight, printPackDate],
   );
+  const effectiveDesign = useMemo(() => effectiveLabelDesign(design, devMode), [design, devMode]);
+  const effectiveLogoDataUrl = devMode ? logo.dataUrl : null;
   const label = useMemo(
-    () => buildLabelSVG(labelRow, design, logo.dataUrl),
-    [labelRow, design, logo.dataUrl],
+    () => buildLabelSVG(labelRow, effectiveDesign, effectiveLogoDataUrl),
+    [labelRow, effectiveDesign, effectiveLogoDataUrl],
   );
 
   const updatePrintWeight = useCallback(
@@ -540,6 +547,8 @@ export default function Workspace({
       PROCESS_DETAIL: g("PROCESS_DETAIL"),
       PROJECT: g("PROJECT"),
       BLEND_RATIO: g("BLEND_RATIO"),
+      DECAF: g("DECAF"),
+      INFUSED: g("INFUSED"),
     };
     setForm(next);
     setLogo((cur) => (cur.source === "manual" ? { dataUrl: null, source: null } : cur)); // 저장된 로고 우선
@@ -917,8 +926,8 @@ export default function Workspace({
           onLabel={() => goStage("label")}
           onNew={startNew}
           row={labelRow}
-          design={design}
-          logoDataUrl={logo.dataUrl}
+          design={effectiveDesign}
+          logoDataUrl={effectiveLogoDataUrl}
           printWeight={printWeight}
           setPrintWeight={updatePrintWeight}
         />
@@ -928,8 +937,8 @@ export default function Workspace({
         <LabelPanel
           label={label}
           row={labelRow}
-          logoDataUrl={logo.dataUrl}
-          design={design}
+          logoDataUrl={effectiveLogoDataUrl}
+          design={effectiveDesign}
           setDesign={setDesign}
           form={labelForm}
           pruneSelections={pruneSelections}
@@ -943,6 +952,7 @@ export default function Workspace({
           <DesignCard
             design={design}
             setDesign={setDesign}
+            devMode={devMode}
             form={labelForm}
             droppedSpecs={label.droppedSpecs}
             logo={logo}

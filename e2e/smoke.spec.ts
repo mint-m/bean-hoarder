@@ -460,7 +460,7 @@ test("랩: 퇴역한 용량·소분일은 새 원두엔 비어 있고, 옛 원�
   expect(created.bean.PACKAGE_DATE).toBe("");
   expect(created.bean.NET_WEIGHT).toBe("");
 
-  // ①-b 라벨 도안 화면: 소분일(PKGD)은 오늘 자동 지정, 소분 용량(NET)은 필수 입력(DB에는 저장되지 않음)
+  // ①-b 라벨 도안 화면: 소분일(PACKED)은 오늘 자동 지정, 소분 용량(NET)은 필수 입력(DB에는 저장되지 않음)
   await page.getByRole("button", { name: /라벨 도안 보기·바꾸기/ }).click();
   const dlBtn = page.getByRole("button", { name: "PNG 내려받기" });
   const weightInput = page.locator('.label-split input[placeholder="20"]');
@@ -470,12 +470,15 @@ test("랩: 퇴역한 용량·소분일은 새 원두엔 비어 있고, 옛 원�
   await expect(page.getByText("라벨을 출력하려면 소분 용량(g)을 입력하세요.")).toBeVisible();
   const packDateVal = await page.locator('.label-split input[type="date"]').inputValue();
   expect(packDateVal).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-  await expect(page.locator(".preview-wrap svg")).toContainText("PKGD");
+  // 기본 스타일은 분류 띠(band) — 소분일("Packed")·용량("20g")이 표시되고, 베이직 전환도 동작한다
+  await expect(page.locator(".preview-wrap svg")).toContainText("Packed");
 
   await page.locator('.label-split input[placeholder="20"]').fill("20");
   await expect(dlBtn).toBeEnabled();
-  await expect(page.locator(".preview-wrap svg")).toContainText("NET");
   await expect(page.locator(".preview-wrap svg")).toContainText("20g");
+
+  // 기본 화면에서는 분류 띠 라벨만 사용하며 베이직 유형·색상·글자 크기·로고는 실험·개발자 기능으로 숨긴다
+  await expect(page.getByLabel("베이직")).toHaveCount(0);
 
   // 인쇄 시점 입력은 DB에 저장되지 않는다
   const afterLabel = (await (await page.request.get(`/api/bean/${newKey}`)).json()) as {
@@ -518,8 +521,8 @@ test("랩: 퇴역한 용량·소분일은 새 원두엔 비어 있고, 옛 원�
   await expect(page.getByRole("button", { name: "PNG 내려받기" })).toBeEnabled();
   await expect(page.locator(".preview-wrap svg")).toContainText("150g");
 
-  // ③ "생략" 칩으로 소분일을 비우면 라벨에서 PKGD가 빠진다
+  // ③ "생략" 칩으로 소분일을 비우면 라벨에서 소분일(Packed)이 빠진다
   await page.getByRole("group", { name: "소분일 추천" }).getByRole("button", { name: "생략" }).click();
   await expect(page.locator('.label-split input[type="date"]')).toHaveValue("");
-  await expect(page.locator(".preview-wrap svg")).not.toContainText("PKGD");
+  await expect(page.locator(".preview-wrap svg")).not.toContainText("Packed");
 });

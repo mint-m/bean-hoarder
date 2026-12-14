@@ -29,6 +29,9 @@ export interface FormState {
   PROJECT: string;
   /** 여러 줄 — 한 줄에 구성 하나 */
   BLEND_RATIO: string;
+  /** 원두 분류 플래그 — "1" 해당 / "0" 아님 / "" 미지정(자동 판별 폴백) */
+  DECAF: string;
+  INFUSED: string;
 }
 
 export type FormKey = keyof FormState;
@@ -58,6 +61,8 @@ export function emptyForm(): FormState {
     PROCESS_DETAIL: "",
     PROJECT: "",
     BLEND_RATIO: "",
+    DECAF: "",
+    INFUSED: "",
   };
 }
 

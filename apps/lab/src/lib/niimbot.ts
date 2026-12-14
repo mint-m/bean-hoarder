@@ -228,17 +228,30 @@ function measureText(text: string, font: string): number {
   return measureCtx.measureText(text).width;
 }
 
+/** 1비트 캔버스를 시계 방향 90° 무손실 회전 — 20×40·30×50 세로 도안을 가로 용지(40×20·50×30)에 찍을 때 쓴다. */
+function rotateCanvas90CW(src: HTMLCanvasElement): HTMLCanvasElement {
+  const dst = document.createElement("canvas");
+  dst.width = src.height;
+  dst.height = src.width;
+  const ctx = dst.getContext("2d");
+  if (!ctx) throw new Error("회전용 캔버스를 만들지 못했습니다.");
+  ctx.translate(dst.width, 0);
+  ctx.rotate(Math.PI / 2);
+  ctx.drawImage(src, 0, 0);
+  return dst;
+}
+
 /**
  * 기기 dpi의 1비트 비트맵을 만든다. 헤드보다 넓은 축은 가운데를 잘라 내고(한도를 넘으면 던진다),
- * **프린터로 보낼 바로 그 비트맵**(자른 뒤)으로 QR을 디코드해 본다 — 실패하면 던진다.
+ * **프린터로 보낼 바로 그 비트맵**(회전·자른 뒤)으로 QR을 디코드해 본다 — 실패하면 던진다.
  */
 export async function rasterizeForPrint(
   row: Record<string, string>,
   design: LabelDesign,
   logoDataUrl: string | null,
-  device: { dpi: PrintDpi; direction: PrintDirection; printhead?: number },
+  device: { dpi: PrintDpi; direction: PrintDirection; printhead?: number; rotate90?: boolean },
 ): Promise<HTMLCanvasElement> {
-  const { dpi, direction, printhead } = device;
+  const { dpi, direction, printhead, rotate90 } = device;
   // 단색 프린터 — 레드 설정과 무관하게 흑백으로 그린다.
   const { svg, content } = buildLabelSVG(row, { ...design, colorMode: "mono" }, logoDataUrl, {
     dpi,
@@ -254,22 +267,31 @@ export async function rasterizeForPrint(
   toMonochrome(image);
   ctx.putImageData(image, 0, 0);
 
-  const across = acrossHead(pxW, pxH, direction);
+  let work = canvas;
+  let workImage = image;
+  if (rotate90) {
+    work = rotateCanvas90CW(canvas);
+    const wctx = work.getContext("2d");
+    if (!wctx) throw new Error("인쇄용 캔버스를 만들지 못했습니다.");
+    workImage = wctx.getImageData(0, 0, work.width, work.height);
+  }
+
+  const across = acrossHead(work.width, work.height, direction);
   const narrow = headTooNarrow(across, printhead, dpi);
   if (narrow) throw new Error(narrow);
 
-  let out = canvas;
-  let finalImage = image;
+  let out = work;
+  let finalImage = workImage;
   if (printhead && printhead > 0 && across > printhead) {
     // 1px 넘칠 때 cropStart는 0이지만 폭은 여전히 줄여야 한다 — offset이 아니라 폭으로 판단한다.
     const offset = cropStart(across, printhead);
     const vertical = direction === "left";
     const cropped = document.createElement("canvas");
-    cropped.width = vertical ? pxW : printhead;
-    cropped.height = vertical ? printhead : pxH;
+    cropped.width = vertical ? work.width : printhead;
+    cropped.height = vertical ? printhead : work.height;
     const cctx = cropped.getContext("2d");
     if (!cctx) throw new Error("인쇄용 캔버스를 만들지 못했습니다.");
-    cctx.drawImage(canvas, vertical ? 0 : -offset, vertical ? -offset : 0);
+    cctx.drawImage(work, vertical ? 0 : -offset, vertical ? -offset : 0);
     out = cropped;
     finalImage = cctx.getImageData(0, 0, cropped.width, cropped.height);
   }
@@ -288,6 +310,7 @@ export async function printLabel(
   row: Record<string, string>,
   design: LabelDesign,
   logoDataUrl: string | null,
+  opts?: { rotate90?: boolean },
 ): Promise<void> {
   if (printing) throw new Error("이미 인쇄 중입니다.");
   printing = true;
@@ -307,6 +330,7 @@ export async function printLabel(
       dpi: meta.dpi,
       direction: meta.printDirection,
       printhead: c.getPrinterInfo().printheadWidth,
+      rotate90: opts?.rotate90,
     });
     const encoded = lib.ImageEncoder.encodeCanvas(canvas, lib.PageColorType.SingleColor, meta.printDirection);
     const task = c.protocol.newPrintTask(taskName, {

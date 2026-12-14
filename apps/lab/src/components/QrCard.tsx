@@ -9,7 +9,7 @@
 import { type LabelDesign, QR_DOT_OPTIONS, qrSizeMM, renderPngBlob } from "@bnhd/label";
 import { copyImage, copyText, download } from "../lib/format";
 import { printSupport } from "../lib/niimbot";
-import { CHIP_LIMIT, WEIGHT_OPTIONS } from "../lib/suggest";
+import { WEIGHT_OPTIONS } from "../lib/suggest";
 import type { StatusLine } from "../types";
 import { CopyButton, SuggestChips } from "./FormBits";
 import PrintButtons from "./PrintButtons";
@@ -64,7 +64,7 @@ export default function QrCard(p: Props) {
         QR 발급 <span className="h2-aux">확정 KEY {p.confirmedKey}</span>
       </h2>
 
-      <div className="qr-field">
+      <div className="qr-field qr-print-box">
         <span className="qr-label">바로 인쇄 — 마지막 라벨 설정 그대로</span>
         {canPrint && (
           <>
@@ -81,7 +81,7 @@ export default function QrCard(p: Props) {
             </span>
             <SuggestChips
               ariaLabel="소분 용량 추천"
-              limit={CHIP_LIMIT}
+              ordered
               options={WEIGHT_OPTIONS}
               value={p.printWeight}
               onPick={p.setPrintWeight}

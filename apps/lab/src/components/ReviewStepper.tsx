@@ -4,6 +4,7 @@
 // 스텝을 쪼개고 한 번에 하나만 연다. 각 스텝은 건너뛸 수 있고(완결성보다 흐름이 우선), 최종 필수 검사는
 // 등록 시점의 Workspace.save()가 그대로 맡는다 — 여기서 막지 않는다.
 
+import { bandCodeOf, classifyBean } from "@bnhd/label";
 import { parseRoastLevel } from "@bnhd/schema/roast";
 import { useEffect, useRef, useState } from "react";
 import { isoToDot, parseIso } from "../lib/format";
@@ -13,6 +14,7 @@ import {
   blendCascade,
   CHIP_LIMIT,
   HARVEST_OPTIONS,
+  isBlend,
   NOTE_OPTIONS,
   ORIGIN_OPTIONS,
   optionLabel,
@@ -40,7 +42,7 @@ const STEPS: StepDef[] = [
   {
     id: "identity",
     title: "로스터리 · 산지",
-    keys: ["ROASTERY", "ORIGIN", "REGION"],
+    keys: ["ROASTERY", "ORIGIN", "REGION", "DECAF", "INFUSED"],
     required: ["ROASTERY", "ORIGIN"],
   },
   { id: "spec", title: "가공 · 품종", keys: ["PROCESS", "VARIETY"], required: ["PROCESS", "VARIETY"] },
@@ -159,6 +161,8 @@ function summarize(step: StepDef, form: FormState): string {
     .map((k) => {
       const v = (form[k] || "").trim();
       if (!v) return "";
+      if (k === "DECAF") return v === "1" ? "디카페인" : "";
+      if (k === "INFUSED") return v === "1" ? "인퓨즈드" : "";
       // 여러 줄 값(블렌드 구성)은 접힌 한 줄에서 구분자로 — 줄바꿈이 요약 줄을 깨지 않게
       return k.endsWith("_DATE") ? isoToDot(v) : v.replace(/\s*\n\s*/g, " / ");
     })
@@ -273,7 +277,10 @@ export default function ReviewStepper(p: Props) {
     const iv = (k: FormKey) =>
       attempted.has(step.id) && step.required.includes(k) && !(p.form[k] || "").trim();
     switch (step.id) {
-      case "identity":
+      case "identity": {
+        const cls = classifyBean(p.form as unknown as Record<string, string>);
+        const bandInfo = bandCodeOf(cls);
+        const blendSelected = isBlend(p.form.ORIGIN);
         return (
           <>
             <Field label="로스터리" required invalid={iv("ROASTERY")} fromAi={ai("ROASTERY")}>
@@ -299,6 +306,55 @@ export default function ReviewStepper(p: Props) {
                 renderChip={(o) => (p.withLogo.has(optionValue(o)) ? `★ ${optionLabel(o)}` : optionLabel(o))}
               />
             )}
+            <Field
+              label="원두 분류"
+              plain
+              aux={`${bandInfo.code} ${bandInfo.label}`}
+              fromAi={ai("DECAF") || ai("INFUSED")}
+            >
+              <div className="toggles bean-type-row">
+                <label>
+                  <input
+                    type="radio"
+                    name="bean-composition"
+                    value="single"
+                    checked={!blendSelected}
+                    onChange={() => {
+                      if (blendSelected) setOrigin("");
+                    }}
+                  />{" "}
+                  싱글
+                </label>
+                <label>
+                  <input
+                    type="radio"
+                    name="bean-composition"
+                    value="blend"
+                    checked={blendSelected}
+                    onChange={() => {
+                      if (!blendSelected) setOrigin(BLEND_VALUE);
+                    }}
+                  />{" "}
+                  블렌드
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={cls.decaf}
+                    onChange={(e) => p.updateField("DECAF", e.target.checked ? "1" : "0")}
+                  />{" "}
+                  디카페인
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={cls.infused}
+                    onChange={(e) => p.updateField("INFUSED", e.target.checked ? "1" : "0")}
+                  />{" "}
+                  인퓨즈드
+                </label>
+              </div>
+            </Field>
             <Field
               label="국가(산지)"
               required
@@ -327,6 +383,7 @@ export default function ReviewStepper(p: Props) {
             </Field>
           </>
         );
+      }
 
       case "spec":
         return (

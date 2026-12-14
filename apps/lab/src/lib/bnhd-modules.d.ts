@@ -10,7 +10,6 @@ declare module "@bnhd/label" {
       W: number;
       H: number;
       margin: number;
-      col2: number;
       specLH: number;
       qrDots: number;
       headline: { min: number; max: number; def: number };
@@ -19,10 +18,24 @@ declare module "@bnhd/label" {
   >;
   export const SIZE_DEFAULT_FIELDS: Record<string, { subFields: string[]; specFields: string[] }>;
   export const LABEL_FONT_SANS: string;
+  export const LABEL_FONT_SERIF: string;
   export const LABEL_FONT_MONO: string;
   export function withEmbeddedFonts(svg: string, fontCss: string): string;
   export const LEGACY_DEFAULT_FIELDS: Record<string, { subFields: string[]; specFields: string[] }>;
+  export type LabelStyle = "band" | "basic";
+  export const LABEL_STYLES: Record<LabelStyle, { label: string }>;
+  export type LabelFont = "sans" | "serif";
+  export const LABEL_FONTS: Record<LabelFont, { label: string }>;
+  export interface BeanClassification {
+    blend: boolean;
+    decaf: boolean;
+    infused: boolean;
+  }
+  export function classifyBean(row: Record<string, string>): BeanClassification;
+  export function bandCodeOf(cls: BeanClassification): { code: string; label: string };
   export interface LabelDesign {
+    style: LabelStyle;
+    font: LabelFont;
     size: string;
     headlineSize: number;
     specValueSize: number;

@@ -4,11 +4,18 @@
 // 값의 대소문자는 **여기서 바꾸지 않는다** — 로스터리는 저장될 때 이미 대문자로 올라오고
 // (@bnhd/schema normalizeRoastery), 나머지는 원문이 기준이다. 라벨이 혼자 올리면 화면과 갈린다.
 // KEY만 예외로 .toUpperCase()를 거는데, 그건 표기가 아니라 형식(KEY_RE) 방어다.
-import { buildHeadline, displayValue, headlineUsedFields, stripParen } from "@bnhd/schema/headline";
+import {
+  buildHeadlineParts,
+  displayValue,
+  headlineUsedFields,
+  isBlend,
+  stripParen,
+} from "@bnhd/schema/headline";
 import jsQR from "jsqr";
 import qrcode from "qrcode-generator";
 //
-// 사이즈 3종을 지원한다. 40×20·50×30은 가로형 보딩패스, 50×60은 세로 카드형 레이아웃.
+// 사이즈 3종을 지원한다. 40×20·50×30은 가로형, 50×60은 세로 카드형 — 배치 원칙은 셋이 같다(SIZE_SPECS 머리 주석).
+// 위계는 색이 아니라 글자 크기·굵기·여백으로 세운다(DESIGN.md): 색 띠·도트·이탤릭·점선 없이 가는 실선만 쓴다.
 // QR은 3사이즈 모두 동일한 물리 크기(203dpi 약 9.4mm, 300dpi 인쇄용 약 8.5mm — 인쇄 대상 dpi의 도트 격자에 스냅)로 고정한다 — 스캔에
 // 필요한 크기는 라벨이 커진다고 늘어나지 않으므로, 커진 여백은 QR 확대가 아니라
 // 정보 표시량 차이(부제목·스펙 항목 수)로 반영한다. 사용자 조절 대상이 아니다.
@@ -24,8 +31,10 @@ export const BASE_URL = "HTTPS://BNHD.PAGES.DEV";
 // 실제 폭은 인쇄 직전 refitTextToFonts가 그 기기 글꼴로 다시 재서 넘치면 줄이므로, 추정은 약간 넉넉하면 된다.
 const HEAD_FACTOR = 0.52;
 export const LABEL_FONT_SANS = "BNHD Label Sans";
+export const LABEL_FONT_SERIF = "BNHD Label Serif";
 export const LABEL_FONT_MONO = "BNHD Label Mono";
 const SANS = `'${LABEL_FONT_SANS}', 'Arial Narrow', Arial, Helvetica, sans-serif`;
+const SERIF = `'${LABEL_FONT_SERIF}', Georgia, 'Times New Roman', serif`;
 const MONO = `'${LABEL_FONT_MONO}', Menlo, Consolas, monospace`;
 
 /**
@@ -68,18 +77,18 @@ export function qrDotsFor(size, dpi = 203) {
 // 2도 감열 인쇄(블랙+레드)용 레드 채널. QR·본문은 블랙만 사용.
 const RED = "#e8341c";
 
-// [필드키, 라벨 인쇄 약어, 관리자 화면 표시명]
-// 로스팅일·소분일은 이 풀에 넣지 않고 고정 위치(최하단/QR 옆)에 인쇄한다 — buildLabelSVG 참고.
+// [필드키, 라벨 인쇄 표기, 관리자 화면 표시명] — 인쇄 표기는 약어 대신 풀어 쓴 영문(세로형 스펙 표의 항목 라벨).
+// 로스팅일·소분일은 이 풀에 넣지 않고 하단 칸에 고정 인쇄한다. 용량(NET)은 이 풀의 토글을 따르되 인쇄 자리는 하단 칸이다.
 // 용량(NET_WEIGHT)·소분일(PACKAGE_DATE)은 원두 DB에 저장하지 않고 라벨 출력 시점에 입력한다(#112).
 // 배열 순서 = 기본 표시 우선순위(공간이 부족할 때 뒤쪽부터 자동으로 숨겨짐) — 랩에서 사용자가 직접 재정렬 가능.
 // 우선순위 체계(#27): 용량(NET)은 소분 라벨 필수라 1위, 가공·품종은 2순위(향미·정체성), 로스팅 레벨, 고도·수확시기는 3순위.
 export const SPEC_POOL = [
   ["NET_WEIGHT", "NET", "용량"],
-  ["PROCESS", "PROC", "가공"],
-  ["VARIETY", "VAR", "품종"],
-  ["AGTRON", "RSTP", "로스팅 레벨"],
-  ["ALTITUDE", "ALT", "고도"],
-  ["HARVEST", "CROP", "수확시기"],
+  ["PROCESS", "PROCESS", "가공"],
+  ["VARIETY", "VARIETY", "품종"],
+  ["AGTRON", "AGTRON", "로스팅 레벨"],
+  ["ALTITUDE", "ALTITUDE", "고도"],
+  ["HARVEST", "HARVEST", "수확시기"],
 ];
 // 부제목 줄(헤드라인 바로 아래 한 줄) — 지역·랏·워싱스테이션·생산자 중 최대 3개 선택.
 export const SUB_POOL = [
@@ -90,47 +99,74 @@ export const SUB_POOL = [
 ];
 
 // ── 사이즈별 지오메트리 (mm) ─────────────────────────────────
-// headline/specVal의 def는 기본값, min/max는 스튜디오 슬라이더 범위.
+// 세 사이즈가 한 원칙을 따른다: 위에서부터 로스터리(마이크로 캡스) → 국가(주 헤드라인) → 장소·랏(부) →
+// 스펙 → 가는 실선 → 하단 칸(ROASTED·PACKED·NET). QR은 우하단, KEY는 그 아래. 색 띠·도트는 쓰지 않는다.
+// headline.def는 주 헤드라인 기본 크기, specVal.def는 하단 칸 값(날짜·용량) 기본 크기 — min/max는 랩 슬라이더 범위.
+// qrBottom = QR 아래 변의 y. 가로형은 KEY가 하단 값과 같은 기준선에 오도록, 세로형은 하단 값 기준선에 QR 아래 변을 맞춘다.
 export const SIZE_SPECS = {
   "40x20": {
     W: 40,
     H: 20,
     orient: "landscape",
     label: "40×20 (기본)",
-    margin: 1.8,
-    strip: 0.6,
+    margin: 1.6,
     quiet: 1.3,
     qrDots: 3,
-    qrRightGap: 1.3,
-    qrY: 8.4,
+    qrBottom: 16.4,
     keySize: 1.5,
-    keyGap: 1.7,
-    // 40×20은 물리적으로 가장 작아 감열(203dpi) 인쇄 시 가독성이 관건 — 표시 정보량을 줄이더라도
-    // 글자를 키운다. 자세한 정보는 QR로 확인하고, 라벨엔 핵심(산지·부제목·날짜)만 크게 싣는다.
-    headline: { def: 3.1, min: 2.6, max: 3.8 },
-    specVal: { def: 1.8, min: 1.5, max: 2.2 },
-    roasterySize: 1.6,
+    keyGap: 1.8,
+    // 가장 작은 라벨 — 감열(203dpi) 가독성이 관건이라 노트는 싣지 않고, 날짜·용량을 가장 크게 둔다.
+    headline: { def: 3.4, min: 2.6, max: 4.0 },
+    specVal: { def: 2.5, min: 1.9, max: 2.9 },
+    roasterySize: 1.45,
     roasteryY: 3.0,
-    dotR: 0.4,
-    dotCy: 2.5,
-    headY: 6.0,
-    infoStart: 8.4,
-    infoLH: 1.9,
-    infoSize: 1.55,
-    divOffset: 0.75,
-    divMin: 7.4,
-    specTopOff: 1.75,
-    specLH: 2.4,
-    specLabelSize: 1.5,
-    specLabelW: 3.4,
-    specGapX: 3.8,
-    specValueMax: 9.0,
-    col2: 12.8,
-    noteSize: 1.6,
-    noteGapSpec: 1.9,
-    noteGapDiv: 1.7,
-    bottom: 19.4,
+    headY: 6.9,
+    headMaxLines: 1,
+    whereSize: 1.8,
+    whereGap: 2.6,
+    specSize: 1.7,
+    specGap: 2.4,
+    specLH: 2.2,
+    noteSize: 0,
+    ruleY: 13.3,
+    footLabelSize: 1.1,
+    footLabelY: 15.1,
+    footValueY: 18.2,
+    footGap: 1.2,
     logoBox: [32.7, 1.3, 6.0, 5.0],
+  },
+  "20x40": {
+    W: 20,
+    H: 40,
+    orient: "portrait",
+    label: "20×40 (세로)",
+    margin: 1.4,
+    quiet: 1.1,
+    qrDots: 3,
+    qrBottom: 36.6,
+    keySize: 1.35,
+    keyGap: 1.8,
+    headline: { def: 3.0, min: 2.2, max: 3.6 },
+    specVal: { def: 1.9, min: 1.4, max: 2.3 },
+    roasterySize: 1.35,
+    roasteryY: 2.8,
+    headY: 6.4,
+    headMaxLines: 2,
+    whereSize: 1.65,
+    whereGap: 2.5,
+    whereMaxLines: 2,
+    specSize: 1.55,
+    specGap: 2.4,
+    specLH: 2.2,
+    specLabelSize: 1.0,
+    specValueX: 6.6,
+    noteSize: 1.6,
+    footAboveQr: true,
+    footLabelSize: 1.0,
+    footLabelY: 23.0,
+    footValueY: 25.4,
+    footGap: 1.0,
+    logoBox: [13.2, 1.2, 5.4, 4.4],
   },
   "50x30": {
     W: 50,
@@ -138,37 +174,62 @@ export const SIZE_SPECS = {
     orient: "landscape",
     label: "50×30 (여유형)",
     margin: 2.0,
-    strip: 0.8,
-    quiet: 2.0,
+    quiet: 1.6,
     qrDots: 3,
-    qrRightGap: 1.6,
-    qrY: 18.0,
+    qrBottom: 24.2,
     keySize: 1.8,
-    keyGap: 2.0,
-    headline: { def: 3.6, min: 2.8, max: 4.6 },
-    specVal: { def: 2.1, min: 1.7, max: 2.6 },
-    roasterySize: 1.9,
+    keyGap: 2.4,
+    headline: { def: 4.2, min: 3.2, max: 5.0 },
+    specVal: { def: 3.0, min: 2.3, max: 3.4 },
+    roasterySize: 1.7,
     roasteryY: 3.6,
-    dotR: 0.48,
-    dotCy: 3.0,
-    headY: 7.2,
-    infoStart: 9.6,
-    infoLH: 2.05,
-    infoSize: 1.7,
-    divOffset: 0.9,
-    divMin: 8.8,
-    specTopOff: 2.0,
-    specLH: 3.0,
-    specLabelSize: 1.6,
-    specLabelW: 4.2,
-    specGapX: 4.6,
-    specValueMax: 12.0,
-    col2: 16.5,
-    noteSize: 1.8,
-    noteGapSpec: 2.3,
-    noteGapDiv: 2.1,
-    bottom: 29.0,
+    headY: 8.4,
+    headMaxLines: 1,
+    whereSize: 2.1,
+    whereGap: 3.1,
+    specSize: 1.95,
+    specGap: 2.8,
+    specLH: 2.5,
+    noteSize: 1.95,
+    ruleY: 20.4,
+    footLabelSize: 1.3,
+    footLabelY: 22.6,
+    footValueY: 26.6,
+    footGap: 1.6,
     logoBox: [40.5, 1.8, 7.5, 6.0],
+  },
+  "30x50": {
+    W: 30,
+    H: 50,
+    orient: "portrait",
+    label: "30×50 (세로)",
+    margin: 2.0,
+    quiet: 1.4,
+    qrDots: 3,
+    qrBottom: 45.8,
+    keySize: 1.6,
+    keyGap: 2.1,
+    headline: { def: 3.9, min: 2.8, max: 4.6 },
+    specVal: { def: 2.4, min: 1.8, max: 2.8 },
+    roasterySize: 1.65,
+    roasteryY: 4.0,
+    headY: 8.8,
+    headMaxLines: 2,
+    whereSize: 2.0,
+    whereGap: 3.0,
+    whereMaxLines: 2,
+    specSize: 1.9,
+    specGap: 3.0,
+    specLH: 2.8,
+    specLabelSize: 1.15,
+    specValueX: 9.6,
+    noteSize: 1.95,
+    footAboveQr: true,
+    footLabelSize: 1.15,
+    footLabelY: 31.6,
+    footValueY: 34.4,
+    footGap: 1.4,
+    logoBox: [21.6, 1.6, 6.4, 5.2],
   },
   "50x60": {
     W: 50,
@@ -176,32 +237,30 @@ export const SIZE_SPECS = {
     orient: "portrait",
     label: "50×60 (카드형)",
     margin: 2.4,
-    strip: 1.0,
     quiet: 1.8,
     qrDots: 3,
-    qrY: 46.75,
-    keySize: 2.1,
-    keyGap: 2.2,
-    headline: { def: 4.4, min: 3.4, max: 5.4 },
-    specVal: { def: 2.6, min: 1.8, max: 3.0 },
-    roasterySize: 2.3,
+    qrBottom: 54.6,
+    keySize: 2.0,
+    keyGap: 2.7,
+    headline: { def: 5.2, min: 4.0, max: 6.0 },
+    specVal: { def: 3.2, min: 2.4, max: 3.6 },
+    roasterySize: 1.9,
     roasteryY: 5.0,
-    dotR: 0.58,
-    dotCy: 4.25,
-    headY: 9.4,
+    headY: 12.0,
     headMaxLines: 2,
-    infoLH: 2.6,
-    infoSize: 2.0,
-    divOffset: 1.15,
-    specTopOff: 3.0,
-    specLH: 4.2,
-    specLabelSize: 1.8,
-    specLabelW: 5.0,
-    specGapX: 5.6,
-    specValueMax: 15.5,
-    noteSize: 2.1,
-    noteGapSpec: 2.8,
-    noteGapDiv: 2.4,
+    whereSize: 2.4,
+    whereGap: 3.9,
+    whereMaxLines: 2,
+    specSize: 2.2,
+    specGap: 4.0,
+    specLH: 3.6,
+    specLabelSize: 1.3,
+    specValueX: 12.6,
+    noteSize: 2.2,
+    footLabelSize: 1.3,
+    footLabelY: 50.4,
+    footValueY: 54.6,
+    footGap: 1.4,
     logoBox: [39.6, 2.0, 8.0, 6.5],
   },
 };
@@ -216,18 +275,44 @@ const ALL_SUB = SUB_POOL.slice(0, 3).map(([k]) => k);
 const ALL_SPEC = SPEC_POOL.map(([k]) => k);
 export const SIZE_DEFAULT_FIELDS = {
   "40x20": { subFields: ALL_SUB, specFields: ALL_SPEC },
+  "20x40": { subFields: ALL_SUB, specFields: ALL_SPEC },
   "50x30": { subFields: ALL_SUB, specFields: ALL_SPEC },
+  "30x50": { subFields: ALL_SUB, specFields: ALL_SPEC },
   "50x60": { subFields: ALL_SUB, specFields: ALL_SPEC },
 };
 
 /** 전부 켜기 전의 사이즈별 기본값 — 저장된 디자인이 이것과 같으면 손대지 않은 것으로 보고 새 기본값으로 올린다. */
 export const LEGACY_DEFAULT_FIELDS = {
   "40x20": { subFields: ["REGION"], specFields: ["NET_WEIGHT", "PROCESS"] },
+  "20x40": { subFields: ["REGION"], specFields: ["NET_WEIGHT", "PROCESS"] },
   "50x30": { subFields: ["REGION"], specFields: ["NET_WEIGHT", "PROCESS", "VARIETY"] },
+  "30x50": { subFields: ["REGION"], specFields: ["NET_WEIGHT", "PROCESS", "VARIETY"] },
   "50x60": { subFields: ["REGION"], specFields: ["NET_WEIGHT", "PROCESS", "VARIETY", "ALTITUDE"] },
 };
 
+/**
+ * 라벨 디자인 스타일.
+ * - band(기본): 상단 원산지 + 우상단 QR + 중앙 분류 띠(싱글/블렌드·인퓨즈드·디카페인 8종) + 테이스팅 노트 + 하단 날짜·용량·로스터리.
+ * - basic: 기존 기본 디자인(로스터리·주/부 헤드라인·스펙·가는 실선·하단 칸·우하단 QR).
+ */
+export const LABEL_STYLES = {
+  band: { label: "분류 띠 (기본)" },
+  basic: { label: "베이직" },
+};
+
+/**
+ * 라벨 글꼴 선택 — 모두 SIL OFL 1.1 오픈 라이선스이며 감열(203/300dpi) 소형 글자 시인성이 높다.
+ * - sans(기본): IBM Plex Sans Condensed
+ * - serif: IBM Plex Serif
+ */
+export const LABEL_FONTS = {
+  sans: { label: "산세리프 (IBM Plex Sans)" },
+  serif: { label: "세리프 (IBM Plex Serif)" },
+};
+
 export const DEFAULT_DESIGN = {
+  style: "band",
+  font: "sans",
   size: "40x20",
   colorMode: "mono", // "color"(레드+블랙 2도 인쇄) | "mono"(블랙만) — 흑백만 지원하는 감열 프린터가 많아 기본값으로 둔다
   headlineSize: SIZE_SPECS["40x20"].headline.def,
@@ -273,37 +358,86 @@ function fitSize(text, size, min, factor, maxW) {
   return Math.max(min, Math.floor((maxW / need) * 100) / 100);
 }
 
-// 폭 예산에 맞춰 최대 maxLines줄로 나누고, 마지막 줄이 넘치면 말줄임.
-function wrapN(text, size, factor, maxW, maxLines) {
+// 단어(어절) 단위 줄바꿈 — 공백 경계에서만 줄을 바꾸며, 단어 중간을 쪼개지 않는다.
+// maxLines를 넘기면 마지막 줄은 들어가는 단어까지만 남기고 말줄임(…)을 붙인다.
+function wrapWords(text, size, factor, maxW, maxLines) {
   const unitW = size * factor;
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (!words.length || maxLines <= 0) return { lines: [], overflow: false };
+
   const lines = [];
-  let rest = text.trim();
-  while (rest && lines.length < maxLines) {
-    if (textUnits(rest) * unitW <= maxW || lines.length === maxLines - 1) {
-      lines.push(fitText(rest, size, factor, maxW));
-      return lines;
+  let cur = "";
+  let i = 0;
+
+  while (i < words.length) {
+    const w = words[i];
+    // 줄 첫머리에 구분점(·)이 단독으로 끌려 오지 않게 건너뛴다
+    if (!cur && w === "·") {
+      i += 1;
+      continue;
     }
-    const budget = maxW / unitW;
-    let u = 0,
-      cut = 0,
-      lastSpace = -1;
-    const chars = [...rest];
-    for (let i = 0; i < chars.length; i++) {
-      u += unitsOf(chars[i]);
-      if (chars[i] === " ") lastSpace = i;
-      if (u > budget) {
-        cut = i;
-        break;
+    const candidate = cur ? `${cur} ${w}` : w;
+    if (textUnits(candidate) * unitW <= maxW) {
+      cur = candidate;
+      i += 1;
+      continue;
+    }
+    if (!cur) {
+      // 단일 어절 자체가 한 줄 폭보다 길다 — 단어 중간을 쪼개지 않고 한 줄에 통째로 둔다.
+      lines.push(w);
+      i += 1;
+      if (lines.length === maxLines) {
+        return { lines, overflow: i < words.length || textUnits(w) * unitW > maxW };
       }
+      continue;
     }
-    // 단어 중간에서 끊지 않는다 — 공백이 있으면 그 자리에서(한 단어가 한 줄보다 길 때만 글자 단위로).
-    if (lastSpace > 0) cut = lastSpace;
-    if (cut <= 0) cut = 1;
-    // 구분점(·)은 줄 끝에 남기지도, 다음 줄 첫머리에 끌고 가지도 않는다.
-    lines.push(chars.slice(0, cut).join("").trim().replace(/\s*·$/, ""));
-    rest = chars.slice(cut).join("").trim().replace(/^·\s*/, "");
+    if (lines.length === maxLines - 1) {
+      // 마지막 줄에서 넘침: 단어 경계에서 자르고 말줄임(…)을 붙인다
+      const trimmed = cur.replace(/\s*·$/, "");
+      if (textUnits(`${trimmed}…`) * unitW <= maxW) {
+        lines.push(`${trimmed}…`);
+      } else {
+        const parts = trimmed.split(" ");
+        while (parts.length > 1 && textUnits(`${parts.join(" ").replace(/\s*·$/, "")}…`) * unitW > maxW) {
+          parts.pop();
+        }
+        lines.push(`${parts.join(" ").replace(/\s*·$/, "")}…`);
+      }
+      return { lines, overflow: true };
+    }
+    // 구분점(·)은 줄 끝에 남기지 않는다
+    lines.push(cur.replace(/\s*·$/, ""));
+    cur = "";
   }
-  return lines;
+  if (cur) lines.push(cur.replace(/\s*·$/, ""));
+  const overflow = lines.some((l) => textUnits(l) * unitW > maxW);
+  return { lines, overflow };
+}
+
+// 폭 예산에 맞춰 최대 maxLines줄로 단어(어절) 단위 줄바꿈한다.
+function wrapN(text, size, factor, maxW, maxLines) {
+  return wrapWords(text, size, factor, maxW, maxLines).lines;
+}
+
+// 타이틀 전용: 단어(어절) 단위 줄바꿈만으로 maxLines 안에 모든 단어가 들어가는 최대 글자 크기를 찾는다.
+// 단일 단어가 한 줄보다 길거나 maxLines에 안 들어가면 글자 크기를 minSize까지 줄여 맞춘다.
+function fitTitleLines(title, maxSize, minSize, factor, maxW, maxLines) {
+  const clean = title.trim();
+  if (!clean) return { lines: [], size: maxSize };
+  const floor = Math.min(maxSize, minSize);
+  for (let s = maxSize; s >= floor - 1e-6; s = +(s - 0.05).toFixed(2)) {
+    const size = Math.max(floor, s);
+    const res = wrapWords(clean, size, factor, maxW, maxLines);
+    if (!res.overflow && res.lines.length <= maxLines) return { lines: res.lines, size };
+    if (size === floor) break;
+  }
+  // minSize에서도 단일 어절이 한 줄을 넘으면(공백 없는 긴 이름 등) 한 줄에 맞도록 추가 축소한다
+  const fallback = wrapWords(clean, floor, factor, maxW, maxLines);
+  const widest = fallback.lines.reduce((m, l) => Math.max(m, textUnits(l)), 0);
+  const needed = widest * factor;
+  const finalSize =
+    needed && needed * floor > maxW ? Math.max(1.0, Math.floor((maxW / needed) * 100) / 100) : floor;
+  return { lines: fallback.lines, size: finalSize };
 }
 
 // 토큰을 구분자로 이어붙이며 폭 예산 안에서 최대한 채운다 — 넘치는 토큰은 통째로 생략(말줄임 없이).
@@ -346,66 +480,500 @@ function textEl(x, y, text, size, opts) {
   return `<text ${attrs}>${esc(fitted)}</text>`;
 }
 
-// 항목 라벨(NET·PROC·RSTD…) — 값과 위계를 가르려고 글꼴부터 다르게 둔다: 라벨은 좁은 산세리프 Medium
-// 마이크로 캡스(자간), 값은 굵은 고정폭. 굵기 300은 랩이 Medium 파일에 매핑한다(label-fonts.ts) — 감열에서
-// 너무 가늘게 빠지지 않는 가장 가벼운 단계다.
+// 글자 폭 추정 계수(글자 크기 대비 평균 글자 폭). 실제 폭은 인쇄 직전 refitTextToFonts가 다시 잰다.
+const BODY_FACTOR = 0.5; // 본문(Regular) — 장소·스펙·노트
+const VALUE_FACTOR = 0.52; // 하단 값(Bold) — 날짜·용량
+const LABEL_FACTOR = 0.55; // 항목 라벨(대문자)
+const SEP = " · ";
+
+// 항목 라벨(ROASTED·PACKED·NET·PROCESS…) — 대문자 마이크로 캡스. 값과 위계를 가르려고 가벼운 굵기에 자간을 준다.
+// 굵기 300은 랩이 Medium 파일에 매핑한다(label-fonts.ts) — 감열에서 너무 가늘게 빠지지 않는 가장 가벼운 단계다.
 const LABEL_WEIGHT = "300";
-function labelEl(x, y, label, S, ink, maxW = S.specLabelW) {
-  return textEl(x, y, label, S.specLabelSize, {
-    factor: 0.5,
+function labelEl(x, y, label, size, ink, maxW) {
+  return textEl(x, y, label, size, {
+    factor: LABEL_FACTOR,
     maxW,
-    font: SANS,
     weight: LABEL_WEIGHT,
-    spacing: 0.1,
+    spacing: +(size * 0.1).toFixed(2),
     fill: ink,
   });
 }
+const labelWidth = (label, size) => textUnits(label) * size * LABEL_FACTOR;
+const fits = (text, size, factor, maxW) => textUnits(text) * size * factor <= maxW;
 
-function specCell(S, x, y, label, value, size, ink) {
-  return (
-    labelEl(x, y, label, S, ink) +
-    textEl(x + S.specGapX, y, value, size, { factor: 0.55, maxW: S.specValueMax, font: MONO, weight: "bold" })
-  );
+// 가로형 스펙: 값만 " · "로 이어 줄마다 채운다(항목 라벨 없음 — 값이 스스로 무엇인지 말한다).
+// 우선순위 순서대로 싣고, 한 항목이 줄보다 길면 남은 줄로 줄바꿈한다. 자리가 없으면 그 항목과
+// 그 뒤(더 낮은 순위)를 모두 뺀다 — 낮은 순위가 높은 순위를 건너뛰어 실리지 않게.
+function flowSpecValues(items, size, widths) {
+  const lines = []; // { text, open } — open=false면 줄바꿈된 긴 값이라 뒤에 잇지 않는다
+  const shown = [];
+  for (const [f, v] of items) {
+    const last = lines[lines.length - 1];
+    if (last?.open && fits(last.text + SEP + v, size, BODY_FACTOR, widths[lines.length - 1])) {
+      last.text += SEP + v;
+      shown.push(f);
+      continue;
+    }
+    const li = lines.length;
+    if (li >= widths.length) break;
+    if (fits(v, size, BODY_FACTOR, widths[li])) {
+      lines.push({ text: v, open: true });
+      shown.push(f);
+      continue;
+    }
+    const wrapped = wrapN(v, size, BODY_FACTOR, widths[li], 99);
+    if (li + wrapped.length > widths.length) break;
+    for (const t of wrapped) lines.push({ text: t, open: false });
+    shown.push(f);
+  }
+  return { lines: lines.map((l) => l.text), shown };
 }
 
-// 스펙 그리드를 줄 단위로 배치: 값이 칸 절반 폭에 들어가면 2열 한 줄, 넘치면 그 항목만
-// 전체 폭으로 단독 줄(최대 2줄 랩)을 차지한다 — 말줄임(…)으로 잘리는 대신 줄바꿈으로 전문을 보존한다.
-function layoutSpecRows(list, specValueSize, S, fullMaxW) {
-  const fitsHalf = (v) => textUnits(v) * specValueSize * 0.55 <= S.specValueMax;
-  const rows = [];
-  let pending = null;
-  for (const item of list) {
-    if (fitsHalf(item[1])) {
-      if (pending) {
-        rows.push({ items: [pending, item] });
-        pending = null;
-      } else pending = item;
-    } else {
-      if (pending) {
-        rows.push({ items: [pending] });
-        pending = null;
-      }
-      rows.push({ items: [item], lines: wrapN(item[1], specValueSize, 0.55, fullMaxW, 2) });
+// ── 분류 띠 (Band) 컨셉 ─────────────────────────────────────────
+// 원두 성격을 3축(싱글/블렌드 · 인퓨즈드 · 디카페인) 8조합의 수평 띠로 시각화한다.
+// 203dpi 감열(1도트 0.125mm) 기준, 회색 없이 흑백만: 외곽선·가는 선 0.25mm, 점 0.25mm 정사각(0.5mm 간격), 물결 주기 6mm.
+
+const BAND_STROKE = 0.25;
+const BAND_DOT = 0.25;
+const BAND_DOT_STEP = 0.5;
+const BAND_WAVE_PERIOD = 6.0;
+
+/**
+ * 원두 행에서 분류 띠 3축(블렌드 · 디카페인 · 인퓨즈드)을 판별한다.
+ * 인퓨즈드(infused)는 코퍼멘트·가향 등을 아우르는 넓은 개념으로 내부·UI 모두 하나로 통일한다.
+ * 등록 시 저장된 DECAF/INFUSED("1"|"0")를 우선하고, 비어 있으면(기존 레거시 원두) 텍스트에서 자동 판별한다.
+ */
+export function classifyBean(row) {
+  const g = (k) => String(row?.[k] ?? "").trim();
+  const origin = g("ORIGIN");
+  const textAll = [origin, g("COFFEE_NAME"), g("PROCESS"), g("PROCESS_DETAIL"), g("LOT"), g("PROJECT")].join(
+    " ",
+  );
+
+  const autoBlend = isBlend(origin) || /\bblend\b|블렌드/i.test(origin) || !!g("BLEND_RATIO");
+  const autoDecaf =
+    /\bdecaf(?:feinated)?\b|디카페인|sugarcane\s*ea\b|\bswiss\s*water\b|\bmountain\s*water\b|\bea\s*decaf\b|\bco2\s*decaf\b/i.test(
+      textAll,
+    );
+  const autoInfused =
+    /\bco-?ferment(?:ed|ation)?\b|코퍼멘|\binfused\b|인퓨즈|\bflavored\b|\bflavoured\b|가향/i.test(textAll);
+
+  const pick = (keys, fallback) => {
+    for (const key of keys) {
+      const v = g(key).toLowerCase();
+      if (v === "1" || v === "true" || v === "y" || v === "yes") return true;
+      if (v === "0" || v === "false" || v === "n" || v === "no") return false;
     }
-  }
-  if (pending) rows.push({ items: [pending] });
-  const totalLines = rows.reduce((n, r) => n + (r.lines ? r.lines.length : 1), 0);
-  return { rows, totalLines };
+    return fallback;
+  };
+
+  return {
+    blend: pick(["BAND_BLEND"], autoBlend),
+    decaf: pick(["DECAF", "BAND_DECAF"], autoDecaf),
+    infused: pick(["INFUSED", "BAND_INFUSED"], autoInfused),
+  };
+}
+
+/** 분류 3축 → 01~08 코드와 한국어 표기 (시안 규칙표 기준). */
+export function bandCodeOf({ blend, decaf, infused }) {
+  const idx = (blend ? 4 : 0) + (infused ? 2 : 0) + (decaf ? 1 : 0);
+  const table = [
+    { code: "01", label: "싱글" },
+    { code: "02", label: "싱글 · 디카페인" },
+    { code: "03", label: "싱글 · 인퓨즈드" },
+    { code: "04", label: "싱글 · 인퓨즈드 · 디카페인" },
+    { code: "05", label: "블렌드" },
+    { code: "06", label: "블렌드 · 디카페인" },
+    { code: "07", label: "블렌드 · 인퓨즈드" },
+    { code: "08", label: "블렌드 · 인퓨즈드 · 디카페인" },
+  ];
+  return table[idx] || table[0];
+}
+
+/** 상단 원산지 줄 — 블렌드·디카페인·인퓨즈드는 분류 띠로만 표현하고 별도 분류 텍스트를 붙이지 않는다. */
+function bandHeaderText(row) {
+  const raw = stripParen(String(row?.ORIGIN ?? "").trim());
+  if (!raw || isBlend(raw) || /^blend$/i.test(raw)) return "";
+  return raw.toUpperCase();
 }
 
 /**
- * @param {{dpi?: number}} [opts] dpi = 인쇄 대상 해상도. QR을 그 dpi의 도트 격자에 스냅한다(기본 203).
+ * 8종 분류 띠 SVG 조각 (PDF 2~9쪽 레퍼런스 기준).
+ * - 01~02 싱글: 직선 띠 (꽉 찬 / 속 빈)
+ * - 03~04 싱글·인퓨즈드: 위아래 모두 물결 리본 띠 (꽉 찬 / 속 빈)
+ * - 05~08 블렌드: 굵은 주 띠(꽉 찬 / 속 빈) + 아래 가는 선(실선 / 점선 / 물결선 / 물결 점선)
+ * 점선은 정사각 `<rect>` 대신 단일 `<path>`로 그려 SVG를 줄이고 QR 모듈 rect 매칭과 섞이지 않게 한다.
  */
-export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, opts = {}) {
+function renderClassificationBand(x, y, w, h, cls, ink) {
+  const f = (v) => v.toFixed(2);
+  const waveY = (dx, cy, amp) => cy + Math.sin((dx / BAND_WAVE_PERIOD) * Math.PI * 2) * amp;
+  const s = BAND_STROKE;
+  const parts = [];
+
+  if (!cls.blend) {
+    if (!cls.infused) {
+      if (!cls.decaf) {
+        parts.push(`<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" fill="${ink}"/>`);
+      } else {
+        parts.push(
+          `<rect x="${f(x + s / 2)}" y="${f(y + s / 2)}" width="${f(w - s)}" height="${f(h - s)}" fill="none" stroke="${ink}" stroke-width="${s}"/>`,
+        );
+      }
+    } else {
+      // 03·04 싱글 인퓨즈드: 위아래 가장자리 모두 물결치는 리본 띠
+      const inset = cls.decaf ? s / 2 : 0;
+      const x0 = x + inset;
+      const x1 = x + w - inset;
+      const amp = h <= 1.05 ? 0.16 : h <= 1.45 ? 0.24 : 0.26;
+      const outerThick = h <= 1.05 ? 0.72 : h <= 1.45 ? 1.02 : 1.12;
+      const halfThick = outerThick / 2 - inset;
+      const cy = y + h / 2;
+      const step = 0.25;
+      const topPts = [];
+      for (let px = x0; px < x1; px += step) {
+        topPts.push(`${px === x0 ? "M" : "L"}${f(px)} ${f(waveY(px - x, cy - halfThick, amp))}`);
+      }
+      topPts.push(`L${f(x1)} ${f(waveY(x1 - x, cy - halfThick, amp))}`);
+      const botPts = [];
+      for (let px = x1; px > x0; px -= step) {
+        botPts.push(`L${f(px)} ${f(waveY(px - x, cy + halfThick, amp))}`);
+      }
+      botPts.push(`L${f(x0)} ${f(waveY(x0 - x, cy + halfThick, amp))}`);
+      const d = `${topPts.join(" ")} ${botPts.join(" ")} Z`;
+      parts.push(
+        cls.decaf
+          ? `<path d="${d}" fill="none" stroke="${ink}" stroke-width="${s}" stroke-linejoin="miter"/>`
+          : `<path d="${d}" fill="${ink}"/>`,
+      );
+    }
+    return parts.join("\n");
+  }
+
+  // 블렌드: 굵은 주 띠 + 아래 가는 선(05 실선 / 06 점선 / 07 물결선 / 08 물결 점선)
+  const topH = h <= 1.05 ? 0.5 : h <= 1.45 ? 0.7 : 0.82;
+  if (!cls.decaf) {
+    parts.push(`<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(topH)}" fill="${ink}"/>`);
+  } else {
+    parts.push(
+      `<rect x="${f(x + s / 2)}" y="${f(y + s / 2)}" width="${f(w - s)}" height="${f(Math.max(0.15, topH - s))}" fill="none" stroke="${ink}" stroke-width="${s}"/>`,
+    );
+  }
+
+  const gap = h - topH - s;
+  const subAmp = Math.min(0.16, Math.max(0.06, (gap - 0.14) / 2));
+  const subBaseY = y + h - s;
+  const subWaveCy = y + h - s / 2 - subAmp;
+
+  if (!cls.infused && !cls.decaf) {
+    parts.push(`<rect x="${f(x)}" y="${f(subBaseY)}" width="${f(w)}" height="${s}" fill="${ink}"/>`);
+  } else if (!cls.infused && cls.decaf) {
+    const segs = [];
+    for (let dx = 0; dx + BAND_DOT <= w + 0.001; dx += BAND_DOT_STEP) {
+      segs.push(`M${f(x + dx)} ${f(subBaseY)}h${BAND_DOT}v${BAND_DOT}h-${BAND_DOT}Z`);
+    }
+    if (segs.length) parts.push(`<path d="${segs.join("")}" fill="${ink}"/>`);
+  } else if (cls.infused && !cls.decaf) {
+    const step = 0.25;
+    const cmds = [`M${f(x)} ${f(waveY(0, subWaveCy, subAmp))}`];
+    for (let dx = step; dx < w; dx += step) {
+      cmds.push(`L${f(x + dx)} ${f(waveY(dx, subWaveCy, subAmp))}`);
+    }
+    cmds.push(`L${f(x + w)} ${f(waveY(w, subWaveCy, subAmp))}`);
+    parts.push(`<path d="${cmds.join(" ")}" fill="none" stroke="${ink}" stroke-width="${s}"/>`);
+  } else {
+    const segs = [];
+    for (let dx = 0; dx + BAND_DOT <= w + 0.001; dx += BAND_DOT_STEP) {
+      const dy = waveY(dx + BAND_DOT / 2, subWaveCy, subAmp) - BAND_DOT / 2;
+      segs.push(`M${f(x + dx)} ${f(dy)}h${BAND_DOT}v${BAND_DOT}h-${BAND_DOT}Z`);
+    }
+    if (segs.length) parts.push(`<path d="${segs.join("")}" fill="${ink}"/>`);
+  }
+
+  return parts.join("\n");
+}
+
+// 테이스팅 노트 여러 줄 배치 — 콤마 항목을 sep(" · ")로 잇고, 항목 중간을 자르지 않는다.
+function fitNoteLines(text, size, factor, maxW, maxLines = 1, sep = SEP) {
+  const segments = text
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!segments.length) return [];
+  const lines = [];
+  let idx = 0;
+  while (idx < segments.length && lines.length < maxLines) {
+    let cur = "";
+    while (idx < segments.length) {
+      const candidate = cur ? `${cur}${sep}${segments[idx]}` : segments[idx];
+      if (textUnits(candidate) * size * factor <= maxW) {
+        cur = candidate;
+        idx += 1;
+      } else break;
+    }
+    if (!cur) {
+      // 첫 항목 자체가 줄보다 길면 단어 경계까지만 줄이고 끝낸다
+      const partial = fitJoin(segments[idx].split(/\s+/), " ", size, factor, maxW);
+      if (partial) lines.push(partial);
+      break;
+    }
+    lines.push(cur);
+  }
+  return lines;
+}
+
+const BAND_SEP = "  ·  ";
+
+// 가로형 분류 띠 스펙 배치 — 한 줄에 항목을 몰아넣지 않고, 쓸 수 있는 줄에 나눠 시각 구분을 높인다.
+// 2줄을 쓸 수 있을 때는 1줄당 최대 2항목으로 균등 분배(예: 2개→1+1, 3개→2+1, 4개→2+2)한다.
+function layoutBandSpecs(items, size, factor, widths) {
+  if (!items.length || !widths.length) return { lines: [], shown: [] };
+  const fitsLine = (t, maxW) => textUnits(t) * size * factor <= maxW;
+  const maxPerLine =
+    widths.length >= 2 ? Math.min(2, Math.max(1, Math.ceil(items.length / widths.length))) : 99;
+  const lines = []; // { text, count, open }
+  const shown = [];
+  for (const [f, v] of items) {
+    const last = lines[lines.length - 1];
+    if (
+      last?.open &&
+      last.count < maxPerLine &&
+      fitsLine(last.text + BAND_SEP + v, widths[lines.length - 1])
+    ) {
+      last.text += BAND_SEP + v;
+      last.count += 1;
+      shown.push(f);
+      continue;
+    }
+    const li = lines.length;
+    if (li >= widths.length) break;
+    if (fitsLine(v, widths[li])) {
+      lines.push({ text: v, count: 1, open: true });
+      shown.push(f);
+      continue;
+    }
+    const wrapped = wrapN(v, size, factor, widths[li], 99);
+    if (li + wrapped.length > widths.length) break;
+    for (const t of wrapped) lines.push({ text: t, count: maxPerLine, open: false });
+    shown.push(f);
+  }
+  return { lines: lines.map((l) => l.text), shown };
+}
+
+const BAND_SPECS = {
+  "40x20": {
+    margin: 1.3,
+    quiet: 1.2,
+    originY: 2.4,
+    originSize: 1.45,
+    titleY: 5.5,
+    titleMaxLines: 1,
+    subY: 7.9,
+    subSize: 1.75,
+    specY: 10.0,
+    specSize: 1.7,
+    specLH: 2.1,
+    bandGap: 1.0,
+    bandH: 1.0,
+    noteGap: 2.0,
+    noteSize: 1.9,
+    noteMaxLines: 1,
+    footLabel1: "Roasted",
+    footLabel2: "Packed",
+    footLabelSize: 1.3,
+    footValueSize: 1.55,
+    footDateOff: 6.1,
+    footY1: 17.2,
+    footY2: 19.1,
+    weightSize: 1.75,
+    weightY: 17.2,
+    weightYLogo: 16.6,
+    roasterySize: 1.7,
+    roasteryY: 19.1,
+    logoW: 9.0,
+    logoH: 2.5,
+    logoY: 16.8,
+  },
+  "20x40": {
+    margin: 1.4,
+    quiet: 1.0,
+    qrPos: "bottom",
+    originY: 2.8,
+    originSize: 1.45,
+    titleY: 6.1,
+    titleMaxLines: 2,
+    subSize: 1.65,
+    subGap: 2.6,
+    subLH: 2.1,
+    subMaxLines: 2,
+    specSize: 1.6,
+    specGap: 2.5,
+    specLH: 2.1,
+    specMaxLines: 2,
+    bandGap: 1.5,
+    bandH: 1.25,
+    noteSize: 1.8,
+    noteGap: 2.3,
+    noteLH: 2.3,
+    noteMaxLines: 2,
+    footStacked: true,
+    footLabel1: "Roasted",
+    footLabel2: "Packed",
+    footLabelSize: 1.15,
+    footValueSize: 1.35,
+    footRowGap: 1.65,
+    footBlockGap: 2.3,
+    footHeaderGap: 2.0,
+    weightSize: 1.75,
+    roasterySize: 1.65,
+    logoW: 10.0,
+    logoH: 3.4,
+  },
+  "50x30": {
+    margin: 2.3,
+    quiet: 1.5,
+    originY: 3.5,
+    originSize: 1.85,
+    titleY: 7.7,
+    titleMaxLines: 1,
+    subY: 10.4,
+    subSize: 2.15,
+    specY: 12.9,
+    specSize: 2.1,
+    specLH: 2.5,
+    bandGap: 1.2,
+    bandH: 1.4,
+    noteGap: 3.1,
+    noteSize: 2.45,
+    noteMaxLines: 1,
+    footLabel1: "Roasted on",
+    footLabel2: "Packed on",
+    footLabelSize: 1.7,
+    footValueSize: 1.95,
+    footDateOff: 10.0,
+    footY1: 25.1,
+    footY2: 27.7,
+    weightSize: 2.2,
+    weightY: 24.7,
+    weightYLogo: 23.5,
+    roasterySize: 2.25,
+    roasteryY: 27.7,
+    logoW: 13.0,
+    logoH: 4.0,
+    logoY: 24.1,
+  },
+  "30x50": {
+    margin: 2.0,
+    quiet: 1.4,
+    qrPos: "bottom",
+    originY: 3.8,
+    originSize: 1.75,
+    titleY: 7.9,
+    titleMaxLines: 2,
+    subSize: 2.05,
+    subGap: 3.1,
+    subLH: 2.6,
+    subMaxLines: 2,
+    specSize: 2.0,
+    specGap: 2.9,
+    specLH: 2.6,
+    specMaxLines: 3,
+    bandGap: 1.9,
+    bandH: 1.4,
+    noteSize: 2.3,
+    noteGap: 3.1,
+    noteLH: 3.0,
+    noteMaxLines: 2,
+    footStacked: false,
+    footLabel1: "Roasted",
+    footLabel2: "Packed",
+    footLabelSize: 1.45,
+    footValueSize: 1.65,
+    footDateOff: 6.5,
+    footHeaderGap: 2.4,
+    weightSize: 2.1,
+    roasterySize: 2.05,
+    logoW: 13.0,
+    logoH: 4.2,
+  },
+  "50x60": {
+    margin: 2.5,
+    quiet: 1.8,
+    originY: 4.6,
+    originSize: 2.1,
+    titleY: 10.2,
+    titleMaxLines: 2,
+    subSize: 2.5,
+    subGap: 3.7,
+    subLH: 3.1,
+    subMaxLines: 2,
+    specLabelSize: 1.45,
+    specValueX: 13.0,
+    specSize: 2.35,
+    specGap: 3.6,
+    specLH: 3.4,
+    specMaxRows: 5,
+    bandGap: 2.6,
+    bandH: 1.6,
+    noteSize: 2.85,
+    noteGap: 4.2,
+    noteLH: 3.6,
+    noteMaxLines: 2,
+    footLabel1: "Roasted on",
+    footLabel2: "Packed on",
+    footLabelSize: 1.85,
+    footValueSize: 2.3,
+    footDateOff: 11.4,
+    footY1: 53.0,
+    footY2: 56.6,
+    weightSize: 2.6,
+    weightY: 52.8,
+    weightYLogo: 50.6,
+    roasterySize: 2.65,
+    roasteryY: 56.6,
+    logoW: 14.0,
+    logoH: 5.6,
+    logoY: 51.4,
+  },
+};
+
+// 분류 띠 스타일의 주 타이틀 결정 — 상단 줄에 원산지(또는 BLEND)가 이미 들어가므로,
+// 원두 이름(COFFEE_NAME)이 있으면 그것을, 없으면 대표 장소(지역·가공소·농장·랏·생산자)를 크게 쓴다.
+function bandTitleOf(row, cls) {
+  const g = (k) => String(row?.[k] ?? "").trim();
+  const name = g("COFFEE_NAME");
+  if (name) return { title: name, usedField: null };
+  if (cls.blend) {
+    const firstRatio = g("BLEND_RATIO")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean)[0];
+    return {
+      title: firstRatio || stripParen(g("ORIGIN")) || "Blend",
+      usedField: firstRatio ? "BLEND_RATIO" : null,
+    };
+  }
+  for (const k of ["REGION", "WASHING_STATION", "FARM", "LOT", "PRODUCER"]) {
+    const v = stripParen(g(k));
+    if (v) return { title: v, usedField: k };
+  }
+  return { title: stripParen(g("ORIGIN")), usedField: "ORIGIN" };
+}
+
+function buildBandLabelSVG(row, design, logoDataUrl, opts = {}) {
   const dpi = opts.dpi || 203;
   const PITCH = dotPitch(dpi);
   const S = SIZE_SPECS[design.size] || SIZE_SPECS["40x20"];
+  const B = BAND_SPECS[design.size] || BAND_SPECS["40x20"];
   const { W, H } = S;
+  const M = B.margin;
+  const portrait = S.orient === "portrait";
   const headlineSize = design.headlineSize || S.headline.def;
-  const specValueSize = design.specValueSize || S.specVal.def;
+  const valueScale = (design.specValueSize || S.specVal.def) / S.specVal.def;
   const g = (k) => (row[k] || "").trim();
+  const cls = classifyBean(row);
 
-  // QR을 먼저 만들어 도트 격자에 스냅된 실제 크기·위치를 확정한다.
+  // QR: 도트 격자 스냅 (분류 띠 컨셉에서는 고유번호(KEY) 텍스트를 인쇄하지 않는다)
+  // 가로형·카드형(50×60)은 우상단(상단 여백 === 우측 여백), 좁은 세로형(20×40·30×50)은 우하단(하단 여백 === 우측 여백).
   const key = g("KEY").toUpperCase();
   const content = `${BASE_URL}/${key}`;
   const qr = qrcode(0, "M");
@@ -414,94 +982,92 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
   const n = qr.getModuleCount();
   const module = qrDotsFor(design.size, dpi) * PITCH;
   const QR_SIZE = module * n;
-  const portrait = S.orient === "portrait";
-  // 세로형(카드형)은 QR을 우측에 붙이고, 로스팅일을 좌측에 배치한다
-  // (보딩패스 스텁의 바코드 옆 항공편 정보 컨셉 — buildLabelSVG 하단 참고).
-  const QR_X = portrait
-    ? Math.round((W - S.margin - QR_SIZE) / PITCH) * PITCH
-    : Math.round((W - S.qrRightGap - QR_SIZE) / PITCH) * PITCH;
-  const QR_Y = Math.round(S.qrY / PITCH) * PITCH;
-  const FULL_MAX = W - S.margin * 2;
-  // 가로형은 우측 QR 옆 폭, 세로형은 하단 QR 위까지 전폭
-  const TEXT_MAX = portrait ? FULL_MAX : QR_X - S.quiet - S.margin;
-  const BOTTOM = portrait ? QR_Y - S.quiet : S.bottom;
+  const qrBottom = B.qrPos === "bottom";
+  const QR_X = Math.round((W - M - QR_SIZE) / PITCH) * PITCH;
+  const rightPad = W - (QR_X + QR_SIZE);
+  const QR_Y = qrBottom
+    ? Math.round((H - rightPad - QR_SIZE) / PITCH) * PITCH
+    : Math.round(rightPad / PITCH) * PITCH;
+  const QR_BOTTOM = QR_Y + QR_SIZE;
+
   const hasLogo = design.showLogo && logoDataUrl;
-  const headMax = hasLogo ? S.logoBox[0] - 0.8 - S.margin : portrait ? FULL_MAX : FULL_MAX;
-  // 흑백 프린터용 옵션: 레드 채널을 전부 블랙으로 대체한다 (2도 인쇄가 불가능한 감열 프린터가 많음).
   const INK = design.colorMode === "mono" ? "#000" : RED;
+  const isSerif = design.font === "serif";
+  const BODY_FONT = isSerif ? SERIF : SANS;
+  const TITLE_F = isSerif ? 0.56 : 0.48;
+  const BODY_F = isSerif ? 0.54 : BODY_FACTOR;
+  const ORIGIN_F = isSerif ? 0.66 : 0.62;
+  const VAL_F = isSerif ? 0.56 : VALUE_FACTOR;
+  const txt = (x, y, text, size, opts) => textEl(x, y, text, size, { font: BODY_FONT, ...opts });
+  const FULL_W = W - M * 2;
+  const LEFT_W = QR_X - B.quiet - M;
+  const TOP_W = qrBottom ? FULL_W : LEFT_W;
+  const widthAt = (y, size) => (qrBottom ? FULL_W : y - size * 0.75 < QR_BOTTOM + 0.6 ? LEFT_W : FULL_W);
 
   const els = [];
-  if (hasLogo) {
-    const [lx, ly, lw, lh] = S.logoBox;
-    els.push(
-      `<image x="${lx}" y="${ly}" width="${lw}" height="${lh}" preserveAspectRatio="xMaxYMin meet" href="${logoDataUrl}"/>`,
-    );
-  }
 
-  // ── 보딩패스 컨셉 (블랙 + 레드 2도 인쇄, 흑백 옵션 시 전부 블랙) ──
-  // 상단 스트립 / 도트 + 로스터리 / 오리진 헤드라인(블랙) /
-  // 정보 블록 / 점선 절취선 / 스펙 그리드(라벨+값) / 노트 / QR
-  els.push(`<rect x="0" y="0" width="${W}" height="${S.strip}" fill="${INK}"/>`);
-  const rst = g("ROASTERY");
-  if (rst) {
-    els.push(`<circle cx="${(S.margin + S.dotR).toFixed(2)}" cy="${S.dotCy}" r="${S.dotR}" fill="${INK}"/>`);
+  // 1) 상단 원산지 줄 — 블렌드·디카페인·인퓨즈드는 분류 띠로만 표현하고 별도 텍스트를 붙이지 않는다.
+  // 감열 인쇄에서 과도한 굵기(700)는 획이 번지므로 원산지는 Medium(500), 강조는 SemiBold(600), 본문은 Regular(400)를 쓴다.
+  const headerText = bandHeaderText(row);
+  if (headerText) {
     els.push(
-      textEl(S.margin + S.dotR * 2 + 0.5, S.roasteryY, rst, S.roasterySize, {
-        factor: 0.7,
-        maxW: headMax - (S.dotR * 2 + 0.5),
-        weight: "bold",
-        spacing: 0.12,
+      txt(M, B.originY, headerText, B.originSize, {
+        factor: ORIGIN_F,
+        maxW: TOP_W,
+        weight: "500",
+        spacing: +(B.originSize * 0.12).toFixed(2),
         fill: INK,
       }),
     );
   }
 
-  // 헤드라인: 가로형은 1줄 고정, 세로형(50×60)은 최대 2줄 랩
-  // 국가 단독이 아니라 국가+세부장소[+랏] 조합(또는 시그니쳐/블렌드명)으로 변별력을 높인다.
-  let yCur;
-  // 헤드라인은 대문자로 강제하지 않는다 — 대문자는 같은 이름을 7% 넓게 만들어 잘림을 앞당기고,
-  // Yirgacheffe·La Cabaña 같은 고유명사의 결을 뭉갠다. 로스터리·KEY는 마이크로 캡스라 그대로 둔다.
-  const origin = buildHeadline(row);
-  if (portrait) {
-    const headLines = wrapN(origin, headlineSize, HEAD_FACTOR, headMax, S.headMaxLines || 2);
-    let hy = S.headY;
-    for (const line of headLines) {
-      els.push(
-        textEl(S.margin, hy, line, headlineSize, { factor: HEAD_FACTOR, maxW: headMax, weight: "bold" }),
-      );
-      hy += headlineSize * 1.15;
-    }
-    yCur = hy - headlineSize * 1.15 + S.infoLH + 0.9;
-  } else {
-    els.push(
-      textEl(S.margin, S.headY, origin, fitSize(origin, headlineSize, S.headline.min, HEAD_FACTOR, headMax), {
-        factor: HEAD_FACTOR,
-        maxW: headMax,
-        weight: "bold",
-      }),
-    );
-    yCur = S.infoStart;
+  // 2) 주 타이틀 (Yirgacheffe / Signature No.01 …) — 상단 원산지 줄이 없으면 QR 상단과 맞춰 올린다
+  // 어절(단어) 단위로만 줄바꿈하고, 어절 단위로도 줄바꿈·배치가 어려우면 글자 크기를 줄여 맞춘다.
+  const { title, usedField } = bandTitleOf(row, cls);
+  let y = headerText ? B.titleY : B.titleY - (B.originSize + 0.7);
+  if (title) {
+    const titleMin = Math.min(1.4, +(S.headline.min * 0.6).toFixed(2));
+    const { lines, size } = fitTitleLines(title, headlineSize, titleMin, TITLE_F, TOP_W, B.titleMaxLines);
+    lines.forEach((line, i) => {
+      if (i > 0) y += size * 1.1;
+      els.push(txt(M, y, line, size, { factor: TITLE_F, maxW: widthAt(y, size), weight: "600" }));
+    });
   }
 
-  const labelVal = (f) => {
-    const v = g(f);
-    return f === "REGION" ? stripParen(v) : v;
+  // 3) 보조 줄 — 블렌드는 BLEND_RATIO, 싱글은 선택한 부제목(주 타이틀 중복 제외)
+  const labelVal = (f) => (f === "REGION" ? stripParen(g(f)) : g(f));
+  let subItems = [];
+  if (cls.blend && g("BLEND_RATIO") && usedField !== "BLEND_RATIO") {
+    subItems = g("BLEND_RATIO")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+  } else {
+    const subOrder = ["PRODUCER", "WASHING_STATION", "REGION", "LOT"];
+    subItems = subOrder
+      .filter((k) => k !== usedField && design.subFields.includes(k))
+      .map(labelVal)
+      .filter(Boolean);
+  }
+  const subText = subItems.join(BAND_SEP);
+  const wrapSubItems = (maxW) => {
+    const unitW = B.subSize * BODY_F;
+    const out = [];
+    for (const item of subItems) {
+      if (out.length >= B.subMaxLines) break;
+      const last = out[out.length - 1];
+      if (last && textUnits(last + BAND_SEP + item) * unitW <= maxW) {
+        out[out.length - 1] = last + BAND_SEP + item;
+        continue;
+      }
+      const rem = B.subMaxLines - out.length;
+      if (rem <= 0) break;
+      for (const l of wrapN(item, B.subSize, BODY_F, maxW, rem)) out.push(l);
+    }
+    return out;
   };
 
-  // ── 플로우 레이아웃: 내용량에 따라 y를 흘려 배치 ──
-  // 헤드라인이 이미 쓴 장소·랏은 부제목에서 제외해 중복 인쇄를 막는다.
-  const usedInHead = headlineUsedFields(row);
-  const subOrder = SUB_POOL.map(([k]) => k).filter(
-    (k) => design.subFields.includes(k) && !usedInHead.includes(k),
-  );
-  const infoText = subOrder.map(labelVal).filter(Boolean).join(" · ");
-
-  // 로스팅일은 필수 정보라 사용자가 끄거나 순서를 바꿀 수 없는 고정 푸터로 인쇄한다.
-  // 가로형은 라벨 최하단에 한 줄로, 세로형(카드형)은 QR 좌측에 고정한다 —
-  // 가로형만 그 한 줄만큼 아래 flow 레이아웃의 바닥 예산을 당긴다(세로형은 QR 옆 여백을 쓰므로 본문 예산을 그대로 쓴다).
-  const CONTENT_BOTTOM = portrait ? BOTTOM : BOTTOM - S.specLH;
-
-  // 스펙 후보 확정 (퇴역·미등록 필드와 서브라인 중복 제외) — 최대 8개, 선택 순서가 우선순위
+  // 스펙 후보 준비 (NET_WEIGHT는 하단 용량 칸이 맡는다)
   const specPoolKeys = new Set(SPEC_POOL.map(([k]) => k));
   const labelOf = (k) => (SPEC_POOL.find(([key]) => key === k) || [k, k])[1];
   const specVal = (f) => {
@@ -511,116 +1077,556 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
   };
   const allSpecs = design.specFields
     .slice(0, 8)
-    .filter((f) => specPoolKeys.has(f) && !design.subFields.includes(f))
+    .filter((f) => specPoolKeys.has(f) && f !== "NET_WEIGHT" && !design.subFields.includes(f))
     .map((f) => [f, specVal(f)])
-    .filter(([, v]) => v);
-  const specFullMaxW = TEXT_MAX - S.specGapX;
-  const hasNote = !!g("TASTING_NOTE");
-  const infoStart = yCur;
+    // 블렌드는 분류 띠로 이미 드러나므로 "블렌드" 중복 스펙 값은 뺀다
+    .filter(([, v]) => v && !(cls.blend && isBlend(v)));
 
-  // 부제목(지역·가공·품종)은 절대 잘리면 안 되는 핵심 정보 — 본문 세로 예산 안에서 필요한 만큼
-  // 줄바꿈해 전문을 모두 싣는다(현실적으로 1~2줄). 남는 공간에만 스펙·노트를 채운다.
-  const maxSubLines = Math.max(1, Math.floor((CONTENT_BOTTOM - infoStart) / S.infoLH) + 1);
-  if (infoText) {
-    for (const line of wrapN(infoText, S.infoSize, 0.52, TEXT_MAX, maxSubLines)) {
-      els.push(textEl(S.margin, yCur, line, S.infoSize, { factor: 0.52, maxW: TEXT_MAX }));
-      yCur += S.infoLH;
+  let shown = [];
+  let topEndY = y;
+
+  if (!portrait) {
+    // 가로형(40×20 · 50×30): 보조 줄 + 스펙 줄 — 한 줄에 몰아넣지 않고 쓸 수 있는 줄에 나눠 구분한다
+    const yShift = headerText ? 0 : -(B.originSize + 0.5);
+    const subY = B.subY + yShift;
+    const specY = B.specY + yShift;
+    const specYs = [];
+    if (subText) {
+      els.push(txt(M, subY, subText, B.subSize, { factor: BODY_F, maxW: LEFT_W }));
+      topEndY = subY;
+      specYs.push(specY);
+    } else {
+      specYs.push(subY, specY);
     }
-  }
-
-  // 절취선: 보딩패스의 퍼포레이션 — 부제목 바로 아래
-  const divMin = portrait ? infoStart - S.infoLH + S.divOffset : S.divMin;
-  const divY = Math.max(divMin, yCur - S.infoLH + S.divOffset);
-  const divX2 = portrait ? W - S.margin : QR_X - S.quiet;
-  els.push(
-    `<line x1="${S.margin}" y1="${divY.toFixed(2)}" x2="${divX2.toFixed(2)}" y2="${divY.toFixed(2)}" stroke="${INK}" stroke-width="0.14" stroke-dasharray="0.55 0.4"/>`,
-  );
-
-  // 스펙 그리드: 절취선 아래 남는 공간에 채우되, 넘치면 우선순위 낮은(나중 선택) 항목부터 드롭한다.
-  // 값이 칸 절반 폭을 넘으면 그 항목만 전체 폭 단독 줄(최대 2줄 랩) — 로스팅 포인트는 "#95 (라이트)" 중 "#95"만.
-  // 테이스팅 노트(2순위)는 값이 있으면 반드시 표시하므로, 노트 한 줄을 스펙 채움 예산에서 미리 뺀다 —
-  // 공간이 부족하면 스펙(3순위 항목 포함)이 먼저 드롭되고 노트가 살아남는다.
-  const noteReserve = hasNote ? S.noteGapSpec + S.noteSize : 0;
-  const specBottom = CONTENT_BOTTOM - noteReserve;
-  const specTop = divY + S.specTopOff;
-  const specFits = (lines) => specTop + (Math.max(lines, 1) - 1) * S.specLH <= specBottom;
-  const specList = allSpecs.slice();
-  let specLayout = layoutSpecRows(specList, specValueSize, S, specFullMaxW);
-  while (specList.length > 0 && !specFits(specLayout.totalLines)) {
-    specList.pop();
-    specLayout = layoutSpecRows(specList, specValueSize, S, specFullMaxW);
-  }
-
-  const colX = portrait ? [S.margin, W / 2 + 0.6] : [S.margin, S.margin + S.col2];
-  let rowY = specTop;
-  specLayout.rows.forEach((row) => {
-    if (row.items.length === 2) {
-      row.items.forEach(([f, val], i) => {
-        els.push(specCell(S, colX[i], rowY, labelOf(f), val, specValueSize, INK));
+    const flow = layoutBandSpecs(
+      allSpecs,
+      B.specSize,
+      BODY_F,
+      specYs.map(() => LEFT_W),
+    );
+    shown = flow.shown;
+    flow.lines.forEach((line, i) => {
+      topEndY = specYs[i];
+      els.push(txt(M, specYs[i], line, B.specSize, { factor: BODY_F, maxW: LEFT_W }));
+    });
+  } else if (qrBottom) {
+    // 좁은 세로형(20×40 · 30×50): 상단 전폭 흐름(보조 줄 → 스펙 2~3줄) → 분류 띠 → 향미 → 하단 푸터+QR
+    let cy = y;
+    if (subItems.length) {
+      cy += B.subGap;
+      const lines = wrapSubItems(FULL_W);
+      lines.forEach((line, i) => {
+        if (i > 0) cy += B.subLH;
+        els.push(txt(M, cy, line, B.subSize, { factor: BODY_F, maxW: FULL_W }));
       });
-      rowY += S.specLH;
-    } else if (row.lines) {
-      const [f] = row.items[0];
-      row.lines.forEach((line, i) => {
-        if (i === 0) els.push(labelEl(colX[0], rowY, labelOf(f), S, INK));
+    }
+    if (allSpecs.length) {
+      const firstSpecY = cy + B.specGap;
+      const specYs = [];
+      for (let i = 0; i < B.specMaxLines; i++) specYs.push(firstSpecY + i * B.specLH);
+      const flow = layoutBandSpecs(
+        allSpecs,
+        B.specSize,
+        BODY_F,
+        specYs.map(() => FULL_W),
+      );
+      shown = flow.shown;
+      flow.lines.forEach((line, i) => {
+        cy = specYs[i];
+        els.push(txt(M, cy, line, B.specSize, { factor: BODY_F, maxW: FULL_W }));
+      });
+    }
+    topEndY = cy;
+  } else {
+    // 세로 카드형(50×60): 각 스펙을 항목명 + 값의 개별 행으로 분리해 시인성을 높인다
+    let cy = y;
+    if (subItems.length) {
+      cy += B.subGap;
+      const w0 = widthAt(cy, B.subSize);
+      const lines = wrapSubItems(w0);
+      lines.forEach((line, i) => {
+        if (i > 0) cy += B.subLH;
+        els.push(txt(M, cy, line, B.subSize, { factor: BODY_F, maxW: widthAt(cy, B.subSize) }));
+      });
+    }
+    if (allSpecs.length) {
+      let ry = Math.max(cy + B.specGap, QR_BOTTOM + 2.4);
+      const valueX = M + B.specValueX;
+      const valueW = W - M - valueX;
+      const maxBottom = B.footY1 - 15.5;
+      for (const [f, v] of allSpecs.slice(0, B.specMaxRows)) {
+        const vLines = wrapN(v, B.specSize, BODY_F, valueW, 2);
+        const nextBottom = ry + (vLines.length - 1) * B.specSize * 1.2;
+        if (nextBottom > maxBottom) break;
         els.push(
-          textEl(colX[0] + S.specGapX, rowY + i * S.specLH, line, specValueSize, {
-            factor: 0.55,
-            maxW: specFullMaxW,
-            font: MONO,
-            weight: "bold",
+          txt(M, ry, labelOf(f), B.specLabelSize, {
+            factor: LABEL_FACTOR,
+            maxW: B.specValueX - 1.0,
+            weight: "500",
+            spacing: +(B.specLabelSize * 0.08).toFixed(2),
+            fill: INK,
           }),
         );
-      });
-      rowY += row.lines.length * S.specLH;
-    } else {
-      const [f, val] = row.items[0];
-      els.push(specCell(S, colX[0], rowY, labelOf(f), val, specValueSize, INK));
-      rowY += S.specLH;
+        vLines.forEach((line, j) => {
+          if (j > 0) ry += B.specSize * 1.2;
+          els.push(txt(valueX, ry, line, B.specSize, { factor: BODY_F, maxW: valueW }));
+        });
+        cy = ry;
+        ry += B.specLH;
+        shown.push(f);
+      }
     }
-  });
-  // 테이스팅 노트: 항상 한 줄만, 본문 최하단(고정 푸터 바로 위)에 고정 — 스펙이 짧게 끝나도 붕 뜨지
-  // 않고 날짜 바로 위에 자리잡는다. 위에서 노트 한 줄을 예약해 뒀으므로 스펙과 겹치지 않는다(항상 표시).
-  if (hasNote) {
-    const line = fitNoteLine(g("TASTING_NOTE"), S.noteSize, 0.5, TEXT_MAX);
-    if (line) els.push(textEl(S.margin, CONTENT_BOTTOM, line, S.noteSize, { factor: 0.5, maxW: TEXT_MAX }));
+    topEndY = cy;
   }
 
-  // 세로형: QR 스텁 구획을 절취선으로 표시 (보딩패스의 티켓 스텁)
-  if (portrait) {
+  // 4) 분류 띠 — 하단 푸터가 아니라 상단 정보 블록 바로 아래에 상대 배치한다.
+  // 남는 여백은 향미 노트와 하단 푸터 사이에 모인다(PDF 2~9쪽 레이아웃 기준).
+  const footerHeadY = qrBottom ? QR_Y - B.footHeaderGap : B.footY1;
+  const maxBandY = qrBottom
+    ? footerHeadY - (hasLogo ? B.logoH : B.roasterySize) - B.bandH - B.noteGap - (B.noteLH || 0) - 1.0
+    : B.footY1 - B.footValueSize - B.bandH - B.noteGap - 0.8;
+  const topAnchorY = qrBottom ? topEndY : Math.max(topEndY, QR_BOTTOM);
+  const bandY = Math.min(maxBandY, topAnchorY + B.bandGap);
+  els.push(renderClassificationBand(M, bandY, FULL_W, B.bandH, cls, INK));
+
+  // 5) 테이스팅 노트 (필수 표시 정보 — 분류 띠 바로 아래에 상대 배치, 전폭 SemiBold, " · " 구분, 전 사이즈 표시)
+  const note = B.noteSize ? g("TASTING_NOTE") : "";
+  if (note) {
+    const noteLines = fitNoteLines(note, B.noteSize, TITLE_F, FULL_W, B.noteMaxLines || 1, SEP);
+    const startY = bandY + B.bandH + B.noteGap;
+    noteLines.forEach((line, i) => {
+      els.push(
+        txt(M, startY + i * (B.noteLH || 0), line, B.noteSize, {
+          factor: TITLE_F,
+          maxW: FULL_W,
+          weight: "600",
+        }),
+      );
+    });
+  }
+
+  // 6) 하단 푸터
+  const footValSize = Math.max(1.2, +(B.footValueSize * valueScale).toFixed(2));
+  const weightValSize = Math.max(1.3, +(B.weightSize * valueScale).toFixed(2));
+  const roastDate = g("ROAST_DATE");
+  const packDate = g("PACKAGE_DATE");
+  const netVal = design.specFields.includes("NET_WEIGHT") ? g("NET_WEIGHT") : "";
+  const formatRoastery = (raw, size, maxW) => {
+    const clean = raw.replace(/^\[|\]$/g, "").trim();
+    if (!clean) return "";
+    const bracketW = 2 * size * ORIGIN_F;
+    const inner = fitText(clean, size, ORIGIN_F, Math.max(size * ORIGIN_F, maxW - bracketW));
+    return `[${inner}]`;
+  };
+
+  if (qrBottom) {
+    // 좁은 세로형(20×40 · 30×50): QR 바로 위 전폭에 로스터리(좌)·용량(우), QR 왼쪽에 날짜 배치
+    const weightW = netVal ? textUnits(netVal) * weightValSize * VAL_F : 0;
+    const rstMaxW = Math.max(6, FULL_W - (weightW ? weightW + 1.2 : 0));
+    if (hasLogo) {
+      const lw = Math.min(B.logoW, rstMaxW);
+      els.push(
+        `<image x="${M.toFixed(2)}" y="${(footerHeadY - B.logoH + 0.4).toFixed(2)}" width="${lw.toFixed(2)}" height="${B.logoH}" preserveAspectRatio="xMinYMax meet" href="${logoDataUrl}"/>`,
+      );
+    } else {
+      const rst = formatRoastery(g("ROASTERY"), B.roasterySize, rstMaxW);
+      if (rst) {
+        els.push(
+          txt(M, footerHeadY, rst, B.roasterySize, {
+            factor: ORIGIN_F,
+            maxW: rstMaxW,
+            weight: "600",
+          }),
+        );
+      }
+    }
+    if (netVal) {
+      els.push(
+        txt(W - M, footerHeadY, netVal, weightValSize, {
+          factor: VAL_F,
+          maxW: FULL_W * 0.45,
+          weight: "600",
+          anchor: "end",
+        }),
+      );
+    }
+    const qrLeftW = Math.max(5, QR_X - B.quiet - M);
+    if (B.footStacked) {
+      // 20×40: 폭이 좁아 라벨/날짜를 세로로 2단 적층
+      const rLabelY = QR_Y + 1.3;
+      const rValY = rLabelY + B.footRowGap;
+      els.push(txt(M, rLabelY, B.footLabel1, B.footLabelSize, { factor: BODY_F, maxW: qrLeftW, fill: INK }));
+      if (roastDate) {
+        els.push(
+          textEl(M, rValY, roastDate, footValSize, {
+            factor: 0.58,
+            maxW: qrLeftW,
+            font: MONO,
+            weight: "500",
+          }),
+        );
+      }
+      if (packDate) {
+        const pLabelY = rValY + B.footBlockGap;
+        const pValY = pLabelY + B.footRowGap;
+        els.push(
+          txt(M, pLabelY, B.footLabel2, B.footLabelSize, { factor: BODY_F, maxW: qrLeftW, fill: INK }),
+        );
+        els.push(
+          textEl(M, pValY, packDate, footValSize, {
+            factor: 0.58,
+            maxW: qrLeftW,
+            font: MONO,
+            weight: "500",
+          }),
+        );
+      }
+    } else {
+      // 30×50: QR 왼쪽에 Roasted / Packed 한 줄씩, QR 하단과 맞춤
+      const fy2 = QR_BOTTOM - 0.5;
+      const fy1 = fy2 - 2.9;
+      const dateX = M + B.footDateOff;
+      const dateW = Math.max(6, qrLeftW - B.footDateOff);
+      els.push(
+        txt(M, fy1, B.footLabel1, B.footLabelSize, { factor: BODY_F, maxW: B.footDateOff - 0.5, fill: INK }),
+      );
+      if (roastDate) {
+        els.push(
+          textEl(dateX, fy1, roastDate, footValSize, {
+            factor: 0.58,
+            maxW: dateW,
+            font: MONO,
+            weight: "500",
+          }),
+        );
+      }
+      if (packDate) {
+        els.push(
+          txt(M, fy2, B.footLabel2, B.footLabelSize, {
+            factor: BODY_F,
+            maxW: B.footDateOff - 0.5,
+            fill: INK,
+          }),
+        );
+        els.push(
+          textEl(dateX, fy2, packDate, footValSize, {
+            factor: 0.58,
+            maxW: dateW,
+            font: MONO,
+            weight: "500",
+          }),
+        );
+      }
+    }
+  } else {
+    const dateX = M + B.footDateOff;
+    const dateMaxW = Math.max(8, textUnits(roastDate || packDate || "2026.09.27") * footValSize * 0.58);
+    const rightMaxW = Math.max(6, W - M - (dateX + dateMaxW + 1.2));
+
+    // 좌측 날짜 (고정폭 Medium 숫자로 두 줄 자릿수 정렬 + 감열 번짐 방지)
     els.push(
-      `<line x1="${S.margin}" y1="${(QR_Y - 1.2).toFixed(2)}" x2="${(W - S.margin).toFixed(2)}" y2="${(QR_Y - 1.2).toFixed(2)}" stroke="${INK}" stroke-width="0.14" stroke-dasharray="0.55 0.4"/>`,
+      txt(M, B.footY1, B.footLabel1, B.footLabelSize, {
+        factor: BODY_F,
+        maxW: B.footDateOff - 0.5,
+        fill: INK,
+      }),
+    );
+    if (roastDate) {
+      els.push(
+        textEl(dateX, B.footY1, roastDate, footValSize, {
+          factor: 0.58,
+          maxW: dateMaxW + 1.0,
+          font: MONO,
+          weight: "500",
+        }),
+      );
+    }
+    if (packDate) {
+      els.push(
+        txt(M, B.footY2, B.footLabel2, B.footLabelSize, {
+          factor: BODY_F,
+          maxW: B.footDateOff - 0.5,
+          fill: INK,
+        }),
+      );
+      els.push(
+        textEl(dateX, B.footY2, packDate, footValSize, {
+          factor: 0.58,
+          maxW: dateMaxW + 1.0,
+          font: MONO,
+          weight: "500",
+        }),
+      );
+    }
+
+    // 우측 용량 · 로스터리(또는 로고)
+    if (netVal) {
+      els.push(
+        txt(W - M, hasLogo ? B.weightYLogo : B.weightY, netVal, weightValSize, {
+          factor: VAL_F,
+          maxW: rightMaxW,
+          weight: "600",
+          anchor: "end",
+        }),
+      );
+    }
+    if (hasLogo) {
+      const lw = Math.min(B.logoW, rightMaxW);
+      els.push(
+        `<image x="${(W - M - lw).toFixed(2)}" y="${B.logoY}" width="${lw.toFixed(2)}" height="${B.logoH}" preserveAspectRatio="xMaxYMax meet" href="${logoDataUrl}"/>`,
+      );
+    } else {
+      const rst = formatRoastery(g("ROASTERY"), B.roasterySize, rightMaxW);
+      if (rst) {
+        els.push(
+          txt(W - M, B.roasteryY, rst, B.roasterySize, {
+            factor: ORIGIN_F,
+            maxW: rightMaxW,
+            weight: "600",
+            anchor: "end",
+          }),
+        );
+      }
+    }
+  }
+
+  // 7) 우상단 QR (고유번호 텍스트 제외)
+  let rects = "";
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (qr.isDark(r, c)) {
+        rects += `<rect x="${(QR_X + c * module).toFixed(4)}" y="${(QR_Y + r * module).toFixed(4)}" width="${module.toFixed(4)}" height="${module.toFixed(4)}" fill="#000"/>`;
+      }
+    }
+  }
+  els.push(rects);
+
+  const rawSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}mm" height="${H}mm" viewBox="0 0 ${W} ${H}">\n<rect width="${W}" height="${H}" fill="#fff"/>\n${els.filter(Boolean).join("\n")}\n</svg>`;
+  const svg = design.font === "serif" ? rawSvg.replaceAll(SANS, SERIF) : rawSvg;
+  const droppedSpecs = allSpecs.map(([f]) => f).filter((f) => !shown.includes(f));
+  return { svg, content, moduleCount: n, W, H, droppedSpecs };
+}
+
+/**
+ * @param {{dpi?: number}} [opts] dpi = 인쇄 대상 해상도. QR을 그 dpi의 도트 격자에 스냅한다(기본 203).
+ */
+export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, opts = {}) {
+  if ((design?.style || "band") !== "basic") {
+    return buildBandLabelSVG(row, design, logoDataUrl, opts);
+  }
+  const dpi = opts.dpi || 203;
+  const PITCH = dotPitch(dpi);
+  const S = SIZE_SPECS[design.size] || SIZE_SPECS["40x20"];
+  const { W, H } = S;
+  const M = S.margin;
+  const headlineSize = design.headlineSize || S.headline.def;
+  const valueSize = design.specValueSize || S.specVal.def;
+  const g = (k) => (row[k] || "").trim();
+  const portrait = S.orient === "portrait";
+
+  // QR을 먼저 만들어 도트 격자에 스냅된 실제 크기·위치를 확정한다 — 우하단, 아래 변을 S.qrBottom에 맞춘다.
+  const key = g("KEY").toUpperCase();
+  const content = `${BASE_URL}/${key}`;
+  const qr = qrcode(0, "M");
+  qr.addData(content, "Alphanumeric");
+  qr.make();
+  const n = qr.getModuleCount();
+  const module = qrDotsFor(design.size, dpi) * PITCH;
+  const QR_SIZE = module * n;
+  const QR_X = Math.round((W - M - QR_SIZE) / PITCH) * PITCH;
+  const QR_Y = Math.round((S.qrBottom - QR_SIZE) / PITCH) * PITCH;
+
+  const hasLogo = design.showLogo && logoDataUrl;
+  // 흑백 프린터용 옵션: 레드 채널을 전부 블랙으로 대체한다 (2도 인쇄가 불가능한 감열 프린터가 많음).
+  const INK = design.colorMode === "mono" ? "#000" : RED;
+
+  // 기준선 y·글자 크기 size인 줄이 쓸 수 있는 폭 — 로고(우상단)·QR(우하단)과 세로로 겹치면 그 왼쪽까지만.
+  const widthAt = (y, size) => {
+    let right = W - M;
+    if (hasLogo && y - size * 0.75 < S.logoBox[1] + S.logoBox[3]) right = Math.min(right, S.logoBox[0] - 0.8);
+    if (y + size * 0.25 > QR_Y - 0.4) right = Math.min(right, QR_X - S.quiet);
+    return right - M;
+  };
+  const rule = (y) => {
+    const x2 = M + widthAt(y, 0);
+    return `<line x1="${M}" y1="${y.toFixed(2)}" x2="${x2.toFixed(2)}" y2="${y.toFixed(2)}" stroke="${INK}" stroke-width="0.12"/>`;
+  };
+
+  const els = [];
+  if (hasLogo) {
+    const [lx, ly, lw, lh] = S.logoBox;
+    els.push(
+      `<image x="${lx}" y="${ly}" width="${lw}" height="${lh}" preserveAspectRatio="xMaxYMin meet" href="${logoDataUrl}"/>`,
     );
   }
 
-  // 고정 푸터: 로스팅일(항상) · 소분일(인쇄 시점 입력값이 있을 때 함께 표시 — #112)
-  const pkgd = g("PACKAGE_DATE");
-  if (portrait) {
-    // 카드형: QR 왼쪽 옆에 QR 하단과 맞춰 배치. 소분일이 있으면 "RSTD26.06.29 PKGD26.07.09" 한 줄로 촘촘하게.
-    const dateY = QR_Y + QR_SIZE;
-    if (pkgd) {
-      const tightGap = 0.3,
-        pairGap = 2.2;
-      let dx = S.margin;
-      [
-        ["RSTD", g("ROAST_DATE")],
-        ["PKGD", pkgd],
-      ].forEach(([label, value], i) => {
-        if (i > 0) dx += pairGap;
-        els.push(labelEl(dx, dateY, label, S, INK, 12));
-        dx += textUnits(label) * (S.specLabelSize * 0.5 + 0.1) + tightGap;
-        els.push(
-          textEl(dx, dateY, value, specValueSize, { factor: 0.55, maxW: 14, font: MONO, weight: "bold" }),
-        );
-        dx += textUnits(value) * specValueSize * 0.55;
-      });
-    } else {
-      els.push(specCell(S, S.margin, dateY, "RSTD", g("ROAST_DATE"), specValueSize, INK));
+  // 로스터리: 저장된 표기 그대로, 자간을 준 마이크로 캡스
+  const rst = g("ROASTERY");
+  if (rst) {
+    els.push(
+      textEl(M, S.roasteryY, rst, S.roasterySize, {
+        factor: 0.62,
+        maxW: widthAt(S.roasteryY, S.roasterySize),
+        weight: "bold",
+        spacing: +(S.roasterySize * 0.12).toFixed(2),
+        fill: INK,
+      }),
+    );
+  }
+
+  // 헤드라인 — 주(국가)는 크게, 부(장소·랏)는 그 아래 본문 크기로. 대문자로 강제하지 않는다(고유명사의 결).
+  // 말줄임 전에 글자 크기를 줄이고(가로형), 세로형은 줄을 바꾼다 — 이름이 잘리면 라벨이 무엇인지 모른다.
+  const head = buildHeadlineParts(row);
+  let y = S.headY;
+  if (head.primary) {
+    const hw = widthAt(y, headlineSize);
+    const titleMin = Math.min(1.4, +(S.headline.min * 0.6).toFixed(2));
+    const { lines, size } = fitTitleLines(
+      head.primary,
+      headlineSize,
+      titleMin,
+      HEAD_FACTOR,
+      hw,
+      S.headMaxLines,
+    );
+    lines.forEach((line, i) => {
+      if (i > 0) y += size * 1.1;
+      els.push(textEl(M, y, line, size, { factor: HEAD_FACTOR, maxW: widthAt(y, size), weight: "bold" }));
+    });
+  }
+
+  // 장소 줄: 헤드라인 부 + 고른 부제목(헤드라인이 이미 쓴 장소·랏은 빼서 중복 인쇄를 막는다)
+  const labelVal = (f) => (f === "REGION" ? stripParen(g(f)) : g(f));
+  const usedInHead = headlineUsedFields(row);
+  const subItems = SUB_POOL.map(([k]) => k)
+    .filter((k) => design.subFields.includes(k) && !usedInHead.includes(k))
+    .map(labelVal)
+    .filter(Boolean);
+  // 장소 줄은 라벨의 핵심 정보라 자르지 않는다(우선순위 부제목 > 스펙 > 노트) — 조금 줄여 보고, 그래도
+  // 넘치면 줄을 바꾼다. 가로형은 늘어난 줄만큼 스펙 자리가 줄어 스펙이 먼저 빠진다.
+  const whereText = [head.secondary, ...subItems].filter(Boolean).join(SEP);
+  let base = y; // 다음 블록이 이어질 마지막 기준선
+  if (whereText) {
+    y += S.whereGap;
+    const ww = widthAt(y, S.whereSize);
+    // 줄이는 건 그걸로 한 줄에 다 들어갈 때만 — 어차피 줄을 바꿀 거면 원래 크기로 바꾼다
+    const shrunk = fitSize(whereText, S.whereSize, +(S.whereSize * 0.88).toFixed(2), BODY_FACTOR, ww);
+    const size = fits(whereText, shrunk, BODY_FACTOR, ww) ? shrunk : S.whereSize;
+    const lh = size * 1.2;
+    const bottom = portrait ? y + lh * (S.whereMaxLines - 1) : S.ruleY - 1.0;
+    const maxLines = Math.max(1, Math.floor((bottom - y) / lh + 1e-6) + 1);
+    wrapN(whereText, size, BODY_FACTOR, ww, maxLines).forEach((line, i) => {
+      if (i > 0) y += lh;
+      els.push(textEl(M, y, line, size, { factor: BODY_FACTOR, maxW: widthAt(y, size) }));
+    });
+    base = y;
+  }
+
+  // 스펙 후보 — 용량(NET)은 하단 칸이 맡으므로 여기서 뺀다. 선택 순서가 우선순위(최대 8개).
+  const specPoolKeys = new Set(SPEC_POOL.map(([k]) => k));
+  const labelOf = (k) => (SPEC_POOL.find(([key]) => key === k) || [k, k])[1];
+  const specVal = (f) => {
+    if (f === "AGTRON") return g(f).split(/\s+/)[0];
+    if (f === "PROCESS" || f === "VARIETY") return displayValue(g(f));
+    return g(f);
+  };
+  const allSpecs = design.specFields
+    .slice(0, 8)
+    .filter((f) => specPoolKeys.has(f) && f !== "NET_WEIGHT" && !design.subFields.includes(f))
+    .map((f) => [f, specVal(f)])
+    .filter(([, v]) => v);
+  const note = S.noteSize ? g("TASTING_NOTE") : "";
+  let shown = [];
+
+  if (!portrait) {
+    // 가로형: 스펙 값 줄 → (노트) → 실선 → 하단 칸. 노트는 스펙보다 먼저 자리를 받는다.
+    const noteY = S.ruleY - 1.2;
+    const limit = (note ? noteY - S.specLH : S.ruleY - 1.0) + 0.001;
+    const first = base + S.specGap;
+    const widths = [];
+    for (let ly = first; ly <= limit; ly += S.specLH) widths.push(widthAt(ly, S.specSize));
+    const flow = flowSpecValues(allSpecs, S.specSize, widths);
+    shown = flow.shown;
+    flow.lines.forEach((line, i) => {
+      const ly = first + i * S.specLH;
+      els.push(textEl(M, ly, line, S.specSize, { factor: BODY_FACTOR, maxW: widths[i] }));
+    });
+    if (note) {
+      const nw = widthAt(noteY, S.noteSize);
+      const line = fitNoteLine(note, S.noteSize, BODY_FACTOR, nw);
+      if (line) els.push(textEl(M, noteY, line, S.noteSize, { factor: BODY_FACTOR, maxW: nw }));
     }
+    els.push(rule(S.ruleY));
   } else {
-    // 가로형: 라벨 최하단에 RSTD | PKGD 한 줄(2열), 소분일이 비어 있으면 RSTD만
-    els.push(specCell(S, colX[0], BOTTOM, "RSTD", g("ROAST_DATE"), specValueSize, INK));
-    if (pkgd) els.push(specCell(S, colX[1], BOTTOM, "PKGD", pkgd, specValueSize, INK));
+    // 세로형: 실선 → 스펙 표(항목 라벨 + 값, 긴 값은 2줄까지) → 실선 → 노트 → 하단 칸
+    const rule1 = base + 2.6;
+    const firstRow = rule1 + S.specGap;
+    const bodyBottom = S.footLabelY - S.footLabelSize - 2.0; // 노트(또는 마지막 실선)가 내려올 수 있는 한계
+    const valueX = M + S.specValueX;
+    const valueW = W - M - valueX;
+    const rowsOf = (list) =>
+      list.map(([f, v]) => ({ f, lines: wrapN(v, S.specSize, BODY_FACTOR, valueW, 2) }));
+    const heightOf = (rows) =>
+      rows.reduce((h, r, i) => h + (i ? S.specLH : 0) + (r.lines.length - 1) * S.specSize * 1.2, 0);
+    // 스펙 표 뒤에 이어지는 것(실선·노트)이 한계 안에 드는가
+    const tailFits = (rows) => {
+      const lastY = rows.length ? firstRow + heightOf(rows) : base;
+      const rule2 = rows.length ? lastY + 2.4 : rule1;
+      return (note ? rule2 + 3.8 : rule2) <= bodyBottom;
+    };
+    const list = allSpecs.slice();
+    let rows = rowsOf(list);
+    while (list.length && !tailFits(rows)) {
+      list.pop();
+      rows = rowsOf(list);
+    }
+    shown = list.map(([f]) => f);
+    if (rows.length || note) els.push(rule(rule1));
+    let afterY = rule1;
+    let ry = firstRow;
+    rows.forEach((r, i) => {
+      if (i) ry += S.specLH;
+      els.push(labelEl(M, ry, labelOf(r.f), S.specLabelSize, INK, S.specValueX - 0.8));
+      r.lines.forEach((line, j) => {
+        if (j) ry += S.specSize * 1.2;
+        els.push(textEl(valueX, ry, line, S.specSize, { factor: BODY_FACTOR, maxW: valueW }));
+      });
+    });
+    // 노트는 QR(또는 QR 위 하단 칸) 바로 위까지 내려 하단 칸에 붙인다 — 스펙이 짧아도 붕 뜨지 않게.
+    let noteY = afterY + 3.8;
+    const noteAnchor = S.footAboveQr ? bodyBottom : QR_Y - 1.2;
+    if (rows.length) {
+      if (note) noteY = Math.min(bodyBottom, Math.max(ry + 2.4 + 3.8, noteAnchor));
+      afterY = noteY - 3.8;
+      if (note) els.push(rule(afterY));
+    }
+    if (note) {
+      const nw = widthAt(noteY, S.noteSize);
+      const line = fitNoteLine(note, S.noteSize, BODY_FACTOR, nw);
+      if (line) els.push(textEl(M, noteY, line, S.noteSize, { factor: BODY_FACTOR, maxW: nw }));
+    }
+  }
+
+  // 하단 칸: 로스팅일 · 소분일(인쇄 시점 입력, 비우면 생략 — #112) · 용량. 라벨에서 가장 큰 정보다.
+  // 로스팅일은 필수라 값이 비어도 칸을 남긴다(손으로 적을 자리). 용량은 스펙 토글(NET_WEIGHT)을 따른다.
+  // 칸이 QR 왼쪽 폭에 다 들어갈 때까지 값 글자 크기를 줄인다(칸을 빼지 않는다).
+  const cells = [
+    ["ROASTED", g("ROAST_DATE")],
+    ["PACKED", g("PACKAGE_DATE")],
+    ["NET", design.specFields.includes("NET_WEIGHT") ? g("NET_WEIGHT") : ""],
+  ].filter(([label, v]) => v || label === "ROASTED");
+  const footW = S.footAboveQr ? W - M * 2 : widthAt(S.footValueY, valueSize);
+  const cellW = (label, v, s) =>
+    Math.max(labelWidth(label, S.footLabelSize), textUnits(v || "00.00.00") * s * VALUE_FACTOR);
+  const total = (s) => cells.reduce((a, [l, v]) => a + cellW(l, v, s), 0) + S.footGap * (cells.length - 1);
+  let vs = valueSize;
+  while (vs > 0.9 && total(vs) > footW) vs = Math.round((vs - 0.05) * 100) / 100;
+  let fx = M;
+  for (const [label, v] of cells) {
+    const cw = cellW(label, v, vs);
+    els.push(labelEl(fx, S.footLabelY, label, S.footLabelSize, INK, cw));
+    els.push(textEl(fx, S.footValueY, v, vs, { factor: VALUE_FACTOR, maxW: M + footW - fx, weight: "bold" }));
+    fx += cw + S.footGap;
   }
 
   // QR 렌더: 도트 격자 스냅 좌표 (소수 4자리 유지로 누적 오차 방지)
@@ -637,14 +1643,15 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
     textEl(QR_X + QR_SIZE / 2, QR_Y + QR_SIZE + S.keyGap, key, S.keySize, {
       factor: 0.55,
       // QR 폭보다 조금 넓게 허용한다 — 300dpi QR(약 8.5mm)은 KEY 10자보다 좁아 KEY가 잘렸다.
-      maxW: QR_SIZE + 2 * Math.min(S.quiet, S.margin),
+      maxW: QR_SIZE + 2 * Math.min(S.quiet, M),
       font: MONO,
       anchor: "middle",
     }),
   );
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}mm" height="${H}mm" viewBox="0 0 ${W} ${H}">\n<rect width="${W}" height="${H}" fill="#fff"/>\n${els.filter(Boolean).join("\n")}\n</svg>`;
-  const droppedSpecs = allSpecs.slice(specList.length).map(([f]) => f);
+  const rawSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}mm" height="${H}mm" viewBox="0 0 ${W} ${H}">\n<rect width="${W}" height="${H}" fill="#fff"/>\n${els.filter(Boolean).join("\n")}\n</svg>`;
+  const svg = design.font === "serif" ? rawSvg.replaceAll(SANS, SERIF) : rawSvg;
+  const droppedSpecs = allSpecs.map(([f]) => f).filter((f) => !shown.includes(f));
   return { svg, content, moduleCount: n, W, H, droppedSpecs };
 }
 
