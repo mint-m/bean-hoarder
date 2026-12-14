@@ -414,9 +414,10 @@ test("export/import: 보관(archived) 상태가 백업을 통과한다", async (
 
   await setArchived(true);
   const backup = await (await api("/export.csv", { headers: user.auth })).text();
-  // 고정 후미 열. 계약 문서 수정(#77): 상세 정보 5열(FARM…BLEND_RATIO)이 COFFEE_NAME 뒤에 붙어 ARCHIVED 바로 앞이
-  // BLEND_RATIO가 됐다 — 열 추가는 백업 계약이 허용한 방향(추가만, 위치는 끝)이라 옛 백업 복원은 그대로다.
-  expect(backup).toContain("COFFEE_NAME,FARM,DISTRICT,PROCESS_DETAIL,PROJECT,BLEND_RATIO,ARCHIVED");
+  // 고정 후미 열. 열 추가는 백업 계약이 허용한 방향(추가만, 위치는 끝)이라 옛 백업 복원은 그대로다.
+  expect(backup).toContain(
+    "COFFEE_NAME,FARM,DISTRICT,PROCESS_DETAIL,PROJECT,BLEND_RATIO,DECAF,INFUSED,ARCHIVED",
+  );
   expect(backup).toContain(`${data.key},`);
   expect(backup.trimEnd().endsWith(",1")).toBe(true); // boolean이 아니라 0/1 (엑셀 왕복 대비)
 

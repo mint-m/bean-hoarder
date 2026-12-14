@@ -64,6 +64,10 @@ export const BEAN_FIELDS = [
   { column: "project", csv: "PROJECT" },
   // 블렌드 구성 — **여러 줄** 텍스트, 한 줄에 구성 하나("Ethiopia West Arsi … 50%")
   { column: "blend_ratio", csv: "BLEND_RATIO" },
+  // 원두 분류 플래그 — 라벨 분류 띠·원두 유형 판별용("1" 해당 / "0" 아님 / "" 미지정 시 텍스트 자동 판별).
+  // CSV 하위호환을 위해 맨 끝에 붙인다. 싱글/블렌드는 ORIGIN === "블렌드"가 단일 소스다.
+  { column: "decaf", csv: "DECAF" },
+  { column: "infused", csv: "INFUSED" },
 ] as const satisfies readonly BeanFieldDef[];
 
 export type BeanColumn = (typeof BEAN_FIELDS)[number]["column"];

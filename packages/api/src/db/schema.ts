@@ -40,6 +40,8 @@ export const beans = sqliteTable(
     process_detail: text().notNull().default(""),
     project: text().notNull().default(""),
     blend_ratio: text().notNull().default(""),
+    decaf: text().notNull().default(""),
+    infused: text().notNull().default(""),
     archived: integer().notNull().default(0),
     created_at: text().notNull().default(sql`(datetime('now'))`),
   },

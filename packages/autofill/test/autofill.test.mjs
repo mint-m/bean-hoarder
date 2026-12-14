@@ -309,3 +309,17 @@ test("구성 줄 없이 표제만 있으면 다음 라벨 줄을 구성으로 �
   assert.equal(out.BLEND_RATIO, undefined);
   assert.equal(out.PROCESS, "Natural");
 });
+
+test("원두 분류: 디카페인·인퓨즈드 키워드를 DECAF·INFUSED('1')로 추출한다", () => {
+  const decaf = parseBeanText("Colombia Huila Sugarcane EA Decaf Washed");
+  assert.equal(decaf.DECAF, "1");
+  assert.equal(decaf.INFUSED, undefined);
+
+  const infused = parseBeanText("Colombia Jairo Arcila Peach Co-ferment Castillo");
+  assert.equal(infused.INFUSED, "1");
+  assert.equal(infused.DECAF, undefined);
+
+  const plain = parseBeanText("Ethiopia Yirgacheffe Washed Heirloom");
+  assert.equal(plain.DECAF, undefined);
+  assert.equal(plain.INFUSED, undefined);
+});

@@ -397,6 +397,22 @@ export function parseBeanText(text) {
     if (m) out.SOURCE_URL = m[0];
   }
 
+  // 9) 원두 분류 플래그: 디카페인·인퓨즈드 키워드 감지
+  if (
+    !out.DECAF &&
+    /\bdecaf(?:feinated)?\b|디카페인|sugarcane\s*ea\b|\bswiss\s*water\b|\bmountain\s*water\b|\bea\s*decaf\b|\bco2\s*decaf\b/i.test(
+      whole,
+    )
+  ) {
+    out.DECAF = "1";
+  }
+  if (
+    !out.INFUSED &&
+    /\bco-?ferment(?:ed|ation)?\b|코퍼멘|\binfused\b|인퓨즈|\bflavored\b|\bflavoured\b|가향/i.test(whole)
+  ) {
+    out.INFUSED = "1";
+  }
+
   return out;
 }
 
@@ -421,4 +437,6 @@ export const FIELD_LABELS_KO = {
   MEMO: "기타 정보",
   PROJECT: "프로젝트",
   BLEND_RATIO: "블렌드 구성",
+  DECAF: "디카페인",
+  INFUSED: "인퓨즈드",
 };

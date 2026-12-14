@@ -134,7 +134,7 @@ export const NOTE_OPTIONS = [
   "Winey",
 ];
 
-/** 라벨 출력 시점 소분일(PKGD) 추천 — 기본값 오늘, 달력을 열지 않고 빠르게 바꾼다(#112). */
+/** 라벨 출력 시점 소분일(PACKED) 추천 — 기본값 오늘, 달력을 열지 않고 빠르게 바꾼다(#112). */
 export function packageDateChips(): { label: string; value: string }[] {
   return [
     { label: "오늘", value: isoOffset(0) },

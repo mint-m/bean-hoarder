@@ -72,6 +72,22 @@ export function buildHeadline(row: HeadlineRow): string {
   return head;
 }
 
+/**
+ * 헤드라인을 두 층으로 나눈다 — 라벨이 국가(주)를 크게, 장소·랏(부)을 그 아래 작게 싣는다.
+ * 무엇을 조합하는지는 buildHeadline과 같고 나누는 자리만 정한다: 주는 국가(없으면 장소, 그것도 없으면 랏),
+ * 부는 그 뒤의 나머지. 시그니쳐/블렌드명은 통째로 주이고 부는 없다.
+ * 카드·덱은 한 줄짜리 buildHeadline을 그대로 쓴다.
+ */
+export function buildHeadlineParts(row: HeadlineRow): { primary: string; secondary: string } {
+  const name = String(row.COFFEE_NAME ?? "").trim();
+  if (name) return { primary: name, secondary: "" };
+  const pk = placeKey(row);
+  const tail = [pk ? g(row, pk) : "", g(row, "LOT")].filter(Boolean);
+  const origin = g(row, "ORIGIN");
+  if (origin) return { primary: origin, secondary: tail.join(" · ") };
+  return { primary: tail[0] ?? "", secondary: tail.slice(1).join(" · ") };
+}
+
 /** 헤드라인이 소비한 부제목 후보 필드 — 중복 표시 방지용. COFFEE_NAME 오버라이드 시 빈 배열. */
 export function headlineUsedFields(row: HeadlineRow): string[] {
   if (String(row.COFFEE_NAME ?? "").trim()) return [];

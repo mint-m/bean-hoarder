@@ -39,6 +39,8 @@ test("파생 상수: 기존 _lib.js와 동일한 순서·구성 (계약 고정)"
     "process_detail",
     "project",
     "blend_ratio",
+    "decaf",
+    "infused",
   ]);
   assert.deepEqual(CSV_HEADERS, [
     "KEY",
@@ -65,6 +67,8 @@ test("파생 상수: 기존 _lib.js와 동일한 순서·구성 (계약 고정)"
     "PROCESS_DETAIL",
     "PROJECT",
     "BLEND_RATIO",
+    "DECAF",
+    "INFUSED",
     "ARCHIVED", // 보관 상태 — 고정 후미 열 (BEAN_FIELDS 파생이 아니다)
   ]);
   assert.deepEqual(REQUIRED_LABELS, {
