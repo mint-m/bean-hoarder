@@ -75,7 +75,14 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked, blocke
     } catch (e) {
       // 기기 선택 창을 닫은 것만 오류가 아니다 — 나머지는 메시지에 "cancel"이 들어 있어도 알린다.
       if (e instanceof PrintCancelledError) setStatus({ msg: "", cls: "" });
-      else setStatus({ msg: `인쇄 실패: ${e instanceof Error ? e.message : String(e)}`, cls: "error" });
+      else {
+        // 성공 분기와 같은 기준 — 그사이 대상이 바뀌었으면 어느 라벨의 실패인지 밝힌다.
+        const msg = e instanceof Error ? e.message : String(e);
+        setStatus({
+          msg: gen === targetGen.current ? `인쇄 실패: ${msg}` : `직전 라벨(${what}) 인쇄 실패: ${msg}`,
+          cls: "error",
+        });
+      }
     }
   }
 
