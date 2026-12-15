@@ -119,6 +119,26 @@ export function insertByPriority(specFields: string[], key: string): string[] {
   return next;
 }
 
+/** 부제목 줄에 한 번에 보이는 최대 항목 수 */
+export const SUB_FIELD_MAX = 3;
+
+/**
+ * 부제목 줄에 항목을 더한다 — 3개 상한은 지금 값이 있는 항목만 센다.
+ * 값 없는 묵은 키(기본값·옛 저장값)가 상한을 차지해 체크가 영구히 막히지 않게 하되,
+ * 배열이 상한을 넘칠 때만 그런 키를 앞에서부터 덜어 내 다른 빈 항목의 설정은 남긴다.
+ */
+export function addSubField(subFields: string[], key: string, hasVal: (k: string) => boolean): string[] {
+  if (subFields.includes(key)) return subFields;
+  if (subFields.filter(hasVal).length >= SUB_FIELD_MAX) return subFields;
+  const next = [...subFields, key];
+  while (next.length > SUB_FIELD_MAX) {
+    const stale = next.findIndex((k) => k !== key && !hasVal(k));
+    if (stale < 0) break;
+    next.splice(stale, 1);
+  }
+  return next;
+}
+
 export function sameFieldSet(a: string[] | undefined, b: string[] | undefined): boolean {
   return !!a && !!b && a.length === b.length && a.every((k) => b.includes(k));
 }

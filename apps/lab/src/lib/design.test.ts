@@ -2,6 +2,7 @@
 import { LEGACY_DEFAULT_FIELDS, SIZE_DEFAULT_FIELDS, SIZE_SPECS } from "@bnhd/label";
 import { beforeEach, expect, test } from "vitest";
 import {
+  addSubField,
   effectiveLabelDesign,
   loadDesign,
   loadDevMode,
@@ -110,4 +111,21 @@ test("실험·개발자 기능: 기본 꺼짐, 꺼져 있으면 분류 띠·흑�
   expect(effectiveLabelDesign(custom, true)).toEqual(custom);
   saveDevMode(false);
   expect(loadDevMode()).toBe(false);
+});
+
+test("부제목 3개 상한은 값이 있는 항목만 센다 — 빈 묵은 키가 체크를 막지 않는다", () => {
+  const filled = new Set(["PRODUCER"]);
+  const hasVal = (k: string) => filled.has(k);
+  // 기본 부제목 3개가 모두 빈 채로 남아 있어도 값이 있는 PRODUCER는 켜진다
+  const next = addSubField(["REGION", "LOT", "WASHING_STATION"], "PRODUCER", hasVal);
+  expect(next).toContain("PRODUCER");
+  expect(next).toHaveLength(3);
+  // 넘칠 때 덜어 낸 건 빈 키 하나뿐 — 나머지 빈 항목 설정은 남는다
+  expect(next).toEqual(["LOT", "WASHING_STATION", "PRODUCER"]);
+});
+
+test("부제목: 상한 아래면 빈 항목 설정을 지우지 않고, 값 있는 항목이 3개면 더하지 않는다", () => {
+  expect(addSubField(["REGION"], "LOT", (k) => k === "LOT")).toEqual(["REGION", "LOT"]);
+  const full = ["REGION", "LOT", "WASHING_STATION"];
+  expect(addSubField(full, "PRODUCER", () => true)).toBe(full);
 });

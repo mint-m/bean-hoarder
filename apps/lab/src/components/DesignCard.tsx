@@ -1,7 +1,7 @@
 // 라벨 디자인 카드 — 표시 정보(부제목/스펙) 및 실험·개발자 기능(라벨 유형 · 색상 · 글자 크기 · 로고).
 import { LABEL_STYLES, type LabelDesign, type LabelStyle, SPEC_POOL, SUB_POOL } from "@bnhd/label";
 import type { ApiResult } from "../lib/api";
-import { insertByPriority } from "../lib/design";
+import { addSubField, insertByPriority } from "../lib/design";
 import { downscaleLogo } from "../lib/format";
 import type { FormKey, FormState, StatusLine } from "../types";
 import type { LogoState } from "../Workspace";
@@ -155,8 +155,8 @@ export default function DesignCard(p: Props) {
               onChange={(e) => {
                 setDesign((d) => {
                   if (e.target.checked) {
-                    if (d.subFields.length >= 3 || d.subFields.includes(key)) return d;
-                    return { ...d, subFields: [...d.subFields, key] };
+                    const subFields = addSubField(d.subFields, key, hasVal);
+                    return subFields === d.subFields ? d : { ...d, subFields };
                   }
                   return { ...d, subFields: d.subFields.filter((k) => k !== key) };
                 });
