@@ -700,7 +700,9 @@ test("장식 없음: 상단 색 띠·로스터리 도트·점선 없이 가는 �
 test("헤드라인 줄바꿈은 구분점(·)을 줄 첫머리로 끌고 가지 않는다", () => {
   const row = { ...ROW, ORIGIN: "COLOMBIA", REGION: "", PRODUCER: "Elias Roa", LOT: "La Cabaña" };
   const { svg } = buildLabelSVG(row, designFor("50x60"), null, { dpi: 300 });
+  assert.ok(!/>[^<]*COLOMBIA[^<]*La Cabaña[^<]*</.test(svg), "헤드라인이 실제로 두 줄로 나뉨");
   assert.ok(!/>·/.test(svg), "줄 첫머리 구분점 없음");
+  assert.ok(!/·<\/text>/.test(svg), "줄 끝 구분점 없음");
 });
 
 // ── 분류 띠(band) 컨셉 (기본값) ──────────────────────────────────
