@@ -944,10 +944,17 @@ test("분류 띠: 이름·스펙·노트가 긴 원두도 8조합·전 사이즈
           ];
           const note = texts.find((m) => m[3].startsWith("Jasmine"));
           assert.ok(+note[1] - +note[2] * 0.72 - bottom >= 0.2, `${label} 노트와 띠 간격`);
-          const noteEnd = texts.find((m) => m[3].includes("Syrupy")) ?? note;
+          // 노트는 첫 줄과 같은 x·글자 크기로 이어진다 — 실제로 찍힌 마지막 줄을 푸터와 비교한다.
+          const noteEnd = texts
+            .filter((m) => m[2] === note[2] && /Jasmine|peach|orange|Syrupy/.test(m[3]))
+            .at(-1);
           const weight = texts.find((m) => m[3] === "20g");
           const gapToWeight = +weight[1] - +weight[2] * 0.72 - (+noteEnd[1] + +noteEnd[2] * 0.22);
           assert.ok(gapToWeight >= 0, `${label} 노트 끝과 용량 간격 ${gapToWeight.toFixed(2)}mm`);
+          const image = /<image [^>]*? y="([\d.]+)"/.exec(svg);
+          if (image) {
+            assert.ok(+image[1] - (+noteEnd[1] + +noteEnd[2] * 0.22) >= 0, `${label} 노트 끝과 로고 간격`);
+          }
           const above = texts.filter((m) => +m[1] < +note[1] - 0.01);
           // 디센더 끝이 1도트 안쪽으로 닿는 것까지만 허용한다.
           const textBottom = Math.max(...above.map((m) => +m[1] + +m[2] * 0.22));
@@ -964,6 +971,27 @@ test("분류 띠: 이름·스펙·노트가 긴 원두도 8조합·전 사이즈
       }
     }
   }
+});
+
+test("분류 띠: 이름 없는 블렌드는 첫 비율을 타이틀로, 나머지 비율을 보조 줄로 싣는다", () => {
+  const row = {
+    KEY: "TEST26-001",
+    ORIGIN: "블렌드",
+    BLEND_RATIO: "Brazil 60%\nEthiopia 40%",
+    TASTING_NOTE: "Cocoa",
+  };
+  for (const size of Object.keys(SIZE_SPECS)) {
+    const { svg } = buildLabelSVG(row, designFor(size, "band"));
+    assert.equal(svg.match(/Brazil 60%/g)?.length, 1, `${size} 첫 비율은 타이틀 한 번만`);
+    assert.ok(svg.includes("Ethiopia 40%"), `${size} 둘째 비율`);
+  }
+});
+
+test("긴 첫 단어 뒤의 이름이 잘리면 말줄임표로 드러낸다", () => {
+  const row = { ...ROW, COFFEE_NAME: "Supercalifragilisticexpialidocious Reserve Lot" };
+  const { svg } = buildLabelSVG(row, designFor("40x20", "band"));
+  assert.ok(!svg.includes("Reserve"));
+  assert.match(svg, /Supercalifragilisticexpialidocious…/);
 });
 
 test("분류 띠 20x40: 향미 노트가 한 줄이면 두 줄 자리를 비워 두느라 스펙을 빼지 않는다", () => {

@@ -384,11 +384,11 @@ function wrapWords(text, size, factor, maxW, maxLines) {
     }
     if (!cur) {
       // 단일 어절 자체가 한 줄 폭보다 길다 — 단어 중간을 쪼개지 않고 한 줄에 통째로 둔다.
-      lines.push(w);
       i += 1;
-      if (lines.length === maxLines) {
-        return { lines, overflow: i < words.length || textUnits(w) * unitW > maxW };
-      }
+      const isLast = lines.length === maxLines - 1;
+      // 마지막 줄인데 단어가 남으면 잘렸음을 말줄임(…)으로 드러낸다
+      lines.push(isLast && i < words.length ? `${w}…` : w);
+      if (isLast) return { lines, overflow: i < words.length || textUnits(w) * unitW > maxW };
       continue;
     }
     if (lines.length === maxLines - 1) {
@@ -1054,13 +1054,15 @@ function buildBandLabelSVG(row, design, logoDataUrl, opts = {}) {
 
   // 3) 보조 줄 — 블렌드는 BLEND_RATIO, 싱글은 선택한 부제목(주 타이틀 중복 제외)
   const labelVal = (f) => (f === "REGION" ? stripParen(g(f)) : g(f));
-  let subItems = [];
-  if (cls.blend && g("BLEND_RATIO") && usedField !== "BLEND_RATIO") {
-    subItems = g("BLEND_RATIO")
-      .split("\n")
-      .map((l) => l.trim())
-      .filter(Boolean);
-  } else {
+  // 첫 비율 줄을 주 타이틀로 썼으면 나머지 줄만 싣는다
+  let subItems = cls.blend
+    ? g("BLEND_RATIO")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(usedField === "BLEND_RATIO" ? 1 : 0)
+    : [];
+  if (!subItems.length) {
     const subOrder = ["PRODUCER", "WASHING_STATION", "REGION", "LOT"];
     subItems = subOrder
       .filter((k) => k !== usedField && design.subFields.includes(k))
