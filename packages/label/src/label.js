@@ -546,6 +546,8 @@ const BAND_WAVE_AMP = 0.25;
 const BAND_WAVE_CLEAR = 0.2;
 // 08(물결 점선)은 마루가 주 띠에 붙는다 — 점선은 물결이 약하게 보여, 띄울 자리를 파고에 써서 물결로 읽히게 한다.
 const BAND_DOT_WAVE_AMP = 0.35;
+// 자리가 빠듯할 때 띠 아래끝과 향미 노트 대문자 윗변 사이에 남기는 최소 여백.
+const BAND_NOTE_CLEAR = 0.25;
 
 /** 블렌드 띠의 주 띠 두께와 전체 높이 — 속 빈 주 띠(06·08)·물결(07·08)이 사이즈 기본 높이에 안 들어가면 늘린다. */
 function blendBandMetrics(h, cls) {
@@ -1101,6 +1103,19 @@ function buildBandLabelSVG(row, design, logoDataUrl, opts = {}) {
   let shown = [];
   let topEndY = y;
 
+  // 띠가 내려갈 수 있는 한계 — 향미 노트가 푸터에 닿지 않는 자리. 07·08처럼 기본보다 높은 띠는 늘어난 만큼을
+  // 노트와의 여백에서 먼저 흡수한다(그러지 않으면 띠가 위로 밀려 스펙 줄·QR 여백을 침범한다).
+  const footerHeadY = qrBottom ? QR_Y - B.footHeaderGap : B.footY1;
+  const bandH = cls.blend ? blendBandMetrics(B.bandH, cls).total : B.bandH;
+  const maxNoteY = qrBottom
+    ? footerHeadY - (hasLogo ? B.logoH : B.roasterySize) - (B.noteLH || 0) - 1.0
+    : B.footY1 - B.footValueSize - 0.8;
+  const tightNoteGap = Math.min(
+    B.noteGap,
+    Math.max(B.noteGap - (bandH - B.bandH), B.noteSize * 0.72 + BAND_NOTE_CLEAR),
+  );
+  const maxBandY = maxNoteY - bandH - tightNoteGap;
+
   if (!portrait) {
     // 가로형(40×20 · 50×30): 보조 줄 + 스펙 줄 — 한 줄에 몰아넣지 않고 쓸 수 있는 줄에 나눠 구분한다
     const yShift = headerText ? 0 : -(B.originSize + 0.5);
@@ -1139,7 +1154,12 @@ function buildBandLabelSVG(row, design, logoDataUrl, opts = {}) {
     if (allSpecs.length) {
       const firstSpecY = cy + B.specGap;
       const specYs = [];
-      for (let i = 0; i < B.specMaxLines; i++) specYs.push(firstSpecY + i * B.specLH);
+      for (let i = 0; i < B.specMaxLines; i++) {
+        // 띠에 닿을 줄은 쓰지 않는다 — 넘친 스펙은 "자리 부족"으로 빠진다.
+        const lineY = firstSpecY + i * B.specLH;
+        if (lineY + B.specSize * 0.22 > maxBandY) break;
+        specYs.push(lineY);
+      }
       const flow = layoutBandSpecs(
         allSpecs,
         B.specSize,
@@ -1197,23 +1217,17 @@ function buildBandLabelSVG(row, design, logoDataUrl, opts = {}) {
 
   // 4) 분류 띠 — 하단 푸터가 아니라 상단 정보 블록 바로 아래에 상대 배치한다.
   // 남는 여백은 향미 노트와 하단 푸터 사이에 모인다(PDF 2~9쪽 레이아웃 기준).
-  const footerHeadY = qrBottom ? QR_Y - B.footHeaderGap : B.footY1;
-  const hollowBlend = cls.blend && cls.decaf;
-  const bandH = cls.blend ? blendBandMetrics(B.bandH, cls).total : B.bandH;
-  const maxBandY = qrBottom
-    ? footerHeadY - (hasLogo ? B.logoH : B.roasterySize) - bandH - B.noteGap - (B.noteLH || 0) - 1.0
-    : B.footY1 - B.footValueSize - bandH - B.noteGap - 0.8;
   const topAnchorY = qrBottom ? topEndY : Math.max(topEndY, QR_BOTTOM);
   const flowY = Math.min(maxBandY, topAnchorY + B.bandGap);
   // 속 빈 주 띠는 도트 격자에 맞춘다 — 어긋나면 흑백 변환에서 외곽선이 1도트 두꺼워져 속이 좁아진다.
-  const bandY = hollowBlend ? Math.floor(flowY / PITCH + 1e-6) * PITCH : flowY;
+  const bandY = cls.blend && cls.decaf ? Math.round(flowY / PITCH) * PITCH : flowY;
   els.push(renderClassificationBand(M, bandY, FULL_W, B.bandH, cls, INK));
 
   // 5) 테이스팅 노트 (필수 표시 정보 — 분류 띠 바로 아래에 상대 배치, 전폭 SemiBold, " · " 구분, 전 사이즈 표시)
   const note = B.noteSize ? g("TASTING_NOTE") : "";
   if (note) {
     const noteLines = fitNoteLines(note, B.noteSize, TITLE_F, FULL_W, B.noteMaxLines || 1, SEP);
-    const startY = bandY + bandH + B.noteGap;
+    const startY = Math.max(bandY + bandH + tightNoteGap, Math.min(bandY + bandH + B.noteGap, maxNoteY));
     noteLines.forEach((line, i) => {
       els.push(
         txt(M, startY + i * (B.noteLH || 0), line, B.noteSize, {

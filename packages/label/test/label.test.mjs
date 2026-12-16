@@ -870,6 +870,87 @@ test("분류 띠(03·04·07·08 가향): 모든 사이즈에서 물결이 203dpi
   }
 });
 
+test("분류 띠: 이름·스펙·노트가 긴 원두도 8조합·전 사이즈에서 띠가 위 글자·QR·노트를 침범하지 않는다", () => {
+  const LOGO = "data:image/png;base64,iVBORw0KGgo=";
+  const NOTE = "Jasmine, Bergamot, White peach, Blood orange, Caramel";
+  const beans = [
+    {
+      COFFEE_NAME: "Signature House Blend",
+      ORIGIN: "ETHIOPIA, COLOMBIA",
+      REGION: "Yirgacheffe, Gedeb",
+      WASHING_STATION: "Worka Sakaro",
+      PROCESS: "Washed",
+    },
+    {
+      COFFEE_NAME: "Pink Bourbon Reserve",
+      ORIGIN: "COLOMBIA",
+      BLEND_RATIO: "Colombia Pink Bourbon 60%\nEthiopia Yirgacheffe 40%",
+      PROCESS: "Washed, Natural",
+      VARIETY: "Pink Bourbon",
+      ALTITUDE: "1800m",
+      CROP_YEAR: "25.12",
+    },
+  ];
+  // 띠가 실제로 칠하는 세로 범위 — 주 띠·외곽선·물결·점선을 모두 포함한다.
+  const bandInk = (svg, W) => {
+    const ys = [];
+    for (const m of svg.matchAll(
+      /<rect x="[\d.]+" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)" fill="(none|#000)"/g,
+    )) {
+      if (+m[2] < W / 2) continue;
+      const half = m[4] === "none" ? 0.125 : 0;
+      ys.push(+m[1] - half, +m[1] + +m[3] + half);
+    }
+    for (const m of svg.matchAll(/<path d="([^"]+)" fill="(none|#000)"/g)) {
+      const pts = [...m[1].matchAll(/[ML][\d.]+ ([\d.]+)/g)].map((p) => +p[1]);
+      const half = m[2] === "none" ? 0.125 : 0;
+      const dot = m[1].includes("h0.25v") ? 0.25 : half;
+      ys.push(Math.min(...pts) - half, Math.max(...pts) + dot);
+    }
+    return [Math.min(...ys), Math.max(...ys)];
+  };
+  for (const size of Object.keys(SIZE_SPECS)) {
+    for (const [i, bean] of beans.entries()) {
+      for (const logo of [null, LOGO]) {
+        for (let code = 0; code < 8; code++) {
+          const row = {
+            KEY: "TEST26-001",
+            ROASTERY: "DANCHE",
+            ROAST_DATE: "26.12.10",
+            PACKAGE_DATE: "26.12.17",
+            NET_WEIGHT: "20g",
+            TASTING_NOTE: NOTE,
+            ...bean,
+            BAND_BLEND: String((code >> 2) & 1),
+            BAND_INFUSED: String((code >> 1) & 1),
+            BAND_DECAF: String(code & 1),
+          };
+          const label = `${size} 0${code + 1} 원두${i} 로고=${!!logo}`;
+          const { svg, W } = buildLabelSVG(row, designFor(size, "band"), logo, { dpi: 203 });
+          const [top, bottom] = bandInk(svg, W);
+          const texts = [
+            ...svg.matchAll(/<text x="[\d.]+" y="([\d.]+)"[^>]*?font-size="([\d.]+)"[^>]*>([^<]*)/g),
+          ];
+          const note = texts.find((m) => m[3].startsWith("Jasmine"));
+          assert.ok(+note[1] - +note[2] * 0.72 - bottom >= 0.2, `${label} 노트와 띠 간격`);
+          const above = texts.filter((m) => +m[1] < +note[1] - 0.01);
+          // 디센더 끝이 1도트 안쪽으로 닿는 것까지만 허용한다.
+          const textBottom = Math.max(...above.map((m) => +m[1] + +m[2] * 0.22));
+          assert.ok(
+            top - textBottom >= -0.125,
+            `${label} 위 글자와 띠 간격 ${(top - textBottom).toFixed(2)}mm`,
+          );
+          if (size !== "20x40" && size !== "30x50") {
+            const qr = [...svg.matchAll(/y="([\d.]+)" width="(0\.\d+)" height="\2"/g)];
+            const qrBottom = Math.max(...qr.map((m) => +m[1] + +m[2]));
+            assert.ok(top - qrBottom >= 0.75, `${label} QR과 띠 간격 ${(top - qrBottom).toFixed(2)}mm`);
+          }
+        }
+      }
+    }
+  }
+});
+
 test("분류 띠(03·04 싱글 인퓨즈드): 아래면만이 아니라 위아래 가장자리 모두 물결친다", () => {
   for (const decaf of ["0", "1"]) {
     const { svg } = buildLabelSVG(
