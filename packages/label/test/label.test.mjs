@@ -1024,12 +1024,13 @@ test("분류 띠 20x40: 가향 물결 마루가 바로 위 스펙 줄에 닿지 
 
 test("분류 띠 40x20: 로고와 하단 글자 최대 크기에서도 노트가 용량에 닿지 않는다", () => {
   const LOGO = "data:image/png;base64,iVBORw0KGgo=";
-  const design = {
-    ...designFor("40x20", "band"),
-    showLogo: true,
-    specValueSize: SIZE_SPECS["40x20"].specVal.max,
-  };
-  for (let code = 0; code < 8; code++) {
+  const { min, max } = SIZE_SPECS["40x20"].specVal;
+  // 슬라이더 중간값까지 훑는다 — 06·08 띠의 도트 반올림은 특정 크기에서만 한계를 넘었다(2.8).
+  const steps = Math.round((max - min) / 0.1) + 1;
+  for (let i = 0; i < steps * 8; i++) {
+    const code = i % 8;
+    const specValueSize = +(min + Math.floor(i / 8) * 0.1).toFixed(2);
+    const design = { ...designFor("40x20", "band"), showLogo: true, specValueSize };
     const row = {
       ...ROW,
       BAND_BLEND: String((code >> 2) & 1),
@@ -1041,7 +1042,7 @@ test("분류 띠 40x20: 로고와 하단 글자 최대 크기에서도 노트가
     const note = at("Jasmine");
     const weight = at("60g");
     const gap = +weight[1] - +weight[2] * 0.72 - (+note[1] + +note[2] * 0.22);
-    assert.ok(gap >= -0.011, `0${code + 1} 노트와 용량 간격 ${gap.toFixed(2)}mm`);
+    assert.ok(gap >= -0.011, `0${code + 1} 크기 ${specValueSize} 노트와 용량 간격 ${gap.toFixed(2)}mm`);
   }
 });
 
@@ -1285,4 +1286,21 @@ test("줄바꿈·타이틀 축소: 어절 단위로만 줄바꿈하고, 어절�
   ).svg;
   assert.match(blend30, />Colombia 70%</);
   assert.match(blend30, />Brazil 30%</);
+});
+
+test("베이직 세리프: 좁은 산세리프가 아니라 세리프 폭으로 배치 예산을 잡는다", () => {
+  const widths = (font) => {
+    const { svg } = buildLabelSVG(ROW, { ...designFor("50x60", "basic"), font });
+    return [...svg.matchAll(/<text [^>]*font-size="([\d.]+)" textLength="([\d.]+)"[^>]*>([^<]+)</g)].map(
+      (m) => ({
+        text: m[3],
+        perSize: +m[2] / +m[1],
+      }),
+    );
+  };
+  const serif = new Map(widths("serif").map((t) => [t.text, t.perSize]));
+  const sans = widths("sans").filter((t) => serif.has(t.text) && t.text !== ROW.KEY);
+  assert.ok(sans.length >= 5);
+  const wider = sans.filter((t) => serif.get(t.text) > t.perSize);
+  assert.ok(wider.length >= sans.length - 1, "대부분의 글자가 세리프에서 더 넓은 자리를 받는다");
 });

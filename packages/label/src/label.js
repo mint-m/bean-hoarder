@@ -489,39 +489,39 @@ const SEP = " · ";
 // 항목 라벨(ROASTED·PACKED·NET·PROCESS…) — 대문자 마이크로 캡스. 값과 위계를 가르려고 가벼운 굵기에 자간을 준다.
 // 굵기 300은 랩이 Medium 파일에 매핑한다(label-fonts.ts) — 감열에서 너무 가늘게 빠지지 않는 가장 가벼운 단계다.
 const LABEL_WEIGHT = "300";
-function labelEl(x, y, label, size, ink, maxW) {
+function labelEl(x, y, label, size, ink, maxW, factor = LABEL_FACTOR) {
   return textEl(x, y, label, size, {
-    factor: LABEL_FACTOR,
+    factor,
     maxW,
     weight: LABEL_WEIGHT,
     spacing: +(size * 0.1).toFixed(2),
     fill: ink,
   });
 }
-const labelWidth = (label, size) => textUnits(label) * size * LABEL_FACTOR;
+const labelWidth = (label, size, factor = LABEL_FACTOR) => textUnits(label) * size * factor;
 const fits = (text, size, factor, maxW) => textUnits(text) * size * factor <= maxW;
 
 // 가로형 스펙: 값만 " · "로 이어 줄마다 채운다(항목 라벨 없음 — 값이 스스로 무엇인지 말한다).
 // 우선순위 순서대로 싣고, 한 항목이 줄보다 길면 남은 줄로 줄바꿈한다. 자리가 없으면 그 항목과
 // 그 뒤(더 낮은 순위)를 모두 뺀다 — 낮은 순위가 높은 순위를 건너뛰어 실리지 않게.
-function flowSpecValues(items, size, widths) {
+function flowSpecValues(items, size, widths, factor = BODY_FACTOR) {
   const lines = []; // { text, open } — open=false면 줄바꿈된 긴 값이라 뒤에 잇지 않는다
   const shown = [];
   for (const [f, v] of items) {
     const last = lines[lines.length - 1];
-    if (last?.open && fits(last.text + SEP + v, size, BODY_FACTOR, widths[lines.length - 1])) {
+    if (last?.open && fits(last.text + SEP + v, size, factor, widths[lines.length - 1])) {
       last.text += SEP + v;
       shown.push(f);
       continue;
     }
     const li = lines.length;
     if (li >= widths.length) break;
-    if (fits(v, size, BODY_FACTOR, widths[li])) {
+    if (fits(v, size, factor, widths[li])) {
       lines.push({ text: v, open: true });
       shown.push(f);
       continue;
     }
-    const wrapped = wrapN(v, size, BODY_FACTOR, widths[li], 99);
+    const wrapped = wrapN(v, size, factor, widths[li], 99);
     if (li + wrapped.length > widths.length) break;
     for (const t of wrapped) lines.push({ text: t, open: false });
     shown.push(f);
@@ -1135,7 +1135,9 @@ function buildBandLabelSVG(row, design, logoDataUrl, opts = {}) {
     maxNoteY = Math.min(maxNoteY, weightTop - B.noteSize * 0.22 - clear - noteExtraH);
     if (noteExtraH) tightNoteGap = minNoteGap;
   }
-  const maxBandY = maxNoteY - bandH - tightNoteGap;
+  // 속 빈 주 띠(06·08)는 아래에서 도트 격자로 반올림한다 — 한계도 격자로 내려야 반올림이 한계를 넘지 않는다.
+  const rawMaxBandY = maxNoteY - bandH - tightNoteGap;
+  const maxBandY = cls.blend && cls.decaf ? Math.floor(rawMaxBandY / PITCH + 1e-9) * PITCH : rawMaxBandY;
 
   if (!portrait) {
     // 가로형(40×20 · 50×30): 보조 줄 + 스펙 줄 — 한 줄에 몰아넣지 않고 쓸 수 있는 줄에 나눠 구분한다
@@ -1475,6 +1477,12 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
   const valueSize = design.specValueSize || S.specVal.def;
   const g = (k) => (row[k] || "").trim();
   const portrait = S.orient === "portrait";
+  // 세리프는 좁은 산세리프보다 글자 폭이 넓다 — 줄바꿈·축소·하단 칸을 그 폭으로 계산한다(분류 띠 스타일과 같은 비율).
+  const isSerif = design.font === "serif";
+  const HEAD_F = isSerif ? 0.6 : HEAD_FACTOR;
+  const BODY_F = isSerif ? 0.54 : BODY_FACTOR;
+  const VAL_F = isSerif ? 0.56 : VALUE_FACTOR;
+  const LABEL_F = isSerif ? 0.6 : LABEL_FACTOR;
 
   // QR을 먼저 만들어 도트 격자에 스냅된 실제 크기·위치를 확정한다 — 우하단, 아래 변을 S.qrBottom에 맞춘다.
   const key = g("KEY").toUpperCase();
@@ -1517,7 +1525,7 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
   if (rst) {
     els.push(
       textEl(M, S.roasteryY, rst, S.roasterySize, {
-        factor: 0.62,
+        factor: isSerif ? 0.66 : 0.62,
         maxW: widthAt(S.roasteryY, S.roasterySize),
         weight: "bold",
         spacing: +(S.roasterySize * 0.12).toFixed(2),
@@ -1533,17 +1541,10 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
   if (head.primary) {
     const hw = widthAt(y, headlineSize);
     const titleMin = Math.min(1.4, +(S.headline.min * 0.6).toFixed(2));
-    const { lines, size } = fitTitleLines(
-      head.primary,
-      headlineSize,
-      titleMin,
-      HEAD_FACTOR,
-      hw,
-      S.headMaxLines,
-    );
+    const { lines, size } = fitTitleLines(head.primary, headlineSize, titleMin, HEAD_F, hw, S.headMaxLines);
     lines.forEach((line, i) => {
       if (i > 0) y += size * 1.1;
-      els.push(textEl(M, y, line, size, { factor: HEAD_FACTOR, maxW: widthAt(y, size), weight: "bold" }));
+      els.push(textEl(M, y, line, size, { factor: HEAD_F, maxW: widthAt(y, size), weight: "bold" }));
     });
   }
 
@@ -1562,14 +1563,14 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
     y += S.whereGap;
     const ww = widthAt(y, S.whereSize);
     // 줄이는 건 그걸로 한 줄에 다 들어갈 때만 — 어차피 줄을 바꿀 거면 원래 크기로 바꾼다
-    const shrunk = fitSize(whereText, S.whereSize, +(S.whereSize * 0.88).toFixed(2), BODY_FACTOR, ww);
-    const size = fits(whereText, shrunk, BODY_FACTOR, ww) ? shrunk : S.whereSize;
+    const shrunk = fitSize(whereText, S.whereSize, +(S.whereSize * 0.88).toFixed(2), BODY_F, ww);
+    const size = fits(whereText, shrunk, BODY_F, ww) ? shrunk : S.whereSize;
     const lh = size * 1.2;
     const bottom = portrait ? y + lh * (S.whereMaxLines - 1) : S.ruleY - 1.0;
     const maxLines = Math.max(1, Math.floor((bottom - y) / lh + 1e-6) + 1);
-    wrapN(whereText, size, BODY_FACTOR, ww, maxLines).forEach((line, i) => {
+    wrapN(whereText, size, BODY_F, ww, maxLines).forEach((line, i) => {
       if (i > 0) y += lh;
-      els.push(textEl(M, y, line, size, { factor: BODY_FACTOR, maxW: widthAt(y, size) }));
+      els.push(textEl(M, y, line, size, { factor: BODY_F, maxW: widthAt(y, size) }));
     });
     base = y;
   }
@@ -1597,16 +1598,16 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
     const first = base + S.specGap;
     const widths = [];
     for (let ly = first; ly <= limit; ly += S.specLH) widths.push(widthAt(ly, S.specSize));
-    const flow = flowSpecValues(allSpecs, S.specSize, widths);
+    const flow = flowSpecValues(allSpecs, S.specSize, widths, BODY_F);
     shown = flow.shown;
     flow.lines.forEach((line, i) => {
       const ly = first + i * S.specLH;
-      els.push(textEl(M, ly, line, S.specSize, { factor: BODY_FACTOR, maxW: widths[i] }));
+      els.push(textEl(M, ly, line, S.specSize, { factor: BODY_F, maxW: widths[i] }));
     });
     if (note) {
       const nw = widthAt(noteY, S.noteSize);
-      const line = fitNoteLine(note, S.noteSize, BODY_FACTOR, nw);
-      if (line) els.push(textEl(M, noteY, line, S.noteSize, { factor: BODY_FACTOR, maxW: nw }));
+      const line = fitNoteLine(note, S.noteSize, BODY_F, nw);
+      if (line) els.push(textEl(M, noteY, line, S.noteSize, { factor: BODY_F, maxW: nw }));
     }
     els.push(rule(S.ruleY));
   } else {
@@ -1616,8 +1617,7 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
     const bodyBottom = S.footLabelY - S.footLabelSize - 2.0; // 노트(또는 마지막 실선)가 내려올 수 있는 한계
     const valueX = M + S.specValueX;
     const valueW = W - M - valueX;
-    const rowsOf = (list) =>
-      list.map(([f, v]) => ({ f, lines: wrapN(v, S.specSize, BODY_FACTOR, valueW, 2) }));
+    const rowsOf = (list) => list.map(([f, v]) => ({ f, lines: wrapN(v, S.specSize, BODY_F, valueW, 2) }));
     const heightOf = (rows) =>
       rows.reduce((h, r, i) => h + (i ? S.specLH : 0) + (r.lines.length - 1) * S.specSize * 1.2, 0);
     // 스펙 표 뒤에 이어지는 것(실선·노트)이 한계 안에 드는가
@@ -1638,10 +1638,10 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
     let ry = firstRow;
     rows.forEach((r, i) => {
       if (i) ry += S.specLH;
-      els.push(labelEl(M, ry, labelOf(r.f), S.specLabelSize, INK, S.specValueX - 0.8));
+      els.push(labelEl(M, ry, labelOf(r.f), S.specLabelSize, INK, S.specValueX - 0.8, LABEL_F));
       r.lines.forEach((line, j) => {
         if (j) ry += S.specSize * 1.2;
-        els.push(textEl(valueX, ry, line, S.specSize, { factor: BODY_FACTOR, maxW: valueW }));
+        els.push(textEl(valueX, ry, line, S.specSize, { factor: BODY_F, maxW: valueW }));
       });
     });
     // 노트는 QR(또는 QR 위 하단 칸) 바로 위까지 내려 하단 칸에 붙인다 — 스펙이 짧아도 붕 뜨지 않게.
@@ -1654,8 +1654,8 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
     }
     if (note) {
       const nw = widthAt(noteY, S.noteSize);
-      const line = fitNoteLine(note, S.noteSize, BODY_FACTOR, nw);
-      if (line) els.push(textEl(M, noteY, line, S.noteSize, { factor: BODY_FACTOR, maxW: nw }));
+      const line = fitNoteLine(note, S.noteSize, BODY_F, nw);
+      if (line) els.push(textEl(M, noteY, line, S.noteSize, { factor: BODY_F, maxW: nw }));
     }
   }
 
@@ -1669,15 +1669,15 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
   ].filter(([label, v]) => v || label === "ROASTED");
   const footW = S.footAboveQr ? W - M * 2 : widthAt(S.footValueY, valueSize);
   const cellW = (label, v, s) =>
-    Math.max(labelWidth(label, S.footLabelSize), textUnits(v || "00.00.00") * s * VALUE_FACTOR);
+    Math.max(labelWidth(label, S.footLabelSize, LABEL_F), textUnits(v || "00.00.00") * s * VAL_F);
   const total = (s) => cells.reduce((a, [l, v]) => a + cellW(l, v, s), 0) + S.footGap * (cells.length - 1);
   let vs = valueSize;
   while (vs > 0.9 && total(vs) > footW) vs = Math.round((vs - 0.05) * 100) / 100;
   let fx = M;
   for (const [label, v] of cells) {
     const cw = cellW(label, v, vs);
-    els.push(labelEl(fx, S.footLabelY, label, S.footLabelSize, INK, cw));
-    els.push(textEl(fx, S.footValueY, v, vs, { factor: VALUE_FACTOR, maxW: M + footW - fx, weight: "bold" }));
+    els.push(labelEl(fx, S.footLabelY, label, S.footLabelSize, INK, cw, LABEL_F));
+    els.push(textEl(fx, S.footValueY, v, vs, { factor: VAL_F, maxW: M + footW - fx, weight: "bold" }));
     fx += cw + S.footGap;
   }
 
@@ -1702,7 +1702,7 @@ export function buildLabelSVG(row, design = DEFAULT_DESIGN, logoDataUrl = null, 
   );
 
   const rawSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}mm" height="${H}mm" viewBox="0 0 ${W} ${H}">\n<rect width="${W}" height="${H}" fill="#fff"/>\n${els.filter(Boolean).join("\n")}\n</svg>`;
-  const svg = design.font === "serif" ? rawSvg.replaceAll(SANS, SERIF) : rawSvg;
+  const svg = isSerif ? rawSvg.replaceAll(SANS, SERIF) : rawSvg;
   const droppedSpecs = allSpecs.map(([f]) => f).filter((f) => !shown.includes(f));
   return { svg, content, moduleCount: n, W, H, droppedSpecs };
 }
