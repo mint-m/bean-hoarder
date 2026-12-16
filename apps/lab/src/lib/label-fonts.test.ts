@@ -7,18 +7,11 @@ import {
   LABEL_FONT_SERIF,
 } from "@bnhd/label";
 import { expect, test } from "vitest";
-import { fontFaceCss, type LabelFace } from "./label-fonts";
+import { fontFaceCss, labelFaces } from "./label-fonts";
 
-const faces: LabelFace[] = [
-  { family: LABEL_FONT_SANS, weights: [300], url: "data:sans500" },
-  { family: LABEL_FONT_SANS, weights: [400], url: "data:sans400" },
-  { family: LABEL_FONT_SANS, weights: [500], url: "data:sans500" },
-  { family: LABEL_FONT_SANS, weights: [600, 700], url: "data:sans600" },
-  { family: LABEL_FONT_SERIF, weights: [300, 400], url: "data:serif400" },
-  { family: LABEL_FONT_SERIF, weights: [500], url: "data:serif500" },
-  { family: LABEL_FONT_SERIF, weights: [600, 700], url: "data:serif600" },
-  { family: LABEL_FONT_MONO, weights: [400], url: "data:mono400" },
-];
+const faces = labelFaces(
+  ["sans", "serif", "mono"].flatMap((f) => [400, 500, 600].map((w) => `data:${f}${w}`)),
+);
 const ROW = {
   KEY: "TEST26-001",
   ROASTERY: "E2E",
@@ -39,6 +32,19 @@ for (const style of ["band", "basic"] as const) {
       const urls = [...css.matchAll(/url\(([^)]+)\)/g)].map((m) => m[1]);
       expect(urls.length).toBeGreaterThan(1);
       expect(new Set(urls).size).toBe(urls.length);
+      // 라벨의 모든 글자가 심은 규칙 중 하나로 덮인다 — 빠지면 시스템 글꼴로 찍힌다
+      const rules = [...css.matchAll(/font-family:'([^']+)';font-weight:(\d+)(?: (\d+))?;/g)];
+      const texts = [...svg.matchAll(/<text ([^>]*)>([^<]*)</g)];
+      expect(texts.length).toBeGreaterThan(4);
+      for (const [, attrs = "", body] of texts) {
+        const family = /font-family="'([^']+)'/.exec(attrs)?.[1];
+        const raw = /font-weight="([^"]+)"/.exec(attrs)?.[1] ?? "400";
+        const weight = raw === "bold" ? 700 : Number(raw);
+        const covered = rules.some(
+          ([, f, lo, hi]) => f === family && weight >= Number(lo) && weight <= Number(hi ?? lo),
+        );
+        expect(covered, `${body}: ${family} ${weight}`).toBe(true);
+      }
       expect(css.includes(font === "sans" ? LABEL_FONT_SERIF : LABEL_FONT_SANS)).toBe(false);
     });
   }

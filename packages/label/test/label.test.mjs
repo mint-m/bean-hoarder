@@ -1304,3 +1304,24 @@ test("베이직 세리프: 좁은 산세리프가 아니라 세리프 폭으로 
   const wider = sans.filter((t) => serif.get(t.text) > t.perSize);
   assert.ok(wider.length >= sans.length - 1, "대부분의 글자가 세리프에서 더 넓은 자리를 받는다");
 });
+
+test("베이직 세리프 가로형: 스펙 줄을 세리프 폭으로 나눠 잘리지 않고, 전 사이즈에서 영역 안에 든다", () => {
+  const words = "Pink Bourbon Caturra Castillo Geisha Typica Java Sidra Pacas".split(" ");
+  for (const size of ["40x20", "50x30"]) {
+    for (let n = 1; n <= words.length; n++) {
+      for (const process of ["Washed", "Natural Anaerobic", "Honey Slow Dry Lot"]) {
+        const row = { ...ROW, PROCESS: process, VARIETY: words.slice(0, n).join(" "), TASTING_NOTE: "" };
+        const { svg } = buildLabelSVG(row, { ...designFor(size, "basic"), font: "serif" });
+        assert.ok(!svg.includes("…"), `${size} ${process} / ${row.VARIETY}`);
+      }
+    }
+  }
+  for (const [size, S] of Object.entries(SIZE_SPECS)) {
+    const { svg } = buildLabelSVG(ROW, { ...designFor(size, "basic"), font: "serif" });
+    for (const m of svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)"[^>]*textLength="([\d.]+)"([^>]*)>/g)) {
+      const right = +m[1] + (m[4].includes('"middle"') ? +m[3] / 2 : +m[3]);
+      assert.ok(right <= S.W + 0.01, `${size} 우측 ${right}`);
+      assert.ok(+m[2] >= 0 && +m[2] <= S.H, `${size} y=${m[2]}`);
+    }
+  }
+});

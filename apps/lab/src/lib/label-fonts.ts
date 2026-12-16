@@ -40,6 +40,24 @@ export async function labelFontCss(svg: string): Promise<string> {
   return fontFaceCss(await loadLabelFonts(), svg);
 }
 
+/** 파일 URL(산세리프·세리프·모노 순, 각 400·500·600)을 글꼴·굵기에 매핑한다. */
+export function labelFaces(urls: string[]): LabelFace[] {
+  const [sans400, sans500, sans600, serif400, serif500, serif600, mono400, mono500, mono600] = urls;
+  const face = (family: string, weights: number[], url = ""): LabelFace => ({ family, weights, url });
+  return [
+    face(LABEL_FONT_SANS, [300], sans500),
+    face(LABEL_FONT_SANS, [400], sans400),
+    face(LABEL_FONT_SANS, [500], sans500),
+    face(LABEL_FONT_SANS, [600, 700], sans600),
+    face(LABEL_FONT_SERIF, [300, 400], serif400),
+    face(LABEL_FONT_SERIF, [500], serif500),
+    face(LABEL_FONT_SERIF, [600, 700], serif600),
+    face(LABEL_FONT_MONO, [400], mono400),
+    face(LABEL_FONT_MONO, [500], mono500),
+    face(LABEL_FONT_MONO, [600, 700], mono600),
+  ];
+}
+
 let loading: Promise<LabelFace[]> | null = null;
 
 /** 글꼴을 문서에 등록한다(한 번만). 실패하면 빈 목록 — 다음에 다시 시도한다. */
@@ -62,26 +80,7 @@ export function loadLabelFonts(): Promise<LabelFace[]> {
       import("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff2?inline"),
       import("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-600-normal.woff2?inline"),
     ]);
-    const [sans400, sans500, sans600, serif400, serif500, serif600, mono400, mono500, mono600] = files.map(
-      (m) => m.default,
-    );
-    const face = (family: string, weights: number[], url: unknown): LabelFace => ({
-      family,
-      weights,
-      url: url as string,
-    });
-    const faces = [
-      face(LABEL_FONT_SANS, [300], sans500),
-      face(LABEL_FONT_SANS, [400], sans400),
-      face(LABEL_FONT_SANS, [500], sans500),
-      face(LABEL_FONT_SANS, [600, 700], sans600),
-      face(LABEL_FONT_SERIF, [300, 400], serif400),
-      face(LABEL_FONT_SERIF, [500], serif500),
-      face(LABEL_FONT_SERIF, [600, 700], serif600),
-      face(LABEL_FONT_MONO, [400], mono400),
-      face(LABEL_FONT_MONO, [500], mono500),
-      face(LABEL_FONT_MONO, [600, 700], mono600),
-    ];
+    const faces = labelFaces(files.map((m) => m.default as string));
     await Promise.all(
       faces.map(async (f) => {
         const ff = new FontFace(f.family, `url(${f.url})`, { weight: weightRange(f.weights) });
