@@ -13,7 +13,7 @@ import {
   withEmbeddedFonts,
 } from "@bnhd/label";
 import type { NiimbotAbstractClient } from "@mmote/niimbluelib";
-import { loadLabelFonts } from "./label-fonts";
+import { labelFontCss } from "./label-fonts";
 
 export type Transport = "usb" | "bluetooth";
 
@@ -269,7 +269,7 @@ export async function rasterizeForPrint(
   });
   // 이 기기의 실제 글꼴 폭으로 다시 맞춘다 — 추정 폭(textLength) 강제는 대체 글꼴에서 글자를 찌그러뜨린다.
   // 라벨 글꼴을 먼저 싣는다 — 폭 측정과 래스터화가 같은 글꼴을 봐야 맞춘 폭이 맞는다.
-  const fontCss = await loadLabelFonts();
+  const fontCss = await labelFontCss(svg);
   const { canvas, ctx, pxW, pxH } = await renderCanvas(
     withEmbeddedFonts(refitTextToFonts(svg, measureText), fontCss),
     dpi,

@@ -16,7 +16,7 @@ import {
 import { type ReactNode, useEffect } from "react";
 import { designForSize, parseSizeGroup, resolveSizeForGroup, SIZE_OPTION_GROUPS } from "../lib/design";
 import { download } from "../lib/format";
-import { loadLabelFonts } from "../lib/label-fonts";
+import { labelFontCss, loadLabelFonts } from "../lib/label-fonts";
 import { packageDateChips, WEIGHT_OPTIONS } from "../lib/suggest";
 import type { FormState } from "../types";
 import { Field, SuggestChips } from "./FormBits";
@@ -49,7 +49,7 @@ export default function LabelPanel(p: Props) {
   useEffect(() => {
     void loadLabelFonts();
   }, []);
-  const svgWithFonts = async () => withEmbeddedFonts(p.label.svg, await loadLabelFonts());
+  const svgWithFonts = async () => withEmbeddedFonts(p.label.svg, await labelFontCss(p.label.svg));
 
   function selectSize(key: string) {
     p.setDesign((d) => designForSize(d, key));
