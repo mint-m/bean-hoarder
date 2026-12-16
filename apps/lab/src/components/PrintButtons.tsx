@@ -2,6 +2,7 @@
 // 설정 없이 한 번 누르면 끝나게 둔다(흑백·용지·농도는 lib/niimbot이 정한다).
 import { type LabelDesign, SIZE_SPECS } from "@bnhd/label";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { loadRotateForRoll, saveRotateForRoll } from "../lib/design";
 import {
   disconnectPrinter,
   getPrinterSnapshot,
@@ -34,7 +35,7 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked, blocke
   const support = printSupport();
   const printer = useSyncExternalStore(subscribePrinter, getPrinterSnapshot);
   const [status, setStatus] = useState<{ msg: string; cls: string }>({ msg: "", cls: "" });
-  const [rotateForRoll, setRotateForRoll] = useState(true);
+  const [rotateForRoll, setRotateForRoll] = useState(loadRotateForRoll);
   const connected = printer.transport;
   const busy = printer.printing;
   const model = printer.model ?? "Niimbot";
@@ -109,7 +110,10 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked, blocke
             <input
               type="checkbox"
               checked={rotateForRoll}
-              onChange={(e) => setRotateForRoll(e.target.checked)}
+              onChange={(e) => {
+                setRotateForRoll(e.target.checked);
+                saveRotateForRoll(e.target.checked);
+              }}
             />{" "}
             가로 용지({spec.H}×{spec.W})에 90° 돌려 인쇄
           </label>

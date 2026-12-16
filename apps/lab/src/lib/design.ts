@@ -94,6 +94,26 @@ export function saveDevMode(on: boolean): void {
   }
 }
 
+const ROTATE_KEY = "bh_rotate_for_roll";
+
+/** 세로 도안을 가로 용지에 90° 돌려 찍을지 — QR 화면과 라벨 화면이 같은 값을 쓰도록 저장한다. 기본 켬. */
+export function loadRotateForRoll(): boolean {
+  try {
+    return localStorage.getItem(ROTATE_KEY) !== "0";
+  } catch (_e) {
+    return true;
+  }
+}
+
+export function saveRotateForRoll(on: boolean): void {
+  try {
+    if (on) localStorage.removeItem(ROTATE_KEY);
+    else localStorage.setItem(ROTATE_KEY, "0");
+  } catch (_e) {
+    /* 사생활 보호 모드 등 */
+  }
+}
+
 /** 실험·개발자 기능이 꺼져 있을 때는 분류 띠·흑백·기본 글자 크기·로고 미표시로 고정한다. */
 export function effectiveLabelDesign(design: LabelDesign, devMode: boolean): LabelDesign {
   if (devMode) return design;

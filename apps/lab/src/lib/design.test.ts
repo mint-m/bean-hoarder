@@ -6,10 +6,12 @@ import {
   effectiveLabelDesign,
   loadDesign,
   loadDevMode,
+  loadRotateForRoll,
   parseSizeGroup,
   resolveSizeForGroup,
   saveDesign,
   saveDevMode,
+  saveRotateForRoll,
 } from "./design";
 
 const store = new Map<string, string>();
@@ -24,6 +26,14 @@ beforeEach(() => {
 
 const legacy = LEGACY_DEFAULT_FIELDS["50x30"] ?? { subFields: [], specFields: [] };
 const now = SIZE_DEFAULT_FIELDS["50x30"] ?? { subFields: [], specFields: [] };
+
+test("90° 돌려 인쇄: 기본은 켬, 끈 값은 다시 불러와도 유지된다", () => {
+  expect(loadRotateForRoll()).toBe(true);
+  saveRotateForRoll(false);
+  expect(loadRotateForRoll()).toBe(false);
+  saveRotateForRoll(true);
+  expect(loadRotateForRoll()).toBe(true);
+});
 
 test("버전 표식 없는 옛 기본값 저장은 새 기본값(전부 켬)으로 올린다", () => {
   store.set("bh_design", JSON.stringify({ size: "50x30", ...legacy }));
