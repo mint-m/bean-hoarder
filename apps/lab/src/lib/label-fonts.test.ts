@@ -9,9 +9,17 @@ import {
 import { expect, test } from "vitest";
 import { fontFaceCss, labelFaces } from "./label-fonts";
 
-const faces = labelFaces(
-  ["sans", "serif", "mono"].flatMap((f) => [400, 500, 600].map((w) => `data:${f}${w}`)),
-);
+const faces = labelFaces({
+  sans400: "data:sans400",
+  sans500: "data:sans500",
+  sans600: "data:sans600",
+  serif400: "data:serif400",
+  serif500: "data:serif500",
+  serif600: "data:serif600",
+  mono400: "data:mono400",
+  mono500: "data:mono500",
+  mono600: "data:mono600",
+});
 const ROW = {
   KEY: "TEST26-001",
   ROASTERY: "E2E",

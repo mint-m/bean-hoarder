@@ -40,10 +40,12 @@ export async function labelFontCss(svg: string): Promise<string> {
   return fontFaceCss(await loadLabelFonts(), svg);
 }
 
-/** 파일 URL(산세리프·세리프·모노 순, 각 400·500·600)을 글꼴·굵기에 매핑한다. */
-export function labelFaces(urls: string[]): LabelFace[] {
-  const [sans400, sans500, sans600, serif400, serif500, serif600, mono400, mono500, mono600] = urls;
-  const face = (family: string, weights: number[], url = ""): LabelFace => ({ family, weights, url });
+type FontFile = `${"sans" | "serif" | "mono"}${400 | 500 | 600}`;
+
+/** 글꼴 파일 URL을 글꼴·굵기에 매핑한다. 파일이 하나라도 빠지면 컴파일에서 걸리게 이름으로 받는다. */
+export function labelFaces(files: Record<FontFile, string>): LabelFace[] {
+  const { sans400, sans500, sans600, serif400, serif500, serif600, mono400, mono500, mono600 } = files;
+  const face = (family: string, weights: number[], url: string): LabelFace => ({ family, weights, url });
   return [
     face(LABEL_FONT_SANS, [300], sans500),
     face(LABEL_FONT_SANS, [400], sans400),
@@ -63,24 +65,35 @@ let loading: Promise<LabelFace[]> | null = null;
 /** 글꼴을 문서에 등록한다(한 번만). 실패하면 빈 목록 — 다음에 다시 시도한다. */
 export function loadLabelFonts(): Promise<LabelFace[]> {
   loading ??= (async () => {
-    const files = await Promise.all([
-      import(
-        "@fontsource/ibm-plex-sans-condensed/files/ibm-plex-sans-condensed-latin-400-normal.woff2?inline"
-      ),
-      import(
-        "@fontsource/ibm-plex-sans-condensed/files/ibm-plex-sans-condensed-latin-500-normal.woff2?inline"
-      ),
-      import(
-        "@fontsource/ibm-plex-sans-condensed/files/ibm-plex-sans-condensed-latin-600-normal.woff2?inline"
-      ),
-      import("@fontsource/ibm-plex-serif/files/ibm-plex-serif-latin-400-normal.woff2?inline"),
-      import("@fontsource/ibm-plex-serif/files/ibm-plex-serif-latin-500-normal.woff2?inline"),
-      import("@fontsource/ibm-plex-serif/files/ibm-plex-serif-latin-600-normal.woff2?inline"),
-      import("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2?inline"),
-      import("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff2?inline"),
-      import("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-600-normal.woff2?inline"),
-    ]);
-    const faces = labelFaces(files.map((m) => m.default as string));
+    const [sans400, sans500, sans600, serif400, serif500, serif600, mono400, mono500, mono600] =
+      await Promise.all([
+        import(
+          "@fontsource/ibm-plex-sans-condensed/files/ibm-plex-sans-condensed-latin-400-normal.woff2?inline"
+        ),
+        import(
+          "@fontsource/ibm-plex-sans-condensed/files/ibm-plex-sans-condensed-latin-500-normal.woff2?inline"
+        ),
+        import(
+          "@fontsource/ibm-plex-sans-condensed/files/ibm-plex-sans-condensed-latin-600-normal.woff2?inline"
+        ),
+        import("@fontsource/ibm-plex-serif/files/ibm-plex-serif-latin-400-normal.woff2?inline"),
+        import("@fontsource/ibm-plex-serif/files/ibm-plex-serif-latin-500-normal.woff2?inline"),
+        import("@fontsource/ibm-plex-serif/files/ibm-plex-serif-latin-600-normal.woff2?inline"),
+        import("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2?inline"),
+        import("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff2?inline"),
+        import("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-600-normal.woff2?inline"),
+      ]);
+    const faces = labelFaces({
+      sans400: sans400.default,
+      sans500: sans500.default,
+      sans600: sans600.default,
+      serif400: serif400.default,
+      serif500: serif500.default,
+      serif600: serif600.default,
+      mono400: mono400.default,
+      mono500: mono500.default,
+      mono600: mono600.default,
+    });
     await Promise.all(
       faces.map(async (f) => {
         const ff = new FontFace(f.family, `url(${f.url})`, { weight: weightRange(f.weights) });
