@@ -228,6 +228,28 @@ export default function ReviewStepper(p: Props) {
     for (const [k, v] of Object.entries(patch)) p.updateField(k as FormKey, v);
   }
 
+  /**
+   * 싱글로 바꾸며 비운 블렌드 근거 — 구성 비율은 접힌 상세 스텝에 있어 지워진 게 안 보인다.
+   * 블렌드로 되돌리면 그대로 살린다(잘못 눌러도 적어 둔 비율을 잃지 않게).
+   */
+  const blendStash = useRef<{ origin: string; ratio: string } | null>(null);
+
+  /** 블렌드로 판정한 근거만 비운다 — 산지 이름이 블렌드거나, 구성 비율이 적혀 있거나. */
+  function toSingle() {
+    const blendOrigin = classifyBean({ ORIGIN: p.form.ORIGIN }).blend;
+    blendStash.current = { origin: blendOrigin ? p.form.ORIGIN : "", ratio: p.form.BLEND_RATIO };
+    if (blendOrigin) setOrigin("");
+    if (p.form.BLEND_RATIO.trim()) p.updateField("BLEND_RATIO", "");
+  }
+
+  function toBlend() {
+    const stash = blendStash.current;
+    blendStash.current = null;
+    if (stash?.ratio.trim()) p.updateField("BLEND_RATIO", stash.ratio);
+    // 비율만으로 블렌드였던 원두는 산지를 건드린 적이 없다 — 비율만 되살리면 된다.
+    if (stash?.origin || !stash?.ratio.trim()) setOrigin(stash?.origin || BLEND_VALUE);
+  }
+
   /** 다음으로 열 스텝 = 아직 확인하지 않은 가장 가까운 뒤 스텝. 없으면 모두 접는다. */
   function advance(from: StepId) {
     const i = STEPS.findIndex((s) => s.id === from);
@@ -320,11 +342,7 @@ export default function ReviewStepper(p: Props) {
                     name="bean-composition"
                     value="single"
                     checked={!blendSelected}
-                    onChange={() => {
-                      // 블렌드로 판정한 근거만 비운다 — 산지 이름이 블렌드거나, 구성 비율이 적혀 있거나.
-                      if (classifyBean({ ORIGIN: p.form.ORIGIN }).blend) setOrigin("");
-                      if (p.form.BLEND_RATIO.trim()) p.updateField("BLEND_RATIO", "");
-                    }}
+                    onChange={toSingle}
                   />{" "}
                   싱글
                 </label>
@@ -334,9 +352,7 @@ export default function ReviewStepper(p: Props) {
                     name="bean-composition"
                     value="blend"
                     checked={blendSelected}
-                    onChange={() => {
-                      if (!blendSelected) setOrigin(BLEND_VALUE);
-                    }}
+                    onChange={toBlend}
                   />{" "}
                   블렌드
                 </label>

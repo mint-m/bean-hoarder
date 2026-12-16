@@ -139,6 +139,44 @@ test("랩: 로그인 → 순차 검증 입력 → 등록 → QR 발급 → 덱�
   await expect(page.locator(".wcard").first()).toBeVisible();
 });
 
+// 싱글/블렌드는 라벨 띠와 같은 판정을 따른다 — 구성 비율만 적혀도 블렌드고, 싱글을 잘못 눌렀다
+// 블렌드로 되돌리면 접힌 상세 스텝의 비율까지 그대로 돌아온다.
+test("랩: 블렌드 → 싱글 → 블렌드로 되돌려도 구성 비율을 잃지 않는다", async ({ page }) => {
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+
+  const single = page.getByRole("radio", { name: "싱글" });
+  const blend = page.getByRole("radio", { name: "블렌드" });
+  const origin = page.getByPlaceholder("ETHIOPIA", { exact: true });
+  const identity = page.getByRole("button", { name: /로스터리 · 산지/ });
+  const detail = page.getByRole("button", { name: /상세 \(선택\)/ });
+  const ratio = page.getByLabel(/블렌드 구성/);
+  const RATIO = "Brazil 60%\nEthiopia 40%";
+
+  await blend.click();
+  await detail.click();
+  await ratio.fill(RATIO);
+  await identity.click();
+  await single.click();
+  await expect(single).toBeChecked();
+  await expect(origin).toHaveValue("");
+  await blend.click();
+  await expect(origin).toHaveValue("블렌드");
+
+  // 비율만으로 블렌드인 원두는 산지를 덮어쓰지 않는다
+  await origin.fill("ETHIOPIA");
+  await expect(blend).toBeChecked();
+  await single.click();
+  await expect(single).toBeChecked();
+  await blend.click();
+  await expect(origin).toHaveValue("ETHIOPIA");
+  await detail.click();
+  await expect(ratio).toHaveValue(RATIO);
+});
+
 // 프린터 연결 API가 없는 브라우저(Safari·Firefox·iPhone): 인쇄 버튼은 꺼진 채 이유를 말하고,
 // 인쇄로 이어지지 않는 QR 화면의 소분 용량 칸은 내지 않는다.
 test("랩: 연결 API가 없는 브라우저에선 인쇄가 꺼지고 QR 화면 용량 칸이 없다", async ({ page }) => {
