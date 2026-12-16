@@ -987,11 +987,62 @@ test("분류 띠: 이름 없는 블렌드는 첫 비율을 타이틀로, 나머�
   }
 });
 
-test("긴 첫 단어 뒤의 이름이 잘리면 말줄임표로 드러낸다", () => {
-  const row = { ...ROW, COFFEE_NAME: "Supercalifragilisticexpialidocious Reserve Lot" };
-  const { svg } = buildLabelSVG(row, designFor("40x20", "band"));
+test("한 줄을 넘는 첫 단어 뒤의 이름이 잘리면 말줄임표로 드러낸다", () => {
+  // 최소 글자 크기에서도 한 줄을 넘는 단어라야 wrapWords의 "단일 어절 초과" 분기를 탄다.
+  const long = "SupercalifragilisticexpialidociousExtraLong";
+  const { svg } = buildLabelSVG({ ...ROW, COFFEE_NAME: `${long} Reserve Lot` }, designFor("40x20", "band"));
   assert.ok(!svg.includes("Reserve"));
-  assert.match(svg, /Supercalifragilisticexpialidocious…/);
+  assert.ok(svg.includes(`${long}…`));
+});
+
+test("분류 띠 20x40: 가향 물결 마루가 바로 위 스펙 줄에 닿지 않는다", () => {
+  const row = {
+    ...ROW,
+    COFFEE_NAME: "SantaBarbaras PinkBourbons",
+    ORIGIN: "COLOMBIA",
+    REGION: "Yirgacheffe, Gedeb",
+    WASHING_STATION: "Worka Sakaro",
+    PROCESS: "Washed, Natural",
+    VARIETY: "Pink Bourbon, Caturra",
+    BAND_BLEND: "0",
+    BAND_INFUSED: "1",
+  };
+  for (const decaf of ["0", "1"]) {
+    const { svg } = buildLabelSVG({ ...row, BAND_DECAF: decaf }, designFor("20x40", "band"), null, {
+      dpi: 203,
+    });
+    const ys = [.../<path d="([^"]+)"/.exec(svg)[1].matchAll(/[ML][\d.]+ ([\d.]+)/g)].map((m) => +m[1]);
+    const top = Math.min(...ys) - (decaf === "1" ? 0.125 : 0);
+    const texts = [...svg.matchAll(/<text x="[\d.]+" y="([\d.]+)"[^>]*?font-size="([\d.]+)"/g)];
+    const above = texts.filter((m) => +m[1] < top + 0.5).map((m) => +m[1] + +m[2] * 0.22);
+    assert.ok(
+      top - Math.max(...above) >= -0.125,
+      `디카페인=${decaf} 간격 ${(top - Math.max(...above)).toFixed(2)}mm`,
+    );
+  }
+});
+
+test("분류 띠 40x20: 로고와 하단 글자 최대 크기에서도 노트가 용량에 닿지 않는다", () => {
+  const LOGO = "data:image/png;base64,iVBORw0KGgo=";
+  const design = {
+    ...designFor("40x20", "band"),
+    showLogo: true,
+    specValueSize: SIZE_SPECS["40x20"].specVal.max,
+  };
+  for (let code = 0; code < 8; code++) {
+    const row = {
+      ...ROW,
+      BAND_BLEND: String((code >> 2) & 1),
+      BAND_INFUSED: String((code >> 1) & 1),
+      BAND_DECAF: String(code & 1),
+    };
+    const { svg } = buildLabelSVG(row, design, LOGO, { dpi: 203 });
+    const at = (t) => new RegExp(`y="([\\d.]+)"[^>]*?font-size="([\\d.]+)"[^>]*>${t}`).exec(svg);
+    const note = at("Jasmine");
+    const weight = at("60g");
+    const gap = +weight[1] - +weight[2] * 0.72 - (+note[1] + +note[2] * 0.22);
+    assert.ok(gap >= -0.011, `0${code + 1} 노트와 용량 간격 ${gap.toFixed(2)}mm`);
+  }
 });
 
 test("분류 띠 20x40: 향미 노트가 한 줄이면 두 줄 자리를 비워 두느라 스펙을 빼지 않는다", () => {

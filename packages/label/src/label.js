@@ -549,6 +549,12 @@ const BAND_DOT_WAVE_AMP = 0.35;
 // 자리가 빠듯할 때 띠 아래끝과 향미 노트 대문자 윗변 사이에 남기는 최소 여백.
 const BAND_NOTE_CLEAR = 0.25;
 
+/** 싱글 가향(03·04) 리본의 두께와 전체 높이 — 물결이 오르내리는 만큼 기본 높이보다 높다. */
+function ribbonMetrics(h) {
+  const thick = h <= 1.05 ? 0.72 : h <= 1.45 ? 1.02 : 1.12;
+  return { thick, total: Math.max(h, thick + BAND_WAVE_AMP * 2) };
+}
+
 /** 블렌드 띠의 주 띠 두께와 전체 높이 — 속 빈 주 띠(06·08)·물결(07·08)이 사이즈 기본 높이에 안 들어가면 늘린다. */
 function blendBandMetrics(h, cls) {
   const solidH = h <= 1.05 ? 0.5 : h <= 1.45 ? 0.7 : 0.82;
@@ -645,9 +651,9 @@ function renderClassificationBand(x, y, w, h, cls, ink) {
       const x0 = x + inset;
       const x1 = x + w - inset;
       const amp = BAND_WAVE_AMP;
-      const outerThick = h <= 1.05 ? 0.72 : h <= 1.45 ? 1.02 : 1.12;
+      const { thick: outerThick, total } = ribbonMetrics(h);
       const halfThick = outerThick / 2 - inset;
-      const cy = y + h / 2;
+      const cy = y + total / 2;
       const step = 0.25;
       const topPts = [];
       for (let px = x0; px < x1; px += step) {
@@ -1108,7 +1114,9 @@ function buildBandLabelSVG(row, design, logoDataUrl, opts = {}) {
   // 띠가 내려갈 수 있는 한계 — 향미 노트가 푸터에 닿지 않는 자리. 07·08처럼 기본보다 높은 띠는 늘어난 만큼을
   // 노트와의 여백에서 먼저 흡수한다(그러지 않으면 띠가 위로 밀려 스펙 줄·QR 여백을 침범한다).
   const footerHeadY = qrBottom ? QR_Y - B.footHeaderGap : B.footY1;
-  const bandH = cls.blend ? blendBandMetrics(B.bandH, cls).total : B.bandH;
+  let bandH = B.bandH;
+  if (cls.blend) bandH = blendBandMetrics(B.bandH, cls).total;
+  else if (cls.infused) bandH = ribbonMetrics(B.bandH).total;
   const footValSize = Math.max(1.2, +(B.footValueSize * valueScale).toFixed(2));
   const weightValSize = Math.max(1.3, +(B.weightSize * valueScale).toFixed(2));
   const note = B.noteSize ? g("TASTING_NOTE") : "";
@@ -1120,11 +1128,12 @@ function buildBandLabelSVG(row, design, logoDataUrl, opts = {}) {
     : B.footY1 - B.footValueSize - 0.8;
   const minNoteGap = B.noteSize * 0.72 + BAND_NOTE_CLEAR;
   let tightNoteGap = Math.min(B.noteGap, Math.max(B.noteGap - (bandH - B.bandH), minNoteGap));
-  if (!qrBottom && noteExtraH) {
-    // 50×60 두 줄 노트: 둘째 줄이 푸터 용량(로고가 있으면 더 위)에 닿지 않게 띠와의 여백을 줄인다.
+  if (!qrBottom) {
+    // 노트 마지막 줄이 푸터 용량(로고가 있으면 더 위)에 닿지 않게 한다. 두 줄 노트(50×60)는 띠와의 여백을 줄여 자리를 낸다.
     const weightTop = (hasLogo ? B.weightYLogo : B.weightY) - weightValSize * 0.72;
-    maxNoteY = Math.min(maxNoteY, weightTop - B.noteSize * 0.22 - BAND_NOTE_CLEAR - noteExtraH);
-    tightNoteGap = minNoteGap;
+    const clear = noteExtraH ? BAND_NOTE_CLEAR : 0;
+    maxNoteY = Math.min(maxNoteY, weightTop - B.noteSize * 0.22 - clear - noteExtraH);
+    if (noteExtraH) tightNoteGap = minNoteGap;
   }
   const maxBandY = maxNoteY - bandH - tightNoteGap;
 
