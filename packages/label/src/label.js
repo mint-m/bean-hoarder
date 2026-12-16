@@ -1107,13 +1107,23 @@ function buildBandLabelSVG(row, design, logoDataUrl, opts = {}) {
   // 노트와의 여백에서 먼저 흡수한다(그러지 않으면 띠가 위로 밀려 스펙 줄·QR 여백을 침범한다).
   const footerHeadY = qrBottom ? QR_Y - B.footHeaderGap : B.footY1;
   const bandH = cls.blend ? blendBandMetrics(B.bandH, cls).total : B.bandH;
-  const maxNoteY = qrBottom
-    ? footerHeadY - (hasLogo ? B.logoH : B.roasterySize) - (B.noteLH || 0) - 1.0
+  const footValSize = Math.max(1.2, +(B.footValueSize * valueScale).toFixed(2));
+  const weightValSize = Math.max(1.3, +(B.weightSize * valueScale).toFixed(2));
+  const note = B.noteSize ? g("TASTING_NOTE") : "";
+  const noteLines = note ? fitNoteLines(note, B.noteSize, TITLE_F, FULL_W, B.noteMaxLines || 1, SEP) : [];
+  // 첫 줄 아래로 실제로 더 쓰는 높이만 비운다 — 한 줄 노트에 두 줄 자리를 남기면 멀쩡한 스펙이 빠진다.
+  const noteExtraH = Math.max(0, noteLines.length - 1) * (B.noteLH || 0);
+  let maxNoteY = qrBottom
+    ? footerHeadY - (hasLogo ? B.logoH : B.roasterySize) - noteExtraH - 1.0
     : B.footY1 - B.footValueSize - 0.8;
-  const tightNoteGap = Math.min(
-    B.noteGap,
-    Math.max(B.noteGap - (bandH - B.bandH), B.noteSize * 0.72 + BAND_NOTE_CLEAR),
-  );
+  const minNoteGap = B.noteSize * 0.72 + BAND_NOTE_CLEAR;
+  let tightNoteGap = Math.min(B.noteGap, Math.max(B.noteGap - (bandH - B.bandH), minNoteGap));
+  if (!qrBottom && noteExtraH) {
+    // 50×60 두 줄 노트: 둘째 줄이 푸터 용량(로고가 있으면 더 위)에 닿지 않게 띠와의 여백을 줄인다.
+    const weightTop = (hasLogo ? B.weightYLogo : B.weightY) - weightValSize * 0.72;
+    maxNoteY = Math.min(maxNoteY, weightTop - B.noteSize * 0.22 - BAND_NOTE_CLEAR - noteExtraH);
+    tightNoteGap = minNoteGap;
+  }
   const maxBandY = maxNoteY - bandH - tightNoteGap;
 
   if (!portrait) {
@@ -1157,7 +1167,8 @@ function buildBandLabelSVG(row, design, logoDataUrl, opts = {}) {
       for (let i = 0; i < B.specMaxLines; i++) {
         // 띠에 닿을 줄은 쓰지 않는다 — 넘친 스펙은 "자리 부족"으로 빠진다.
         const lineY = firstSpecY + i * B.specLH;
-        if (lineY + B.specSize * 0.22 > maxBandY) break;
+        // (디센더 끝이 1도트 안쪽으로 닿는 정도는 정보를 빼는 것보다 낫다)
+        if (lineY + B.specSize * 0.22 - 0.125 > maxBandY) break;
         specYs.push(lineY);
       }
       const flow = layoutBandSpecs(
@@ -1224,9 +1235,7 @@ function buildBandLabelSVG(row, design, logoDataUrl, opts = {}) {
   els.push(renderClassificationBand(M, bandY, FULL_W, B.bandH, cls, INK));
 
   // 5) 테이스팅 노트 (필수 표시 정보 — 분류 띠 바로 아래에 상대 배치, 전폭 SemiBold, " · " 구분, 전 사이즈 표시)
-  const note = B.noteSize ? g("TASTING_NOTE") : "";
-  if (note) {
-    const noteLines = fitNoteLines(note, B.noteSize, TITLE_F, FULL_W, B.noteMaxLines || 1, SEP);
+  if (noteLines.length) {
     const startY = Math.max(bandY + bandH + tightNoteGap, Math.min(bandY + bandH + B.noteGap, maxNoteY));
     noteLines.forEach((line, i) => {
       els.push(
@@ -1240,8 +1249,6 @@ function buildBandLabelSVG(row, design, logoDataUrl, opts = {}) {
   }
 
   // 6) 하단 푸터
-  const footValSize = Math.max(1.2, +(B.footValueSize * valueScale).toFixed(2));
-  const weightValSize = Math.max(1.3, +(B.weightSize * valueScale).toFixed(2));
   const roastDate = g("ROAST_DATE");
   const packDate = g("PACKAGE_DATE");
   const netVal = design.specFields.includes("NET_WEIGHT") ? g("NET_WEIGHT") : "";

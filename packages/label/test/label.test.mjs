@@ -872,7 +872,7 @@ test("분류 띠(03·04·07·08 가향): 모든 사이즈에서 물결이 203dpi
 
 test("분류 띠: 이름·스펙·노트가 긴 원두도 8조합·전 사이즈에서 띠가 위 글자·QR·노트를 침범하지 않는다", () => {
   const LOGO = "data:image/png;base64,iVBORw0KGgo=";
-  const NOTE = "Jasmine, Bergamot, White peach, Blood orange, Caramel";
+  const NOTE = "Jasmine, Bergamot, White peach, Blood orange, Caramel, Syrupy";
   const beans = [
     {
       COFFEE_NAME: "Signature House Blend",
@@ -888,7 +888,18 @@ test("분류 띠: 이름·스펙·노트가 긴 원두도 8조합·전 사이즈
       PROCESS: "Washed, Natural",
       VARIETY: "Pink Bourbon",
       ALTITUDE: "1800m",
-      CROP_YEAR: "25.12",
+      HARVEST: "25.12",
+      AGTRON: "#85",
+    },
+    {
+      COFFEE_NAME: "Pink Bourbon Reserve",
+      ORIGIN: "COLOMBIA",
+      REGION: "Huila",
+      PROCESS: "Washed",
+      VARIETY: "Pink Bourbon",
+      ALTITUDE: "1800m",
+      HARVEST: "25.12",
+      AGTRON: "#85",
     },
   ];
   // 띠가 실제로 칠하는 세로 범위 — 주 띠·외곽선·물결·점선을 모두 포함한다.
@@ -933,6 +944,10 @@ test("분류 띠: 이름·스펙·노트가 긴 원두도 8조합·전 사이즈
           ];
           const note = texts.find((m) => m[3].startsWith("Jasmine"));
           assert.ok(+note[1] - +note[2] * 0.72 - bottom >= 0.2, `${label} 노트와 띠 간격`);
+          const noteEnd = texts.find((m) => m[3].includes("Syrupy")) ?? note;
+          const weight = texts.find((m) => m[3] === "20g");
+          const gapToWeight = +weight[1] - +weight[2] * 0.72 - (+noteEnd[1] + +noteEnd[2] * 0.22);
+          assert.ok(gapToWeight >= 0, `${label} 노트 끝과 용량 간격 ${gapToWeight.toFixed(2)}mm`);
           const above = texts.filter((m) => +m[1] < +note[1] - 0.01);
           // 디센더 끝이 1도트 안쪽으로 닿는 것까지만 허용한다.
           const textBottom = Math.max(...above.map((m) => +m[1] + +m[2] * 0.22));
@@ -949,6 +964,23 @@ test("분류 띠: 이름·스펙·노트가 긴 원두도 8조합·전 사이즈
       }
     }
   }
+});
+
+test("분류 띠 20x40: 향미 노트가 한 줄이면 두 줄 자리를 비워 두느라 스펙을 빼지 않는다", () => {
+  const row = {
+    KEY: "TEST26-001",
+    ROASTERY: "DANCHE",
+    ORIGIN: "ETHIOPIA",
+    COFFEE_NAME: "Signature House Blend",
+    REGION: "Yirgacheffe, Gedeb",
+    WASHING_STATION: "Worka Sakaro",
+    PROCESS: "Washed, Natural",
+    VARIETY: "Heirloom, Caturra",
+    TASTING_NOTE: "Jasmine, bergamot",
+  };
+  const { svg, droppedSpecs } = buildLabelSVG(row, designFor("20x40", "band"), null, { dpi: 203 });
+  assert.ok(svg.includes("Heirloom"), "품종이 남아 있어야 한다");
+  assert.ok(!droppedSpecs.includes("VARIETY"));
 });
 
 test("분류 띠(03·04 싱글 인퓨즈드): 아래면만이 아니라 위아래 가장자리 모두 물결친다", () => {
