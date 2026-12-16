@@ -228,17 +228,28 @@ function measureText(text: string, font: string): number {
   return measureCtx.measureText(text).width;
 }
 
-/** 1비트 캔버스를 시계 방향 90° 무손실 회전 — 20×40·30×50 세로 도안을 가로 용지(40×20·50×30)에 찍을 때 쓴다. */
-function rotateCanvas90CW(src: HTMLCanvasElement): HTMLCanvasElement {
-  const dst = document.createElement("canvas");
-  dst.width = src.height;
-  dst.height = src.width;
-  const ctx = dst.getContext("2d");
+/**
+ * 픽셀을 시계 방향 90° 옮긴 새 버퍼(폭·높이가 뒤바뀐다). 캔버스 rotate()는 보간으로 회색이 섞일 수 있어
+ * 정수 좌표로 직접 옮긴다 — 인코더는 흰색이 아닌 픽셀을 모두 검게 찍는다.
+ */
+export function rotatePixels90CW(src: Uint8ClampedArray, w: number, h: number): Uint8ClampedArray {
+  const from = new Uint32Array(src.buffer, src.byteOffset, w * h);
+  const to = new Uint32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) to[x * h + (h - 1 - y)] = from[y * w + x] as number;
+  return new Uint8ClampedArray(to.buffer);
+}
+
+/** 1비트 이미지를 90° 돌린 캔버스 — 20×40·30×50 세로 도안을 가로 용지(40×20·50×30)에 찍을 때 쓴다. */
+function rotatedCanvas(image: ImageData): { canvas: HTMLCanvasElement; image: ImageData } {
+  const canvas = document.createElement("canvas");
+  canvas.width = image.height;
+  canvas.height = image.width;
+  const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("회전용 캔버스를 만들지 못했습니다.");
-  ctx.translate(dst.width, 0);
-  ctx.rotate(Math.PI / 2);
-  ctx.drawImage(src, 0, 0);
-  return dst;
+  const out = ctx.createImageData(canvas.width, canvas.height);
+  out.data.set(rotatePixels90CW(image.data, image.width, image.height));
+  ctx.putImageData(out, 0, 0);
+  return { canvas, image: out };
 }
 
 /**
@@ -270,10 +281,9 @@ export async function rasterizeForPrint(
   let work = canvas;
   let workImage = image;
   if (rotate90) {
-    work = rotateCanvas90CW(canvas);
-    const wctx = work.getContext("2d");
-    if (!wctx) throw new Error("인쇄용 캔버스를 만들지 못했습니다.");
-    workImage = wctx.getImageData(0, 0, work.width, work.height);
+    const rotated = rotatedCanvas(image);
+    work = rotated.canvas;
+    workImage = rotated.image;
   }
 
   const across = acrossHead(work.width, work.height, direction);

@@ -7,6 +7,7 @@ import {
   headTooNarrow,
   isChooserCancel,
   isSupportedDpi,
+  rotatePixels90CW,
   toMonochrome,
 } from "./niimbot";
 
@@ -75,4 +76,14 @@ test("흑백 변환: 가는 글자의 옅은 회색(180)도 검게 — 획이 �
   const img = px(180, 180, 180, 255, 230, 230, 230, 255);
   toMonochrome(img);
   expect([...img.data]).toEqual([0, 0, 0, 255, 255, 255, 255, 255]);
+});
+
+test("90° 회전: 시계 방향으로 픽셀 값을 그대로 옮긴다", () => {
+  // 2×3:  1 2      3×2:  5 3 1
+  //       3 4   →        6 4 2
+  //       5 6
+  const src = new Uint8ClampedArray([1, 2, 3, 4, 5, 6].flatMap((v) => [v, v, v, 255]));
+  const out = rotatePixels90CW(src, 2, 3);
+  expect([...out].filter((_, i) => i % 4 === 0)).toEqual([5, 3, 1, 6, 4, 2]);
+  expect([...out].filter((_, i) => i % 4 === 3)).toEqual([255, 255, 255, 255, 255, 255]);
 });
