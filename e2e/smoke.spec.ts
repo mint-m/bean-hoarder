@@ -153,7 +153,7 @@ test("랩: 블렌드 → 싱글 → 블렌드로 되돌려도 구성 비율을 �
   const origin = page.getByPlaceholder("ETHIOPIA", { exact: true });
   const identity = page.getByRole("button", { name: /로스터리 · 산지/ });
   const detail = page.getByRole("button", { name: /상세 \(선택\)/ });
-  const ratio = page.getByLabel(/블렌드 구성/);
+  const ratio = page.getByRole("textbox", { name: /블렌드 구성/ });
   const RATIO = "Brazil 60%\nEthiopia 40%";
 
   await blend.click();
@@ -188,6 +188,29 @@ test("랩: 블렌드 → 싱글 → 블렌드로 되돌려도 구성 비율을 �
     await expect(ratio).toHaveValue("");
     await ratio.fill(RATIO);
   }
+
+  // 싱글로 바꾼 뒤 비율을 직접 고쳤다 비워도 마찬가지다 — 옛 비율은 버린다
+  await identity.click();
+  await origin.fill("ETHIOPIA");
+  await single.click();
+  await detail.click();
+  await ratio.fill("X");
+  await ratio.fill("");
+  await identity.click();
+  await blend.click();
+  await expect(origin).toHaveValue("블렌드");
+  await detail.click();
+  await expect(ratio).toHaveValue("");
+
+  // 산지 없이 비율만 있던 원두는 바로 되돌리면 비율을 살리면서 빈 산지도 채운다
+  await ratio.fill(RATIO);
+  await identity.click();
+  await origin.fill("");
+  await single.click();
+  await blend.click();
+  await expect(origin).toHaveValue("블렌드");
+  await detail.click();
+  await expect(ratio).toHaveValue(RATIO);
 });
 
 // 프린터 연결 API가 없는 브라우저(Safari·Firefox·iPhone): 인쇄 버튼은 꺼진 채 이유를 말하고,
