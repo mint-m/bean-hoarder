@@ -230,9 +230,16 @@ export default function ReviewStepper(p: Props) {
 
   /**
    * 싱글로 바꾸며 비운 블렌드 근거 — 구성 비율은 접힌 상세 스텝에 있어 지워진 게 안 보인다.
-   * 블렌드로 되돌리면 그대로 살린다(잘못 눌러도 적어 둔 비율을 잃지 않게).
+   * 블렌드로 되돌리면 그대로 살린다(잘못 눌러도 적어 둔 비율을 잃지 않게). 그사이 산지나 비율을 직접
+   * 고쳤으면 다른 원두를 적는 중이므로 버린다 — 안 보이는 칸에 옛 비율이 되살아나지 않게.
    */
   const blendStash = useRef<{ origin: string; ratio: string } | null>(null);
+
+  /** 사용자가 산지를 직접 고른/친 경우 */
+  function editOrigin(next: string) {
+    blendStash.current = null;
+    setOrigin(next);
+  }
 
   /** 블렌드로 판정한 근거만 비운다 — 산지 이름이 블렌드거나, 구성 비율이 적혀 있거나. */
   function toSingle() {
@@ -246,8 +253,9 @@ export default function ReviewStepper(p: Props) {
     const stash = blendStash.current;
     blendStash.current = null;
     if (stash?.ratio.trim()) p.updateField("BLEND_RATIO", stash.ratio);
-    // 비율만으로 블렌드였던 원두는 산지를 건드린 적이 없다 — 비율만 되살리면 된다.
-    if (stash?.origin || !stash?.ratio.trim()) setOrigin(stash?.origin || BLEND_VALUE);
+    // 비율만으로 블렌드였던 원두는 산지를 건드린 적이 없다 — 비율만 되살리면 된다(산지가 비었으면 채운다).
+    if (stash?.origin || !stash?.ratio.trim() || !p.form.ORIGIN.trim())
+      setOrigin(stash?.origin || BLEND_VALUE);
   }
 
   /** 다음으로 열 스텝 = 아직 확인하지 않은 가장 가까운 뒤 스텝. 없으면 모두 접는다. */
@@ -386,7 +394,7 @@ export default function ReviewStepper(p: Props) {
                 autoComplete="off"
                 placeholder="ETHIOPIA"
                 value={p.form.ORIGIN}
-                onChange={(e) => setOrigin(e.target.value)}
+                onChange={(e) => editOrigin(e.target.value)}
               />
             </Field>
             <SuggestChips
@@ -395,7 +403,7 @@ export default function ReviewStepper(p: Props) {
               limit={CHIP_LIMIT}
               pin={BLEND_VALUE}
               value={p.form.ORIGIN}
-              onPick={setOrigin}
+              onPick={editOrigin}
             />
             <Field label="세부 지역" fromAi={ai("REGION")}>
               <input type="text" autoComplete="off" placeholder="Yirgacheffe, Gedeb" {...bind("REGION")} />
@@ -529,6 +537,7 @@ export default function ReviewStepper(p: Props) {
         const addable = DETAIL_FIELDS.filter((d) => !shown(d.key));
         const touch = (k: FormKey, v: string) => {
           if (!revealed.has(k)) setRevealed((r) => new Set(r).add(k));
+          if (k === "BLEND_RATIO") blendStash.current = null;
           p.updateField(k, v);
         };
         const hide = (k: FormKey) =>

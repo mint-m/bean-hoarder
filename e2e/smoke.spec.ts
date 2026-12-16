@@ -175,6 +175,19 @@ test("랩: 블렌드 → 싱글 → 블렌드로 되돌려도 구성 비율을 �
   await expect(origin).toHaveValue("ETHIOPIA");
   await detail.click();
   await expect(ratio).toHaveValue(RATIO);
+
+  // 싱글로 바꾼 뒤 산지를 직접 고치면 다른 원두다 — 옛 비율이 되살아나지 않고, 산지도 비지 않는다
+  for (const next of ["KENYA", ""]) {
+    await identity.click();
+    await single.click();
+    await origin.fill("X");
+    await origin.fill(next);
+    await blend.click();
+    await expect(origin).toHaveValue("블렌드");
+    await detail.click();
+    await expect(ratio).toHaveValue("");
+    await ratio.fill(RATIO);
+  }
 });
 
 // 프린터 연결 API가 없는 브라우저(Safari·Firefox·iPhone): 인쇄 버튼은 꺼진 채 이유를 말하고,
