@@ -14,7 +14,6 @@ import {
   blendCascade,
   CHIP_LIMIT,
   HARVEST_OPTIONS,
-  isBlend,
   NOTE_OPTIONS,
   ORIGIN_OPTIONS,
   optionLabel,
@@ -157,12 +156,14 @@ function roastAgeLabel(iso: string): string | undefined {
 
 /** 접힌 스텝의 한 줄 요약 — 값이 있는 것만, 날짜는 라벨과 같은 표기(26.08.19)로 */
 function summarize(step: StepDef, form: FormState): string {
+  // 디카페인·인퓨즈드는 저장값이 비어도 자동 판별된다 — 열린 스텝·라벨 띠와 같은 판정을 쓴다
+  const cls = classifyBean(form as unknown as Record<string, string>);
   const vals = step.keys
     .map((k) => {
+      if (k === "DECAF") return cls.decaf ? "디카페인" : "";
+      if (k === "INFUSED") return cls.infused ? "인퓨즈드" : "";
       const v = (form[k] || "").trim();
       if (!v) return "";
-      if (k === "DECAF") return v === "1" ? "디카페인" : "";
-      if (k === "INFUSED") return v === "1" ? "인퓨즈드" : "";
       // 여러 줄 값(블렌드 구성)은 접힌 한 줄에서 구분자로 — 줄바꿈이 요약 줄을 깨지 않게
       return k.endsWith("_DATE") ? isoToDot(v) : v.replace(/\s*\n\s*/g, " / ");
     })
@@ -280,7 +281,7 @@ export default function ReviewStepper(p: Props) {
       case "identity": {
         const cls = classifyBean(p.form as unknown as Record<string, string>);
         const bandInfo = bandCodeOf(cls);
-        const blendSelected = isBlend(p.form.ORIGIN);
+        const blendSelected = cls.blend;
         return (
           <>
             <Field label="로스터리" required invalid={iv("ROASTERY")} fromAi={ai("ROASTERY")}>
@@ -320,7 +321,9 @@ export default function ReviewStepper(p: Props) {
                     value="single"
                     checked={!blendSelected}
                     onChange={() => {
-                      if (blendSelected) setOrigin("");
+                      // 블렌드로 판정한 근거만 비운다 — 산지 이름이 블렌드거나, 구성 비율이 적혀 있거나.
+                      if (classifyBean({ ORIGIN: p.form.ORIGIN }).blend) setOrigin("");
+                      if (p.form.BLEND_RATIO.trim()) p.updateField("BLEND_RATIO", "");
                     }}
                   />{" "}
                   싱글
