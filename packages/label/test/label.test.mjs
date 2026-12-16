@@ -811,6 +811,65 @@ test("분류 띠: 8조합이 모두 서로 다른 SVG를 만들고, 디카페인
   }
 });
 
+test("분류 띠(06·08 블렌드 디카페인): 모든 사이즈에서 주 띠 속이 0.25mm 이상 비고 노트·푸터와 겹치지 않는다", () => {
+  for (const size of Object.keys(SIZE_SPECS)) {
+    for (const infused of ["0", "1"]) {
+      const row = { ...ROW, BAND_BLEND: "1", BAND_DECAF: "1", BAND_INFUSED: infused };
+      const { svg } = buildLabelSVG(row, designFor(size, "band"));
+      const m =
+        /<rect x="[\d.]+" y="([\d.]+)" width="[\d.]+" height="([\d.]+)" fill="none" stroke="#000" stroke-width="([\d.]+)"/.exec(
+          svg,
+        );
+      assert.ok(m, `${size} 속 빈 주 띠 존재`);
+      const [y, h, stroke] = [+m[1], +m[2], +m[3]];
+      assert.ok(h - stroke >= 0.25 - 0.011, `${size} 속 ${(h - stroke).toFixed(2)}mm`);
+      const bottom = y + h + stroke / 2;
+      const ySize = (t) => new RegExp(`y="([\\d.]+)"[^>]*font-size="([\\d.]+)"[^>]*>${t}`).exec(svg);
+      const note = ySize("Jasmine");
+      const foot = ySize("Roasted");
+      assert.ok(+note[1] - +note[2] * 0.75 > bottom + 0.25, `${size} 노트가 띠 아래`);
+      assert.ok(+foot[1] - +foot[2] * 0.75 > +note[1], `${size} 푸터가 노트 아래`);
+    }
+  }
+});
+
+test("분류 띠(03·04·07·08 가향): 모든 사이즈에서 물결이 203dpi 4도트(0.5mm) 이상 오르내리고, 08은 마루가 주 띠에 붙는다", () => {
+  for (const size of Object.keys(SIZE_SPECS)) {
+    for (const [blend, decaf] of [
+      ["0", "0"],
+      ["0", "1"],
+      ["1", "0"],
+      ["1", "1"],
+    ]) {
+      const label = `${size} blend=${blend} decaf=${decaf}`;
+      const row = { ...ROW, BAND_BLEND: blend, BAND_DECAF: decaf, BAND_INFUSED: "1" };
+      const { svg } = buildLabelSVG(row, designFor(size, "band"));
+      const d = /<path d="([^"]+)"/.exec(svg)[1];
+      const pts = [...d.matchAll(/[ML]([\d.]+) ([\d.]+)/g)].map((m) => [+m[1], +m[2]]);
+      // 싱글은 윗면(x 증가 구간)만 본다 — 아랫면은 같은 물결이 되돌아온다.
+      const turn = pts.findIndex((p, i) => i > 0 && p[0] <= pts[i - 1][0]);
+      const ys = (turn > 0 ? pts.slice(0, turn) : pts).map((p) => p[1]);
+      const waveH = Math.max(...ys) - Math.min(...ys);
+      const want = blend === "1" && decaf === "1" ? 0.7 : 0.5;
+      assert.ok(Math.abs(waveH - want) <= 0.03, `${label} 물결 높이 ${waveH.toFixed(2)}mm`);
+      const note = /y="([\d.]+)"[^>]*font-size="([\d.]+)"[^>]*>Jasmine/.exec(svg);
+      const bottom = Math.max(...pts.map((p) => p[1])) + 0.25;
+      assert.ok(+note[1] - +note[2] * 0.75 > bottom, `${label} 노트가 물결 아래`);
+      if (blend === "1" && decaf === "1") {
+        const m = /y="([\d.]+)" width="[\d.]+" height="([\d.]+)" fill="none"/.exec(svg);
+        const crestGap = Math.min(...ys) - (+m[1] + +m[2] + 0.125);
+        assert.ok(Math.abs(crestGap) <= 0.04, `${label} 마루가 주 띠에 붙음 (${crestGap.toFixed(2)}mm)`);
+      }
+      if (blend === "1" && decaf === "0") {
+        const main = [
+          ...svg.matchAll(/<rect x="[\d.]+" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)" fill="#000"/g),
+        ].find((m) => +m[2] > SIZE_SPECS[size].W / 2);
+        assert.ok(Math.min(...ys) - 0.125 - (+main[1] + +main[3]) >= 0.18, `${label} 주 띠와 물결 간격`);
+      }
+    }
+  }
+});
+
 test("분류 띠(03·04 싱글 인퓨즈드): 아래면만이 아니라 위아래 가장자리 모두 물결친다", () => {
   for (const decaf of ["0", "1"]) {
     const { svg } = buildLabelSVG(

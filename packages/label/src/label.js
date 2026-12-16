@@ -537,6 +537,24 @@ const BAND_STROKE = 0.25;
 const BAND_DOT = 0.25;
 const BAND_DOT_STEP = 0.5;
 const BAND_WAVE_PERIOD = 6.0;
+// 블렌드 디카페인(06·08)의 속 빈 주 띠 최소 두께 — 위아래 외곽선 사이에 흰 속이 0.25mm(203dpi 2도트)는 남아야
+// 감열에서 메워지지 않는다.
+const BAND_HOLLOW_MIN = BAND_STROKE * 3;
+// 인퓨즈드 물결의 진폭(중심선→마루). 주기가 같으니 사이즈와 무관하게 같은 값 — 줄이면 203dpi에서 직선처럼 찍힌다.
+const BAND_WAVE_AMP = 0.25;
+// 07(물결선)은 마루와 주 띠 사이를 이만큼 띄운다.
+const BAND_WAVE_CLEAR = 0.2;
+// 08(물결 점선)은 마루가 주 띠에 붙는다 — 점선은 물결이 약하게 보여, 띄울 자리를 파고에 써서 물결로 읽히게 한다.
+const BAND_DOT_WAVE_AMP = 0.35;
+
+/** 블렌드 띠의 주 띠 두께와 전체 높이 — 속 빈 주 띠(06·08)·물결(07·08)이 사이즈 기본 높이에 안 들어가면 늘린다. */
+function blendBandMetrics(h, cls) {
+  const solidH = h <= 1.05 ? 0.5 : h <= 1.45 ? 0.7 : 0.82;
+  const topH = cls.decaf ? Math.max(solidH, BAND_HOLLOW_MIN) : solidH;
+  const amp = cls.decaf ? BAND_DOT_WAVE_AMP : BAND_WAVE_AMP;
+  const below = cls.infused ? (cls.decaf ? 0 : BAND_WAVE_CLEAR) + amp * 2 : BAND_STROKE;
+  return { topH, amp, total: Math.max(h, topH + below + BAND_STROKE) };
+}
 
 /**
  * 원두 행에서 분류 띠 3축(블렌드 · 디카페인 · 인퓨즈드)을 판별한다.
@@ -624,7 +642,7 @@ function renderClassificationBand(x, y, w, h, cls, ink) {
       const inset = cls.decaf ? s / 2 : 0;
       const x0 = x + inset;
       const x1 = x + w - inset;
-      const amp = h <= 1.05 ? 0.16 : h <= 1.45 ? 0.24 : 0.26;
+      const amp = BAND_WAVE_AMP;
       const outerThick = h <= 1.05 ? 0.72 : h <= 1.45 ? 1.02 : 1.12;
       const halfThick = outerThick / 2 - inset;
       const cy = y + h / 2;
@@ -650,19 +668,17 @@ function renderClassificationBand(x, y, w, h, cls, ink) {
   }
 
   // 블렌드: 굵은 주 띠 + 아래 가는 선(05 실선 / 06 점선 / 07 물결선 / 08 물결 점선)
-  const topH = h <= 1.05 ? 0.5 : h <= 1.45 ? 0.7 : 0.82;
+  const { topH, amp: subAmp, total } = blendBandMetrics(h, cls);
   if (!cls.decaf) {
     parts.push(`<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(topH)}" fill="${ink}"/>`);
   } else {
     parts.push(
-      `<rect x="${f(x + s / 2)}" y="${f(y + s / 2)}" width="${f(w - s)}" height="${f(Math.max(0.15, topH - s))}" fill="none" stroke="${ink}" stroke-width="${s}"/>`,
+      `<rect x="${f(x + s / 2)}" y="${f(y + s / 2)}" width="${f(w - s)}" height="${f(topH - s)}" fill="none" stroke="${ink}" stroke-width="${s}"/>`,
     );
   }
 
-  const gap = h - topH - s;
-  const subAmp = Math.min(0.16, Math.max(0.06, (gap - 0.14) / 2));
-  const subBaseY = y + h - s;
-  const subWaveCy = y + h - s / 2 - subAmp;
+  const subBaseY = y + total - s;
+  const subWaveCy = y + total - s / 2 - subAmp;
 
   if (!cls.infused && !cls.decaf) {
     parts.push(`<rect x="${f(x)}" y="${f(subBaseY)}" width="${f(w)}" height="${s}" fill="${ink}"/>`);
@@ -1182,18 +1198,22 @@ function buildBandLabelSVG(row, design, logoDataUrl, opts = {}) {
   // 4) 분류 띠 — 하단 푸터가 아니라 상단 정보 블록 바로 아래에 상대 배치한다.
   // 남는 여백은 향미 노트와 하단 푸터 사이에 모인다(PDF 2~9쪽 레이아웃 기준).
   const footerHeadY = qrBottom ? QR_Y - B.footHeaderGap : B.footY1;
+  const hollowBlend = cls.blend && cls.decaf;
+  const bandH = cls.blend ? blendBandMetrics(B.bandH, cls).total : B.bandH;
   const maxBandY = qrBottom
-    ? footerHeadY - (hasLogo ? B.logoH : B.roasterySize) - B.bandH - B.noteGap - (B.noteLH || 0) - 1.0
-    : B.footY1 - B.footValueSize - B.bandH - B.noteGap - 0.8;
+    ? footerHeadY - (hasLogo ? B.logoH : B.roasterySize) - bandH - B.noteGap - (B.noteLH || 0) - 1.0
+    : B.footY1 - B.footValueSize - bandH - B.noteGap - 0.8;
   const topAnchorY = qrBottom ? topEndY : Math.max(topEndY, QR_BOTTOM);
-  const bandY = Math.min(maxBandY, topAnchorY + B.bandGap);
+  const flowY = Math.min(maxBandY, topAnchorY + B.bandGap);
+  // 속 빈 주 띠는 도트 격자에 맞춘다 — 어긋나면 흑백 변환에서 외곽선이 1도트 두꺼워져 속이 좁아진다.
+  const bandY = hollowBlend ? Math.floor(flowY / PITCH + 1e-6) * PITCH : flowY;
   els.push(renderClassificationBand(M, bandY, FULL_W, B.bandH, cls, INK));
 
   // 5) 테이스팅 노트 (필수 표시 정보 — 분류 띠 바로 아래에 상대 배치, 전폭 SemiBold, " · " 구분, 전 사이즈 표시)
   const note = B.noteSize ? g("TASTING_NOTE") : "";
   if (note) {
     const noteLines = fitNoteLines(note, B.noteSize, TITLE_F, FULL_W, B.noteMaxLines || 1, SEP);
-    const startY = bandY + B.bandH + B.noteGap;
+    const startY = bandY + bandH + B.noteGap;
     noteLines.forEach((line, i) => {
       els.push(
         txt(M, startY + i * (B.noteLH || 0), line, B.noteSize, {
