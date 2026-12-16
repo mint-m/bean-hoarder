@@ -1305,6 +1305,21 @@ test("베이직 세리프: 좁은 산세리프가 아니라 세리프 폭으로 
   assert.ok(wider.length >= sans.length - 1, "대부분의 글자가 세리프에서 더 넓은 자리를 받는다");
 });
 
+// 모든 글자가 라벨 안에 드는지 — 속성 순서에 기대지 않고, 글자를 하나도 못 찾으면 실패한다.
+function assertTextsInside(svg, S, what) {
+  const texts = [...svg.matchAll(/<text ([^>]*)>([^<]*)</g)];
+  assert.ok(texts.length > 0, `${what}: 글자가 없음`);
+  for (const [, attrs, body] of texts) {
+    const attr = (name) => new RegExp(`(?:^| )${name}="([^"]*)"`).exec(attrs)?.[1];
+    const [x, y, w] = ["x", "y", "textLength"].map((n) => Number(attr(n)));
+    assert.ok([x, y, w].every(Number.isFinite), `${what} "${body}": 좌표·폭 속성 누락`);
+    const anchor = attr("text-anchor");
+    const left = anchor === "middle" ? x - w / 2 : anchor === "end" ? x - w : x;
+    assert.ok(left >= -0.01 && left + w <= S.W + 0.01, `${what} "${body}": 가로 ${left}~${left + w}`);
+    assert.ok(y >= 0 && y <= S.H, `${what} "${body}": y=${y}`);
+  }
+}
+
 test("베이직 세리프 가로형: 스펙 줄을 세리프 폭으로 나눠 잘리지 않고, 전 사이즈에서 영역 안에 든다", () => {
   const words = "Pink Bourbon Caturra Castillo Geisha Typica Java Sidra Pacas".split(" ");
   for (const size of ["40x20", "50x30"]) {
@@ -1312,16 +1327,14 @@ test("베이직 세리프 가로형: 스펙 줄을 세리프 폭으로 나눠 �
       for (const process of ["Washed", "Natural Anaerobic", "Honey Slow Dry Lot"]) {
         const row = { ...ROW, PROCESS: process, VARIETY: words.slice(0, n).join(" "), TASTING_NOTE: "" };
         const { svg } = buildLabelSVG(row, { ...designFor(size, "basic"), font: "serif" });
-        assert.ok(!svg.includes("…"), `${size} ${process} / ${row.VARIETY}`);
+        const what = `${size} ${process} / ${row.VARIETY}`;
+        assert.ok(!svg.includes("…"), what);
+        assertTextsInside(svg, SIZE_SPECS[size], what);
       }
     }
   }
   for (const [size, S] of Object.entries(SIZE_SPECS)) {
     const { svg } = buildLabelSVG(ROW, { ...designFor(size, "basic"), font: "serif" });
-    for (const m of svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)"[^>]*textLength="([\d.]+)"([^>]*)>/g)) {
-      const right = +m[1] + (m[4].includes('"middle"') ? +m[3] / 2 : +m[3]);
-      assert.ok(right <= S.W + 0.01, `${size} 우측 ${right}`);
-      assert.ok(+m[2] >= 0 && +m[2] <= S.H, `${size} y=${m[2]}`);
-    }
+    assertTextsInside(svg, S, size);
   }
 });
