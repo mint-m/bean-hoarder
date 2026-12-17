@@ -1,8 +1,11 @@
 // 설정 — 당장 쓰지 않지만 어딘가엔 있어야 하는 것들을 치워 두는 곳.
 //
-// AI 키와 테마는 등록 동선에 필요 없다. 그런데 입력 화면에 늘 펼쳐 두면 시각적 소음이 되고
+// AI 키·테마·CSV 백업은 등록 동선에 필요 없다. 그런데 입력 화면에 늘 펼쳐 두면 시각적 소음이 되고
 // "지금 뭘 해야 하는지"를 흐린다. 그래서 우측 상단의 작은 버튼 뒤로 숨긴다 — 필요한 사람만 연다.
+import type { Account } from "@bnhd/session";
 import { useEffect, useRef, useState } from "react";
+import type { StatusLine } from "../types";
+import BackupSettings from "./BackupSettings";
 
 const THEME_KEY = "bh_theme";
 
@@ -29,6 +32,9 @@ function applyTheme(dark: boolean) {
 }
 
 export default function SettingsMenu({
+  account,
+  onImported,
+  onSessionExpired,
   open,
   setOpen,
   aiQuota,
@@ -36,6 +42,10 @@ export default function SettingsMenu({
   devMode = false,
   setDevMode,
 }: {
+  /** 로그인한 계정 — 없으면 CSV 백업 칸을 내지 않는다 */
+  account: Account | null;
+  onImported: () => void;
+  onSessionExpired: () => void;
   open: boolean;
   setOpen: (v: boolean) => void;
   /** null이면 아직 모른다(로그인 전·응답 전) — 숫자 없이 말한다 */
@@ -47,6 +57,7 @@ export default function SettingsMenu({
 }) {
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme === "dark");
   const [key, setKey] = useState(() => localStorage.getItem(GEMINI_KEY) || "");
+  const [backupStatus, setBackupStatus] = useState<StatusLine>({ msg: "", cls: "" });
   const wrapRef = useRef<HTMLDivElement>(null);
   const keyRef = useRef<HTMLInputElement>(null);
 
@@ -150,6 +161,16 @@ export default function SettingsMenu({
               </a>
             </p>
           </div>
+
+          {account && (
+            <BackupSettings
+              account={account}
+              status={backupStatus}
+              setStatus={setBackupStatus}
+              onImported={onImported}
+              onSessionExpired={onSessionExpired}
+            />
+          )}
 
           {showDevToggle && setDevMode && (
             <div className="settings-row" style={{ marginTop: 10 }}>

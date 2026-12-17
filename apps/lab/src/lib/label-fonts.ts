@@ -6,7 +6,7 @@
 // 예전에 400→600(SemiBold), 700→700(Bold)으로 올려 매핑했더니 실기기 출력에서 획이 뭉개지고 구멍(e·a·o·8)이 막혔다.
 // 본문(400)은 실제 Regular(400), 중간(500)은 Medium(500), 강조(600·700)는 SemiBold(600)로 상한을 둬
 // 작은 글자도 안 끊기면서 굵은 글자가 번지지 않게 맞춘다(300은 basic의 아주 작은 항목 라벨 전용 → Medium 500).
-// 글꼴 파일은 라벨 화면에 들어올 때 dynamic import로 불러온다(랩 초기 번들에 넣지 않는다).
+// 글꼴 파일은 인쇄 화면에 들어올 때 dynamic import로 불러온다(랩 초기 번들에 넣지 않는다).
 import { LABEL_FONT_MONO, LABEL_FONT_SANS, LABEL_FONT_SERIF } from "@bnhd/label";
 
 export interface LabelFace {

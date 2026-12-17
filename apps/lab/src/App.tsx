@@ -32,6 +32,7 @@ export default function App() {
   // 그래서 값에 "언제 물어본 값인가"(at)를 붙여 더 새 쪽만 남긴다. me 안에 두면 me가 아직 없을 때 온 갱신이
   // 버려지고, 뒤늦게 도착한 /api/me의 옛 값이 새 값을 덮는다 — CI에서 실제로 그렇게 깨졌다.
   const [aiRemaining, setAiRemaining] = useState<{ value: number; at: number } | null>(null);
+  const [beansVersion, setBeansVersion] = useState(0); // CSV 복원이 원두를 바꿀 때마다 오른다
   const [adminRoute, setAdminRoute] = useState(wantsAdmin);
   const [devMode, setDevModeRaw] = useState(loadDevMode);
   const setDevMode = useCallback((next: boolean) => {
@@ -170,6 +171,12 @@ export default function App() {
           Bean-Hoarder<span>LAB</span>
         </a>
         <div className="topbar-right">
+          {/* 원두를 찾고 관리하고 다시 찍는 일은 덱에서 시작한다(#141) */}
+          {signedIn && (
+            <a className="topbar-link" href="/deck">
+              덱<span> →</span>
+            </a>
+          )}
           {signedIn && (
             <div className="acct-chip">
               <code>{account.usercode}</code>
@@ -189,6 +196,10 @@ export default function App() {
             </div>
           )}
           <SettingsMenu
+            key={account.usercode} // 계정이 바뀌면 이전 계정의 백업 결과 문구를 남기지 않는다
+            account={signedIn ? account : null}
+            onImported={() => setBeansVersion((n) => n + 1)}
+            onSessionExpired={handleSessionExpired}
             open={settingsOpen}
             setOpen={setSettingsOpen}
             aiQuota={me ? { ...me.ai_quota, remaining: aiRemaining?.value ?? me.ai_quota.remaining } : null}
@@ -204,6 +215,7 @@ export default function App() {
         <Workspace
           account={account}
           devMode={devMode}
+          beansVersion={beansVersion}
           onSessionExpired={handleSessionExpired}
           onOpenSettings={() => setSettingsOpen(true)}
           onAiRemaining={handleAiRemaining}

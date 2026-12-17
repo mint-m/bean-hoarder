@@ -63,7 +63,7 @@ export default function IntakeCard(p: Props) {
             `다른 로스팅 배치를 새로 등록하는 경우라면 그대로 진행하세요. 계속할까요?`,
         )
       ) {
-        p.setStatus({ msg: `가져오기를 멈췄습니다 — 기존 ${dupKey}를 목록에서 확인해 보세요.`, cls: "" });
+        p.setStatus({ msg: `가져오기를 멈췄습니다 — 기존 ${dupKey}를 덱에서 확인해 보세요.`, cls: "" });
         return;
       }
 
