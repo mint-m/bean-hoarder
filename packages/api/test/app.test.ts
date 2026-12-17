@@ -453,6 +453,25 @@ test("import: ARCHIVED 열이 없는 옛 백업은 보관 상태를 덮어쓰지
   expect(bean.bean.ARCHIVED).toBe(true); // 보관 상태만 건드리지 않았다
 });
 
+// DECAF·INFUSED 열이 생기기 전 백업도 마찬가지다. 빈 값으로 덮으면 직접 끈 "0"까지 지워져
+// 라벨의 분류 띠가 글자 판별로 되돌아간다.
+test("import: DECAF·INFUSED 열이 없는 옛 백업은 분류 값을 덮어쓰지 않는다", async () => {
+  const user = await signupUser();
+  const { data } = await addBean(user.auth, { DECAF: "1", INFUSED: "0" });
+  const shown = async () =>
+    ((await (await api(`/bean/${data.key}`)).json()) as { bean: Record<string, string> }).bean;
+
+  const legacy = `KEY,ROASTERY,ORIGIN,ROAST_DATE\r\n${data.key},OLD CAFE,KENYA,26.06.28`;
+  const res = await api("/import", { method: "POST", body: legacy, headers: user.auth });
+  expect(await res.json()).toMatchObject({ ok: true, updated: 1, skippedTotal: 0 });
+  expect(await shown()).toMatchObject({ ROASTERY: "OLD CAFE", DECAF: "1", INFUSED: "0" });
+
+  // 열이 있으면 빈 값도 백업 시점의 값이므로 그대로 되돌린다
+  const full = `KEY,ROASTERY,ORIGIN,ROAST_DATE,DECAF,INFUSED\r\n${data.key},OLD CAFE,KENYA,26.06.28,,1`;
+  await api("/import", { method: "POST", body: full, headers: user.auth });
+  expect(await shown()).toMatchObject({ DECAF: "", INFUSED: "1" });
+});
+
 test("import: 크기·행수·헤더 검증", async () => {
   const user = await signupUser();
 
