@@ -5,6 +5,7 @@ import { env } from "cloudflare:test";
 import { expect, test, vi } from "vitest";
 import app from "../src/app";
 import { sha256hex } from "../src/lib/crypto";
+import { parseCsv } from "../src/lib/csv";
 
 const INVITE = "TEST-INVITE";
 
@@ -404,7 +405,8 @@ test("import: 내 KEY 복원(덮어쓰기), 타인 KEY·형식 오류는 skipped
 // 아예 없어서 보관 상태만 그 규칙 밖에 있었다 — 빈 DB에 복원하면 접어둔 원두가 전부 되살아났다.
 test("export/import: 보관(archived) 상태가 백업을 통과한다", async () => {
   const user = await signupUser();
-  const { data } = await addBean(user.auth);
+  const extra = { COFFEE_NAME: "BONBON", FARM: "EL PARAISO", DECAF: "1", INFUSED: "0" };
+  const { data } = await addBean(user.auth, extra);
   const setArchived = (archived: boolean) =>
     api(`/bean/${data.key}/archive`, {
       method: "PATCH",
@@ -414,20 +416,63 @@ test("export/import: 보관(archived) 상태가 백업을 통과한다", async (
 
   await setArchived(true);
   const backup = await (await api("/export.csv", { headers: user.auth })).text();
-  // 고정 후미 열. 열 추가는 백업 계약이 허용한 방향(추가만, 위치는 끝)이라 옛 백업 복원은 그대로다.
+  // v1.4.0 백업은 ARCHIVED로 끝났다. 그 뒤에 생긴 열은 전부 ARCHIVED 뒤에 붙는다(추가만, 위치는 끝).
   expect(backup).toContain(
-    "COFFEE_NAME,FARM,DISTRICT,PROCESS_DETAIL,PROJECT,BLEND_RATIO,DECAF,INFUSED,ARCHIVED",
+    "COFFEE_NAME,ARCHIVED,FARM,DISTRICT,PROCESS_DETAIL,PROJECT,BLEND_RATIO,DECAF,INFUSED",
   );
   expect(backup).toContain(`${data.key},`);
-  expect(backup.trimEnd().endsWith(",1")).toBe(true); // boolean이 아니라 0/1 (엑셀 왕복 대비)
+  const [head, row] = parseCsv(backup) as [string[], string[]];
+  expect(head.at(-1)).toBe("INFUSED");
+  expect(row.length).toBe(head.length);
+  // ARCHIVED 앞뒤 열이 밀리지 않고 제자리에 값이 있다. ARCHIVED는 boolean이 아니라 0/1 (엑셀 왕복 대비)
+  const cells = Object.fromEntries(head.map((h, i) => [h, row[i]]));
+  expect(cells).toMatchObject({ ...extra, ARCHIVED: "1" });
 
-  // 보관을 해제해 두고 백업으로 복원 → 백업 시점(보관됨)으로 돌아와야 한다
+  // 보관을 해제하고 앞뒤 열도 다른 값으로 바꿔 둔 뒤 복원 → 전부 백업 시점으로 돌아와야 한다
   await setArchived(false);
+  const changed = { COFFEE_NAME: "OTHER", FARM: "OTHER", DECAF: "0", INFUSED: "1" };
+  const put = await api(`/bean/${data.key}`, {
+    method: "PUT",
+    body: JSON.stringify({ ...BEAN, ...changed }),
+    headers: user.auth,
+  });
+  expect(put.status).toBe(200);
   const res = await api("/import", { method: "POST", body: backup, headers: user.auth });
   expect(((await res.json()) as { updated: number }).updated).toBe(1);
 
   const bean = (await (await api(`/bean/${data.key}`)).json()) as { bean: { ARCHIVED: boolean } };
-  expect(bean.bean.ARCHIVED).toBe(true);
+  expect(bean.bean).toMatchObject({ ...extra, ARCHIVED: true });
+});
+
+// 운영에서 받아 둔 v1.4.0 백업 그대로 — ARCHIVED가 마지막 열이고 FARM 이후 7열이 없다.
+test("import: v1.4.0 형식 백업(ARCHIVED로 끝남)에서 보관 상태까지 복원된다", async () => {
+  const user = await signupUser();
+  const { data } = await addBean(user.auth, { DECAF: "1" });
+  const header =
+    "KEY,ROASTERY,ORIGIN,REGION,PRODUCER,LOT,WASHING_STATION,VARIETY,PROCESS,ALTITUDE,HARVEST,ROAST_DATE," +
+    "PACKAGE_DATE,NET_WEIGHT,AGTRON,TASTING_NOTE,MEMO,SOURCE_URL,COFFEE_NAME,ARCHIVED";
+  const cells = `OLD CAFE,KENYA,NYERI,,,,SL28,Washed,,,26.06.28,26.07.03,20g,,"Plum, Lime",,,BONBON,1`;
+  // 남아 있는 원두(덮어쓰기)와 지워진 원두(새로 넣기)를 한 파일로 함께 복원한다
+  const deletedKey = data.key.replace(/\d{3}$/, "900");
+  const res = await api("/import", {
+    method: "POST",
+    body: [header, `${data.key},${cells}`, `${deletedKey},${cells}`].join("\r\n"),
+    headers: user.auth,
+  });
+  expect(await res.json()).toMatchObject({ ok: true, added: 1, updated: 1, skippedTotal: 0 });
+
+  const shown = async (key: string) =>
+    ((await (await api(`/bean/${key}`)).json()) as { bean: Record<string, unknown> }).bean;
+  const restored = {
+    ROASTERY: "OLD CAFE",
+    REGION: "NYERI",
+    TASTING_NOTE: "Plum, Lime",
+    COFFEE_NAME: "BONBON",
+    ARCHIVED: true,
+  };
+  // 덮어쓸 때 그 파일이 모르는 분류 값은 건드리지 않는다
+  expect(await shown(data.key)).toMatchObject({ ...restored, DECAF: "1" });
+  expect(await shown(deletedKey)).toMatchObject({ ...restored, FARM: "", DECAF: "", INFUSED: "" });
 });
 
 // ARCHIVED 열이 생기기 전에 받아둔 백업 파일은 보관 상태를 "활성"이라 말하는 게 아니라
