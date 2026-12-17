@@ -428,8 +428,15 @@ test("export/import: 보관(archived) 상태가 백업을 통과한다", async (
   const cells = Object.fromEntries(head.map((h, i) => [h, row[i]]));
   expect(cells).toMatchObject({ ...extra, ARCHIVED: "1" });
 
-  // 보관을 해제해 두고 백업으로 복원 → 백업 시점(보관됨)으로 돌아와야 한다
+  // 보관을 해제하고 앞뒤 열도 다른 값으로 바꿔 둔 뒤 복원 → 전부 백업 시점으로 돌아와야 한다
   await setArchived(false);
+  const changed = { COFFEE_NAME: "OTHER", FARM: "OTHER", DECAF: "0", INFUSED: "1" };
+  const put = await api(`/bean/${data.key}`, {
+    method: "PUT",
+    body: JSON.stringify({ ...BEAN, ...changed }),
+    headers: user.auth,
+  });
+  expect(put.status).toBe(200);
   const res = await api("/import", { method: "POST", body: backup, headers: user.auth });
   expect(((await res.json()) as { updated: number }).updated).toBe(1);
 
@@ -444,19 +451,28 @@ test("import: v1.4.0 형식 백업(ARCHIVED로 끝남)에서 보관 상태까지
   const header =
     "KEY,ROASTERY,ORIGIN,REGION,PRODUCER,LOT,WASHING_STATION,VARIETY,PROCESS,ALTITUDE,HARVEST,ROAST_DATE," +
     "PACKAGE_DATE,NET_WEIGHT,AGTRON,TASTING_NOTE,MEMO,SOURCE_URL,COFFEE_NAME,ARCHIVED";
-  const row = `${data.key},OLD CAFE,KENYA,NYERI,,,,SL28,Washed,,,26.06.28,26.07.03,20g,,"Plum, Lime",,,BONBON,1`;
-  const res = await api("/import", { method: "POST", body: `${header}\r\n${row}`, headers: user.auth });
-  expect(await res.json()).toMatchObject({ ok: true, updated: 1, skippedTotal: 0 });
+  const cells = `OLD CAFE,KENYA,NYERI,,,,SL28,Washed,,,26.06.28,26.07.03,20g,,"Plum, Lime",,,BONBON,1`;
+  // 남아 있는 원두(덮어쓰기)와 지워진 원두(새로 넣기)를 한 파일로 함께 복원한다
+  const deletedKey = data.key.replace(/\d{3}$/, "900");
+  const res = await api("/import", {
+    method: "POST",
+    body: [header, `${data.key},${cells}`, `${deletedKey},${cells}`].join("\r\n"),
+    headers: user.auth,
+  });
+  expect(await res.json()).toMatchObject({ ok: true, added: 1, updated: 1, skippedTotal: 0 });
 
-  const { bean } = (await (await api(`/bean/${data.key}`)).json()) as { bean: Record<string, unknown> };
-  expect(bean).toMatchObject({
+  const shown = async (key: string) =>
+    ((await (await api(`/bean/${key}`)).json()) as { bean: Record<string, unknown> }).bean;
+  const restored = {
     ROASTERY: "OLD CAFE",
     REGION: "NYERI",
     TASTING_NOTE: "Plum, Lime",
     COFFEE_NAME: "BONBON",
     ARCHIVED: true,
-    DECAF: "1", // 그 파일이 모르는 분류 값은 덮어쓰지 않는다
-  });
+  };
+  // 덮어쓸 때 그 파일이 모르는 분류 값은 건드리지 않는다
+  expect(await shown(data.key)).toMatchObject({ ...restored, DECAF: "1" });
+  expect(await shown(deletedKey)).toMatchObject({ ...restored, FARM: "", DECAF: "", INFUSED: "" });
 });
 
 // ARCHIVED 열이 생기기 전에 받아둔 백업 파일은 보관 상태를 "활성"이라 말하는 게 아니라
