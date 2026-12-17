@@ -80,7 +80,7 @@ const FIELD_DEFS: readonly BeanFieldDef[] = BEAN_FIELDS;
 export const FIELDS: readonly BeanColumn[] = BEAN_FIELDS.map((f) => f.column);
 
 /**
- * CSV 백업 헤더 — KEY·ROASTERY 고정 선두 + 필드 순서 + ARCHIVED 고정 후미.
+ * CSV 백업 헤더 — KEY·ROASTERY 고정 선두 + 필드 순서. ARCHIVED는 COFFEE_NAME 바로 뒤에 고정한다.
  *
  * ARCHIVED는 자유 텍스트가 아니라 상태 플래그라 BEAN_FIELDS에 넣지 않고 여기서만 고정 열로
  * 다룬다 (pickFields·필수 검사·라벨 파생이 전부 문자열 필드를 전제한다).
@@ -88,12 +88,13 @@ export const FIELDS: readonly BeanColumn[] = BEAN_FIELDS.map((f) => f.column);
  * ⚠️ 이 배열은 API 응답이 아니지만 **사용자가 보관 중인 백업 파일과의 계약**이다 —
  * 열은 추가만, 위치는 맨 끝, 순서 변경 금지. 복원은 위치가 아니라 이름으로 매핑하므로
  * 열이 없는 옛 백업도 그대로 복원된다 (COFFEE_NAME을 끝에 둔 것과 같은 이유).
+ * ARCHIVED 자리가 중간인 것도 이 때문이다 — v1.4.0 백업이 `…,COFFEE_NAME,ARCHIVED`로 끝났으므로
+ * 그 뒤에 생긴 필드(FARM~)는 ARCHIVED 뒤에 붙는다. BEAN_FIELDS 끝에 더하면 CSV에서도 맨 끝이 된다.
  */
 export const CSV_HEADERS: readonly string[] = [
   "KEY",
   "ROASTERY",
-  ...BEAN_FIELDS.map((f) => f.csv),
-  "ARCHIVED",
+  ...BEAN_FIELDS.flatMap((f) => (f.csv === "COFFEE_NAME" ? [f.csv, "ARCHIVED"] : [f.csv])),
 ];
 
 /**
@@ -125,7 +126,7 @@ export type BeanRow = {
 /** 공개 API 표현 (CSV 헤더 키 기준) */
 export type BeanPublic = { KEY: string; ROASTERY: string; ARCHIVED: boolean } & Record<BeanCsvKey, string>;
 
-/** DB 행 → 공개 JSON. 키 순서는 CSV_HEADERS와 동일, ARCHIVED는 마지막. */
+/** DB 행 → 공개 JSON. 키 순서는 BEAN_FIELDS와 동일, ARCHIVED는 마지막(CSV 열 순서와는 다르다). */
 export function beanToPublic(row: BeanRow): BeanPublic {
   const out: Record<string, unknown> = { KEY: row.key, ROASTERY: row.roastery };
   for (const f of BEAN_FIELDS) out[f.csv] = row[f.column];

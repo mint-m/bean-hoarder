@@ -5,6 +5,7 @@ import { env } from "cloudflare:test";
 import { expect, test, vi } from "vitest";
 import app from "../src/app";
 import { sha256hex } from "../src/lib/crypto";
+import { parseCsv } from "../src/lib/csv";
 
 const INVITE = "TEST-INVITE";
 
@@ -414,12 +415,13 @@ test("export/import: 보관(archived) 상태가 백업을 통과한다", async (
 
   await setArchived(true);
   const backup = await (await api("/export.csv", { headers: user.auth })).text();
-  // 고정 후미 열. 열 추가는 백업 계약이 허용한 방향(추가만, 위치는 끝)이라 옛 백업 복원은 그대로다.
+  // v1.4.0 백업은 ARCHIVED로 끝났다. 그 뒤에 생긴 열은 전부 ARCHIVED 뒤에 붙는다(추가만, 위치는 끝).
   expect(backup).toContain(
-    "COFFEE_NAME,FARM,DISTRICT,PROCESS_DETAIL,PROJECT,BLEND_RATIO,DECAF,INFUSED,ARCHIVED",
+    "COFFEE_NAME,ARCHIVED,FARM,DISTRICT,PROCESS_DETAIL,PROJECT,BLEND_RATIO,DECAF,INFUSED",
   );
   expect(backup).toContain(`${data.key},`);
-  expect(backup.trimEnd().endsWith(",1")).toBe(true); // boolean이 아니라 0/1 (엑셀 왕복 대비)
+  const [head, row] = parseCsv(backup) as [string[], string[]];
+  expect(row[head.indexOf("ARCHIVED")]).toBe("1"); // boolean이 아니라 0/1 (엑셀 왕복 대비)
 
   // 보관을 해제해 두고 백업으로 복원 → 백업 시점(보관됨)으로 돌아와야 한다
   await setArchived(false);

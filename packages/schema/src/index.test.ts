@@ -62,6 +62,7 @@ test("파생 상수: 기존 _lib.js와 동일한 순서·구성 (계약 고정)"
     "MEMO",
     "SOURCE_URL",
     "COFFEE_NAME",
+    "ARCHIVED", // 보관 상태 — v1.4.0 백업의 마지막 열. 이후 필드는 이 뒤에 붙는다 (BEAN_FIELDS 파생이 아니다)
     "FARM",
     "DISTRICT",
     "PROCESS_DETAIL",
@@ -69,7 +70,6 @@ test("파생 상수: 기존 _lib.js와 동일한 순서·구성 (계약 고정)"
     "BLEND_RATIO",
     "DECAF",
     "INFUSED",
-    "ARCHIVED", // 보관 상태 — 고정 후미 열 (BEAN_FIELDS 파생이 아니다)
   ]);
   assert.deepEqual(REQUIRED_LABELS, {
     origin: "국가(산지)",
