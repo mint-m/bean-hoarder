@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "vitest";
 import {
   buildHeadline,
+  buildHeadlineParts,
   displayValue,
   HEADLINE_PLACE_ORDER,
   headlineUsedFields,
@@ -71,4 +72,25 @@ test("displayValue: 블렌드의 괄호 설명만 떼고 나머지 괄호는 정
   assert.equal(displayValue("#75 (미디움라이트)"), "#75 (미디움라이트)");
   assert.equal(displayValue("Anaerobic (72h)"), "Anaerobic (72h)");
   assert.equal(displayValue(""), "");
+});
+
+test("buildHeadlineParts: 국가가 주, 장소·랏이 부 — 조합 재료는 buildHeadline과 같다", () => {
+  assert.deepEqual(
+    buildHeadlineParts({ ORIGIN: "ETHIOPIA", WASHING_STATION: "Gedeb CWS", LOT: "Worka Sakaro" }),
+    {
+      primary: "ETHIOPIA",
+      secondary: "Gedeb CWS · Worka Sakaro",
+    },
+  );
+  assert.deepEqual(buildHeadlineParts({ ORIGIN: "KENYA" }), { primary: "KENYA", secondary: "" });
+  // 국가가 없으면 장소가 주로 올라간다
+  assert.deepEqual(buildHeadlineParts({ REGION: "Huila", LOT: "Lot 3" }), {
+    primary: "Huila",
+    secondary: "Lot 3",
+  });
+  // 시그니쳐/블렌드명은 통째로 주
+  assert.deepEqual(buildHeadlineParts({ ORIGIN: "BRAZIL", COFFEE_NAME: "푸루티 봉봉" }), {
+    primary: "푸루티 봉봉",
+    secondary: "",
+  });
 });

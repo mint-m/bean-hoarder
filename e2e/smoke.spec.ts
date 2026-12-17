@@ -110,9 +110,158 @@ test("랩: 로그인 → 순차 검증 입력 → 등록 → QR 발급 → 덱�
   // 확정 KEY로 만든 인쇄용 QR이 203dpi 실디코드 검증을 통과해야 한다 (서비스의 산출물)
   await expect(page.locator(".verify")).toContainText("인쇄해도 스캔됩니다", { timeout: 20_000 });
 
+  // 등록 직후 가장 흔한 다음 행동은 바로 인쇄다 — 라벨 화면을 거치지 않게 QR 화면 맨 위에 둔다.
+  // (기기 연결 API가 없는 브라우저에선 비활성 버튼과 이유가 뜬다 — 어느 쪽이든 버튼은 있어야 한다)
+  // 바로 인쇄는 QR 화면 맨 위에 있다. 소분 용량(#112)은 DB에 없어 기본값(20g)으로 시작하고 여기서 바로 바꾼다.
+  // 버튼은 연결 방식마다 따로라, 이 브라우저가 지원하는 방식의 버튼만 켜지는지 본다.
+  const qrCard = page.locator(".qr-card");
+  await expect(qrCard.getByRole("button", { name: /라벨 인쇄|Niimbot으로 인쇄/ }).first()).toBeVisible();
+  const support = await page.evaluate(() => ({
+    usb: window.isSecureContext && "serial" in navigator,
+    bluetooth: window.isSecureContext && "bluetooth" in navigator,
+  }));
+  const transportButtons = [
+    ...(support.usb ? [qrCard.getByRole("button", { name: /Niimbot · USB/ })] : []),
+    ...(support.bluetooth ? [qrCard.getByRole("button", { name: /Niimbot · 블루투스/ })] : []),
+  ];
+  if (transportButtons.length) {
+    const weight = qrCard.getByLabel("소분 용량", { exact: true });
+    await expect(weight).toHaveValue("20");
+    for (const b of transportButtons) await expect(b).toBeEnabled();
+    await weight.fill("");
+    for (const b of transportButtons) await expect(b).toBeDisabled();
+    await weight.fill("20");
+    for (const b of transportButtons) await expect(b).toBeEnabled();
+  }
+
   // 같은 오리진 세션으로 덱에서 카드가 보인다
   await page.goto("/deck");
   await expect(page.locator(".wcard").first()).toBeVisible();
+});
+
+// 싱글/블렌드는 라벨 띠와 같은 판정을 따른다 — 구성 비율만 적혀도 블렌드고, 싱글을 잘못 눌렀다
+// 블렌드로 되돌리면 접힌 상세 스텝의 비율까지 그대로 돌아온다.
+test("랩: 블렌드 → 싱글 → 블렌드로 되돌려도 구성 비율을 잃지 않는다", async ({ page }) => {
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+
+  const single = page.getByRole("radio", { name: "싱글" });
+  const blend = page.getByRole("radio", { name: "블렌드" });
+  const origin = page.getByPlaceholder("ETHIOPIA", { exact: true });
+  const identity = page.getByRole("button", { name: /로스터리 · 산지/ });
+  const detail = page.getByRole("button", { name: /상세 \(선택\)/ });
+  const ratio = page.getByRole("textbox", { name: /블렌드 구성/ });
+  const RATIO = "Brazil 60%\nEthiopia 40%";
+
+  await blend.click();
+  await detail.click();
+  await ratio.fill(RATIO);
+  await identity.click();
+  await single.click();
+  await expect(single).toBeChecked();
+  await expect(origin).toHaveValue("");
+  await blend.click();
+  await expect(origin).toHaveValue("블렌드");
+
+  // 비율만으로 블렌드인 원두는 산지를 덮어쓰지 않는다
+  await origin.fill("ETHIOPIA");
+  await expect(blend).toBeChecked();
+  await single.click();
+  await expect(single).toBeChecked();
+  await blend.click();
+  await expect(origin).toHaveValue("ETHIOPIA");
+  await detail.click();
+  await expect(ratio).toHaveValue(RATIO);
+
+  // 싱글로 바꾼 뒤 산지를 직접 고치면 다른 원두다 — 옛 비율이 되살아나지 않고, 산지도 비지 않는다
+  for (const next of ["KENYA", ""]) {
+    await identity.click();
+    await single.click();
+    await origin.fill("X");
+    await origin.fill(next);
+    await blend.click();
+    await expect(origin).toHaveValue("블렌드");
+    await detail.click();
+    await expect(ratio).toHaveValue("");
+    await ratio.fill(RATIO);
+  }
+
+  // 싱글로 바꾼 뒤 비율을 직접 고쳤다 비워도 마찬가지다 — 옛 비율은 버린다
+  await identity.click();
+  await origin.fill("ETHIOPIA");
+  await single.click();
+  await detail.click();
+  await ratio.fill("X");
+  await ratio.fill("");
+  await identity.click();
+  await blend.click();
+  await expect(origin).toHaveValue("블렌드");
+  await detail.click();
+  await expect(ratio).toHaveValue("");
+
+  // 산지 없이 비율만 있던 원두는 바로 되돌리면 비율을 살리면서 빈 산지도 채운다
+  await ratio.fill(RATIO);
+  await identity.click();
+  await origin.fill("");
+  await single.click();
+  await blend.click();
+  await expect(origin).toHaveValue("블렌드");
+  await detail.click();
+  await expect(ratio).toHaveValue(RATIO);
+});
+
+// 프린터 연결 API가 없는 브라우저(Safari·Firefox·iPhone): 인쇄 버튼은 꺼진 채 이유를 말하고,
+// 인쇄로 이어지지 않는 QR 화면의 소분 용량 칸은 내지 않는다.
+test("랩: 연결 API가 없는 브라우저에선 인쇄가 꺼지고 QR 화면 용량 칸이 없다", async ({ page }) => {
+  await page.addInitScript(() => {
+    for (const k of ["serial", "bluetooth"]) {
+      delete (Navigator.prototype as unknown as Record<string, unknown>)[k];
+    }
+  });
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await page.getByRole("button", { name: "내 원두 목록 →" }).click();
+  await page
+    .locator(".bean-row", { hasText: "TEST26-001" })
+    .getByRole("button", { name: "인쇄", exact: true })
+    .click();
+
+  const stage = page.locator(".label-stage");
+  await expect(stage.getByRole("button", { name: "Niimbot으로 인쇄" })).toBeDisabled();
+  await expect(stage.getByText(/Chrome이나 Edge/)).toBeVisible();
+
+  await stage.locator(".stage-back").click();
+  const qrCard = page.locator(".qr-card");
+  await expect(qrCard.getByRole("button", { name: "Niimbot으로 인쇄" })).toBeDisabled();
+  await expect(qrCard.getByLabel("소분 용량", { exact: true })).toHaveCount(0);
+  await expect(qrCard.getByRole("group", { name: "소분 용량 추천" })).toHaveCount(0);
+});
+
+// 재인쇄가 목록에서 가장 흔한 일이다 — 수정 폼을 거치지 않고 라벨 화면으로 바로 가고,
+// 거기선 인쇄가 미리보기 바로 아래 주 버튼이라 다운로드보다 먼저 보인다.
+test("랩: 목록의 인쇄는 수정 화면을 건너뛰고 라벨 화면으로 바로 간다", async ({ page }) => {
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await page.getByRole("button", { name: "내 원두 목록 →" }).click();
+
+  const row = page.locator(".bean-row", { hasText: "TEST26-001" });
+  await row.getByRole("button", { name: "인쇄", exact: true }).click();
+
+  const stage = page.locator(".label-stage");
+  await expect(stage.locator("svg").first()).toBeVisible();
+  await expect(page.locator(".register-bar")).toHaveCount(0); // 수정 폼을 거치지 않았다
+  const print = stage.getByRole("button", { name: /라벨 인쇄|Niimbot으로 인쇄/ }).first();
+  const png = stage.getByRole("button", { name: "PNG 내려받기" });
+  await expect(print).toBeVisible();
+  const [pb, nb] = [await print.boundingBox(), await png.boundingBox()];
+  expect(pb && nb && pb.y < nb.y, "인쇄가 다운로드보다 위").toBeTruthy();
 });
 
 // 필수 항목의 강제 지점은 두 곳이다. "확인하고 다음"은 이 스텝을 봤다는 선언이라 빈 채로 통과하면
@@ -385,19 +534,25 @@ test("랩: 퇴역한 용량·소분일은 새 원두엔 비어 있고, 옛 원�
   expect(created.bean.PACKAGE_DATE).toBe("");
   expect(created.bean.NET_WEIGHT).toBe("");
 
-  // ①-b 라벨 도안 화면: 소분일(PKGD)은 오늘 자동 지정, 소분 용량(NET)은 필수 입력(DB에는 저장되지 않음)
-  await page.getByRole("button", { name: /라벨 도안까지 만들기/ }).click();
+  // ①-b 라벨 도안 화면: 소분일(PACKED)은 오늘 자동 지정, 소분 용량(NET)은 필수 입력(DB에는 저장되지 않음)
+  await page.getByRole("button", { name: /라벨 도안 보기·바꾸기/ }).click();
   const dlBtn = page.getByRole("button", { name: "PNG 내려받기" });
+  const weightInput = page.locator('.label-split input[placeholder="20"]');
+  await expect(weightInput).toHaveValue("20"); // 기본 20g
+  await weightInput.fill("");
   await expect(dlBtn).toBeDisabled();
   await expect(page.getByText("라벨을 출력하려면 소분 용량(g)을 입력하세요.")).toBeVisible();
   const packDateVal = await page.locator('.label-split input[type="date"]').inputValue();
   expect(packDateVal).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-  await expect(page.locator(".preview-wrap svg")).toContainText("PKGD");
+  // 기본 스타일은 분류 띠(band) — 소분일("Packed")·용량("20g")이 표시되고, 베이직 전환도 동작한다
+  await expect(page.locator(".preview-wrap svg")).toContainText("Packed");
 
   await page.locator('.label-split input[placeholder="20"]').fill("20");
   await expect(dlBtn).toBeEnabled();
-  await expect(page.locator(".preview-wrap svg")).toContainText("NET");
   await expect(page.locator(".preview-wrap svg")).toContainText("20g");
+
+  // 기본 화면에서는 분류 띠 라벨만 사용하며 베이직 유형·색상·글자 크기·로고는 실험·개발자 기능으로 숨긴다
+  await expect(page.getByLabel("베이직")).toHaveCount(0);
 
   // 인쇄 시점 입력은 DB에 저장되지 않는다
   const afterLabel = (await (await page.request.get(`/api/bean/${newKey}`)).json()) as {
@@ -434,14 +589,14 @@ test("랩: 퇴역한 용량·소분일은 새 원두엔 비어 있고, 옛 원�
   expect(afterEdit.bean.NET_WEIGHT).toBe("150g");
 
   // ②-b 재인쇄: 옛 용량은 라벨 칸의 초깃값으로 들어오고(바로 출력 가능), 소분일은 옛 값이 아니라 오늘이다
-  await page.getByRole("button", { name: /라벨 도안까지 만들기/ }).click();
+  await page.getByRole("button", { name: /라벨 도안 보기·바꾸기/ }).click();
   await expect(page.locator('.label-split input[placeholder="20"]')).toHaveValue("150");
   await expect(page.locator('.label-split input[type="date"]')).toHaveValue(packDateVal);
   await expect(page.getByRole("button", { name: "PNG 내려받기" })).toBeEnabled();
   await expect(page.locator(".preview-wrap svg")).toContainText("150g");
 
-  // ③ "생략" 칩으로 소분일을 비우면 라벨에서 PKGD가 빠진다
+  // ③ "생략" 칩으로 소분일을 비우면 라벨에서 소분일(Packed)이 빠진다
   await page.getByRole("group", { name: "소분일 추천" }).getByRole("button", { name: "생략" }).click();
   await expect(page.locator('.label-split input[type="date"]')).toHaveValue("");
-  await expect(page.locator(".preview-wrap svg")).not.toContainText("PKGD");
+  await expect(page.locator(".preview-wrap svg")).not.toContainText("Packed");
 });

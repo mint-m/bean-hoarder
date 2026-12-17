@@ -4,10 +4,15 @@
 // "어떤 라벨 소프트웨어에 얹어도 스캔되는 QR"과 그 QR이 도착하는 상세 페이지다.
 //
 // 등록(KEY 확정)은 입력 화면이 맡고, 여기는 확정된 KEY로 만든 결과물만 보여준다 — 한 화면에 한 맥락.
-import { QR_DOT_OPTIONS, qrSizeMM, renderPngBlob } from "@bnhd/label";
+// Niimbot 직접 인쇄는 맨 위에 둔다 — 등록 직후 가장 흔한 다음 행동이 "바로 인쇄"라서, 라벨 도안 화면을
+// 거치지 않고 마지막으로 쓴 라벨 설정 그대로 찍는다(바꿀 때만 라벨 도안으로 들어간다).
+import { type LabelDesign, QR_DOT_OPTIONS, qrSizeMM, renderPngBlob } from "@bnhd/label";
 import { copyImage, copyText, download } from "../lib/format";
+import { printSupport } from "../lib/niimbot";
+import { WEIGHT_OPTIONS } from "../lib/suggest";
 import type { StatusLine } from "../types";
-import { CopyButton } from "./FormBits";
+import { CopyButton, SuggestChips } from "./FormBits";
+import PrintButtons from "./PrintButtons";
 
 interface Props {
   qr: { svg: string; content: string; moduleCount: number; codeSize: number; size: number };
@@ -21,10 +26,20 @@ interface Props {
   onBackToInput: () => void;
   onLabel: () => void;
   onNew: () => void;
+  /** 직접 인쇄용 — 라벨 값·마지막 라벨 디자인·로고 */
+  row: Record<string, string>;
+  design: LabelDesign;
+  logoDataUrl: string | null;
+  /** 인쇄 시점 소분 용량(g, DB 미저장, #112) — 라벨 화면과 같은 값. 등록 직후엔 비어 있어 여기서도 고른다 */
+  printWeight: string;
+  setPrintWeight: (v: string) => void;
 }
 
 export default function QrCard(p: Props) {
   const detailUrl = `${p.site}/${p.confirmedKey}`;
+  // 프린터에 연결할 수 없는 브라우저에선 용량을 골라도 인쇄로 이어지지 않는다 — 입력 칸을 내지 않는다.
+  const support = printSupport();
+  const canPrint = support.usb || support.bluetooth;
 
   async function copyQrPng() {
     // 클립보드용은 화면 붙여넣기가 목적이라 넉넉한 해상도로
@@ -48,6 +63,39 @@ export default function QrCard(p: Props) {
       <h2>
         QR 발급 <span className="h2-aux">확정 KEY {p.confirmedKey}</span>
       </h2>
+
+      <div className="qr-field qr-print-box">
+        <span className="qr-label">바로 인쇄 — 마지막 라벨 설정 그대로</span>
+        {canPrint && (
+          <>
+            <span className="unit-wrap">
+              <input
+                type="text"
+                inputMode="decimal"
+                placeholder="20"
+                aria-label="소분 용량"
+                value={p.printWeight}
+                onChange={(e) => p.setPrintWeight(e.target.value)}
+              />
+              <span className="unit">g</span>
+            </span>
+            <SuggestChips
+              ariaLabel="소분 용량 추천"
+              ordered
+              options={WEIGHT_OPTIONS}
+              value={p.printWeight}
+              onPick={p.setPrintWeight}
+            />
+          </>
+        )}
+        <PrintButtons
+          row={p.row}
+          design={p.design}
+          logoDataUrl={p.logoDataUrl}
+          blocked={!p.row.NET_WEIGHT}
+          blockedReason="소분 용량(g)을 고르면 인쇄할 수 있습니다."
+        />
+      </div>
 
       <div className="qr-out">
         <div className="qr-visual">
@@ -115,7 +163,7 @@ export default function QrCard(p: Props) {
 
       <div className="stage-foot">
         <button type="button" onClick={p.onLabel}>
-          라벨 도안까지 만들기 →
+          라벨 도안 보기·바꾸기 →
         </button>
         <button type="button" className="primary" onClick={p.onNew}>
           새 원두 등록

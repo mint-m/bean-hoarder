@@ -16,11 +16,11 @@ import LabelPanel from "./components/LabelPanel";
 import QrCard from "./components/QrCard";
 import ReviewStepper from "./components/ReviewStepper";
 import { api } from "./lib/api";
-import { insertByPriority, loadDesign, saveDesign } from "./lib/design";
+import { effectiveLabelDesign, insertByPriority, loadDesign, saveDesign } from "./lib/design";
 import { findDuplicate } from "./lib/duplicate";
 import { capitalizeNoteSegments, dotToIso, download, isoOffset, isoToDot, withUnit } from "./lib/format";
 import { geminiExtract } from "./lib/gemini";
-import { collectMyNotes } from "./lib/suggest";
+import { collectMyNotes, DEFAULT_PRINT_WEIGHT } from "./lib/suggest";
 import { type BeanPublicRow, emptyForm, type FormKey, type FormState, type StatusLine } from "./types";
 
 const SITE = "https://bnhd.pages.dev";
@@ -62,13 +62,19 @@ export interface LogoState {
 // 한 번에 한 맥락만 보여준다 — 입력하다가 QR·라벨·목록이 같이 눈에 들어오면 무엇을 하던 중인지 흐려진다.
 type Stage = "input" | "qr" | "label" | "list";
 
+/** 원두 폼이 아니라 인쇄할 때 정하는 표시 항목 — 폼 값으로 정리하지 않는다(#112) */
+const isPrintTimeField = (k: string) => k === "NET_WEIGHT";
+
 export default function Workspace({
   account,
+  devMode = false,
   onSessionExpired,
   onOpenSettings,
   onAiRemaining,
 }: {
   account: Account;
+  /** 실험·개발자 기능 활성화 여부 — 꺼져 있으면 색상·글자 크기·로고 옵션을 숨기고 기본값으로 고정한다 */
+  devMode?: boolean;
   onSessionExpired: () => void;
   onOpenSettings: () => void;
   /** 서버가 알려 준 오늘 남은 AI 대행 횟수 — 설정 서랍의 "오늘 N번 남음"이 같은 숫자를 보게 App에 올린다(#103) */
@@ -95,7 +101,7 @@ export default function Workspace({
   const [qrDots, setQrDots] = useState(3);
   // 라벨 출력 시점 소분 정보 — DB에 저장하지 않고 라벨 도안·출력에만 쓴다(#112).
   // 패키징일(소분일)은 오늘이 기본값이고, 소분 용량은 라벨 출력 시 필수 입력이다.
-  const [printWeight, setPrintWeight] = useState("");
+  const [printWeight, setPrintWeight] = useState(DEFAULT_PRINT_WEIGHT);
   const [printPackDate, setPrintPackDate] = useState(() => isoOffset(0));
   // AI가 채운 필드 — 검증 스텝에서 "확인이 필요한 자리"로 표시하고, 사용자가 손대면 지운다
   const [aiFilled, setAiFilled] = useState<Set<FormKey>>(new Set());
@@ -195,6 +201,8 @@ export default function Workspace({
           .map((l) => l.trim())
           .filter(Boolean)
           .join("\n"),
+        DECAF: form.DECAF.trim(),
+        INFUSED: form.INFUSED.trim(),
       }) satisfies Record<FormKey | "KEY", string>,
     [form, roasteryUpper, currentKey],
   );
@@ -212,9 +220,11 @@ export default function Workspace({
     () => ({ ...form, NET_WEIGHT: printWeight, PACKAGE_DATE: printPackDate }),
     [form, printWeight, printPackDate],
   );
+  const effectiveDesign = useMemo(() => effectiveLabelDesign(design, devMode), [design, devMode]);
+  const effectiveLogoDataUrl = devMode ? logo.dataUrl : null;
   const label = useMemo(
-    () => buildLabelSVG(labelRow, design, logo.dataUrl),
-    [labelRow, design, logo.dataUrl],
+    () => buildLabelSVG(labelRow, effectiveDesign, effectiveLogoDataUrl),
+    [labelRow, effectiveDesign, effectiveLogoDataUrl],
   );
 
   const updatePrintWeight = useCallback(
@@ -290,13 +300,19 @@ export default function Workspace({
     [setDesign],
   );
 
-  /** 여러 필드가 한번에 바뀌는 시점(편집 진입·초기화·사이즈 변경): 값이 없어진 선택만 정리 */
+  /**
+   * 여러 필드가 한번에 바뀌는 시점(편집 진입·초기화·사이즈 변경): 값이 없어진 선택만 정리.
+   * 소분 용량(NET_WEIGHT)은 원두 폼이 아니라 인쇄 시점 입력이라(#112) 여기서 건드리지 않는다 —
+   * updatePrintWeight가 따로 맞춘다. 폼으로 판단하면 기본 20g이 있어도 라벨에서 NET이 빠진다.
+   */
   const pruneSelections = useCallback(
     (nextForm: FormState) => {
       setDesign((d) => ({
         ...d,
         subFields: d.subFields.filter((k) => !!(nextForm[k as FormKey] || "").trim()),
-        specFields: d.specFields.filter((k) => !!(nextForm[k as FormKey] || "").trim()),
+        specFields: d.specFields.filter(
+          (k) => isPrintTimeField(k) || !!(nextForm[k as FormKey] || "").trim(),
+        ),
       }));
     },
     [setDesign],
@@ -484,7 +500,7 @@ export default function Workspace({
     setAiNudge(false);
     setAiQuotaLeft(null);
     setAiServiceDown(false);
-    setPrintWeight("");
+    updatePrintWeight(DEFAULT_PRINT_WEIGHT);
     setPrintPackDate(isoOffset(0));
     setStarted(false); // 인테이크(링크 붙여넣기)부터 다시
     setFormSeq((s) => s + 1); // 검증 스텝의 완료·건너뜀 상태 초기화
@@ -493,9 +509,10 @@ export default function Workspace({
     goStage("input");
   }
 
-  function loadBeanForEdit(key: string) {
+  /** 저장된 원두를 폼에 들인다(수정·인쇄 공통). 성공하면 표기가 바뀌었는지를 돌려준다. */
+  function loadBean(key: string): { retyped: boolean } | null {
     const b = beans?.find((x) => x.KEY === key);
-    if (!b) return;
+    if (!b) return null;
     const g = (k: string) => String(b[k] || "");
     // 저장된 노트에 한글 표기가 섞여 있을 수 있다 — 자동 채우기가 "파인애플"을 넣던 시절에 등록된
     // 원두다. 폼으로 들어오는 모든 길이 같은 규칙을 지나게 한다(fillParsed와 같은 이유).
@@ -530,24 +547,39 @@ export default function Workspace({
       PROCESS_DETAIL: g("PROCESS_DETAIL"),
       PROJECT: g("PROJECT"),
       BLEND_RATIO: g("BLEND_RATIO"),
+      DECAF: g("DECAF"),
+      INFUSED: g("INFUSED"),
     };
     setForm(next);
     setLogo((cur) => (cur.source === "manual" ? { dataUrl: null, source: null } : cur)); // 저장된 로고 우선
     setMode("edit");
     setConfirmedKey(key);
-    setStatus({
-      msg: `${key} 를 수정 중입니다.${retyped ? " 플레이버 노트 표기를 영문으로 맞췄습니다 — 저장하면 반영됩니다." : ""}`,
-      cls: "ok",
-    });
     setAiFilled(new Set()); // 저장된 값이므로 "AI가 채운 미확인 값"이 아니다
     // 옛 원두에 남은 용량은 재인쇄 칸의 초깃값으로만 쓴다(바꿔 뽑을 수 있다). 소분일은 지금 나눠 담는
     // 날이므로 옛 값을 끌어오지 않고 오늘로 둔다. 둘 다 DB에는 다시 쓰지 않는다(#112).
-    updatePrintWeight(g("NET_WEIGHT").replace(/\s*g$/i, ""));
+    updatePrintWeight(g("NET_WEIGHT").replace(/\s*g$/i, "") || DEFAULT_PRINT_WEIGHT);
     setPrintPackDate(isoOffset(0));
     setStarted(true); // 이미 값이 다 있으니 인테이크는 건너뛴다
     setFormSeq((s) => s + 1); // 전 스텝을 완료 상태로 다시 구성
     pruneSelections(next);
+    return { retyped };
+  }
+
+  function loadBeanForEdit(key: string) {
+    const r = loadBean(key);
+    if (!r) return;
+    setStatus({
+      msg: `${key} 를 수정 중입니다.${r.retyped ? " 플레이버 노트 표기를 영문으로 맞췄습니다 — 저장하면 반영됩니다." : ""}`,
+      cls: "ok",
+    });
     goStage("input");
+  }
+
+  /** 목록에서 바로 인쇄 — 수정 화면을 거치지 않고 라벨 화면(인쇄 버튼이 맨 위)으로 간다. */
+  function loadBeanForPrint(key: string) {
+    if (!loadBean(key)) return;
+    setStatus({ msg: "", cls: "" });
+    goStage("label");
   }
 
   async function deleteBean(key: string) {
@@ -699,7 +731,7 @@ export default function Workspace({
   function pruneSelectionsAndAutoCheck(prev: FormState, next: FormState) {
     setDesign((d) => {
       let subFields = d.subFields.filter((k) => !!(next[k as FormKey] || "").trim());
-      let specFields = d.specFields.filter((k) => !!(next[k as FormKey] || "").trim());
+      let specFields = d.specFields.filter((k) => isPrintTimeField(k) || !!(next[k as FormKey] || "").trim());
       for (const key of SUB_KEYS) {
         if (!prev[key].trim() && next[key].trim() && !subFields.includes(key) && subFields.length < 3)
           subFields = [...subFields, key];
@@ -893,13 +925,20 @@ export default function Workspace({
           onBackToInput={() => goStage("input")}
           onLabel={() => goStage("label")}
           onNew={startNew}
+          row={labelRow}
+          design={effectiveDesign}
+          logoDataUrl={effectiveLogoDataUrl}
+          printWeight={printWeight}
+          setPrintWeight={updatePrintWeight}
         />
       )}
 
       {view === "label" && (
         <LabelPanel
           label={label}
-          design={design}
+          row={labelRow}
+          logoDataUrl={effectiveLogoDataUrl}
+          design={effectiveDesign}
           setDesign={setDesign}
           form={labelForm}
           pruneSelections={pruneSelections}
@@ -913,7 +952,9 @@ export default function Workspace({
           <DesignCard
             design={design}
             setDesign={setDesign}
+            devMode={devMode}
             form={labelForm}
+            droppedSpecs={label.droppedSpecs}
             logo={logo}
             setLogo={setLogo}
             logosMap={logosMap}
@@ -931,6 +972,7 @@ export default function Workspace({
         <BeanListCard
           beans={beans}
           onEdit={loadBeanForEdit}
+          onPrint={loadBeanForPrint}
           onDelete={deleteBean}
           onRefresh={refreshList}
           onExport={exportCsv}

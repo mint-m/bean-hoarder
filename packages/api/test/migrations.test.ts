@@ -13,7 +13,17 @@ async function applySql(sql: string): Promise<void> {
     .split(";")
     .map((s) => s.trim())
     .filter(Boolean);
-  for (const stmt of stmts) await env.DB.prepare(stmt).run();
+  for (const stmt of stmts) {
+    // schema.sql에도 같은 컬럼이 미리 들어가 있으므로(CLAUDE.md), ADD COLUMN 마이그레이션은
+    // 기존 컬럼을 잠시 내린 뒤 실행해 SQL 문법·기본값이 실제로 적용되는지 검증한다.
+    const addCol = /^ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN\s+(\w+)\b/i.exec(stmt);
+    if (addCol) {
+      await env.DB.prepare(`ALTER TABLE ${addCol[1]} DROP COLUMN ${addCol[2]}`)
+        .run()
+        .catch(() => {});
+    }
+    await env.DB.prepare(stmt).run();
+  }
 }
 
 test("남아 있는 마이그레이션은 전부 지금 스키마 위에 순서대로 적용된다", async () => {

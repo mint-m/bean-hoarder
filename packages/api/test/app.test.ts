@@ -414,9 +414,10 @@ test("export/import: 보관(archived) 상태가 백업을 통과한다", async (
 
   await setArchived(true);
   const backup = await (await api("/export.csv", { headers: user.auth })).text();
-  // 고정 후미 열. 계약 문서 수정(#77): 상세 정보 5열(FARM…BLEND_RATIO)이 COFFEE_NAME 뒤에 붙어 ARCHIVED 바로 앞이
-  // BLEND_RATIO가 됐다 — 열 추가는 백업 계약이 허용한 방향(추가만, 위치는 끝)이라 옛 백업 복원은 그대로다.
-  expect(backup).toContain("COFFEE_NAME,FARM,DISTRICT,PROCESS_DETAIL,PROJECT,BLEND_RATIO,ARCHIVED");
+  // 고정 후미 열. 열 추가는 백업 계약이 허용한 방향(추가만, 위치는 끝)이라 옛 백업 복원은 그대로다.
+  expect(backup).toContain(
+    "COFFEE_NAME,FARM,DISTRICT,PROCESS_DETAIL,PROJECT,BLEND_RATIO,DECAF,INFUSED,ARCHIVED",
+  );
   expect(backup).toContain(`${data.key},`);
   expect(backup.trimEnd().endsWith(",1")).toBe(true); // boolean이 아니라 0/1 (엑셀 왕복 대비)
 
@@ -450,6 +451,25 @@ test("import: ARCHIVED 열이 없는 옛 백업은 보관 상태를 덮어쓰지
   };
   expect(bean.bean.ROASTERY).toBe("NEW ROASTERY"); // 복원 자체는 확실히 일어났고
   expect(bean.bean.ARCHIVED).toBe(true); // 보관 상태만 건드리지 않았다
+});
+
+// DECAF·INFUSED 열이 생기기 전 백업도 마찬가지다. 빈 값으로 덮으면 직접 끈 "0"까지 지워져
+// 라벨의 분류 띠가 글자 판별로 되돌아간다.
+test("import: DECAF·INFUSED 열이 없는 옛 백업은 분류 값을 덮어쓰지 않는다", async () => {
+  const user = await signupUser();
+  const { data } = await addBean(user.auth, { DECAF: "1", INFUSED: "0" });
+  const shown = async () =>
+    ((await (await api(`/bean/${data.key}`)).json()) as { bean: Record<string, string> }).bean;
+
+  const legacy = `KEY,ROASTERY,ORIGIN,ROAST_DATE\r\n${data.key},OLD CAFE,KENYA,26.06.28`;
+  const res = await api("/import", { method: "POST", body: legacy, headers: user.auth });
+  expect(await res.json()).toMatchObject({ ok: true, updated: 1, skippedTotal: 0 });
+  expect(await shown()).toMatchObject({ ROASTERY: "OLD CAFE", DECAF: "1", INFUSED: "0" });
+
+  // 열이 있으면 빈 값도 백업 시점의 값이므로 그대로 되돌린다
+  const full = `KEY,ROASTERY,ORIGIN,ROAST_DATE,DECAF,INFUSED\r\n${data.key},OLD CAFE,KENYA,26.06.28,,1`;
+  await api("/import", { method: "POST", body: full, headers: user.auth });
+  expect(await shown()).toMatchObject({ DECAF: "", INFUSED: "1" });
 });
 
 test("import: 크기·행수·헤더 검증", async () => {

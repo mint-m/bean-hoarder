@@ -73,6 +73,8 @@ export const AI_FIELD_KEYS = [
   "PROCESS_DETAIL",
   "PROJECT",
   "BLEND_RATIO",
+  "DECAF",
+  "INFUSED",
 ];
 
 /**
@@ -152,6 +154,8 @@ export const AI_PROMPT = `너는 커피 원두 상품 페이지에서 원두 정
   thermal shock"). 문단형 서술은 여기가 아니라 MEMO로.
 - BLEND_RATIO: ORIGIN이 "블렌드"일 때만. 구성 하나를 한 줄로, 줄바꿈("\\n")으로 구분
   (예: "Ethiopia West Arsi 50%\\nEthiopia Karamo 50%"). 단일 산지면 생략.
+- DECAF: 디카페인 원두(Decaf, Decaffeinated, Swiss Water, Mountain Water, EA/Sugarcane Decaf, CO2 Decaf, 디카페인 등)이면 "1". 아니면 생략.
+- INFUSED: 인퓨즈드·코퍼멘트·가향 원두(Infused, Co-ferment, Co-fermentation, Flavored, 과일/향료 첨가 발효, 가향 등)이면 "1". 아니면 생략.
 - ALTITUDE: 미터 숫자 또는 범위만, 단위 없이 (예: "1900-2100"). 피트(ft)로 적혀 있으면 미터로 환산해
   정수로 반올림한다 (6,200ft → "1890").
 - HARVEST: 수확시기 (예: "25/26", "25.12-26.01").

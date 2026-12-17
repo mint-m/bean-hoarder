@@ -24,6 +24,8 @@ export const DUP_KEYS = [
   "PROCESS",
   "PROCESS_DETAIL",
   "BLEND_RATIO",
+  "DECAF",
+  "INFUSED",
   "ROAST_DATE",
 ] as const;
 

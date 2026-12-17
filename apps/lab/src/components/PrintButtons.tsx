@@ -1,0 +1,164 @@
+// Niimbot 직접 인쇄 버튼 — QR 화면과 라벨 화면이 함께 쓴다(인쇄까지 가는 길을 줄이려고 두 곳에 둔다).
+// 설정 없이 한 번 누르면 끝나게 둔다(흑백·용지·농도는 lib/niimbot이 정한다).
+import { type LabelDesign, SIZE_SPECS } from "@bnhd/label";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { loadRotateForRoll, saveRotateForRoll } from "../lib/design";
+import {
+  disconnectPrinter,
+  getPrinterSnapshot,
+  PrintCancelledError,
+  printLabel,
+  printSupport,
+  subscribePrinter,
+  type Transport,
+} from "../lib/niimbot";
+
+const TRANSPORT_KO: Record<Transport, string> = { usb: "USB", bluetooth: "블루투스" };
+
+interface Props {
+  /** 라벨에 들어가는 값(buildLabelSVG의 row) — 인쇄는 이 값으로 기기 dpi에 맞춘 도안을 다시 굽는다 */
+  row: Record<string, string>;
+  /** 인쇄할 라벨 디자인 — 마지막으로 저장된 사이즈·옵션 그대로 */
+  design: LabelDesign;
+  logoDataUrl: string | null;
+  /** 아직 인쇄할 수 없는 상태(예: 소분 용량 미입력) — 버튼을 끄고, blockedReason이 있으면 보여 준다 */
+  blocked?: boolean;
+  blockedReason?: string;
+}
+
+/**
+ * Niimbot 직접 인쇄 — 설정 없이 한 번 누르면 끝나게 둔다(흑백·용지·농도는 lib/niimbot이 정한다).
+ * 연결 전에는 USB/블루투스 중 하나를 고르는 버튼, 연결 뒤에는 그 연결로 인쇄하는 버튼과 "연결 끊기".
+ * 연결·인쇄 상태는 lib/niimbot의 모듈 상태를 구독한다 — 기기가 끊기거나 다른 화면에서 인쇄 중이면 여기도 바로 반영된다.
+ */
+export default function PrintButtons({ row, design, logoDataUrl, blocked, blockedReason }: Props) {
+  const support = printSupport();
+  const printer = useSyncExternalStore(subscribePrinter, getPrinterSnapshot);
+  const [status, setStatus] = useState<{ msg: string; cls: string }>({ msg: "", cls: "" });
+  const [rotateForRoll, setRotateForRoll] = useState(loadRotateForRoll);
+  const connected = printer.transport;
+  const busy = printer.printing;
+  const model = printer.model ?? "Niimbot";
+  const spec = SIZE_SPECS[design.size];
+  const size = `${spec?.W ?? ""}×${spec?.H ?? ""}`;
+  // 20×40·30×50 세로 도안은 보통 가로 용지(40×20·50×30)에 90° 돌려 찍는다 — 세로 전용 용지면 끌 수 있다.
+  const rotatable = design.size === "20x40" || design.size === "30x50";
+
+  // 원두·사이즈·소분 정보가 바뀌면 직전 인쇄 결과 문구는 더 이상 이 라벨 얘기가 아니다.
+  // 세대 번호로 바뀜을 센다 — 인쇄가 끝났을 때 그사이 대상이 바뀌었으면 "무엇을" 찍었는지 밝혀 적는다.
+  const targetGen = useRef(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 라벨 대상이 바뀔 때만 지운다
+  useEffect(() => {
+    targetGen.current += 1;
+    setStatus({ msg: "", cls: "" });
+  }, [
+    row.KEY,
+    design.size,
+    design.style,
+    design.font,
+    row.NET_WEIGHT,
+    row.PACKAGE_DATE,
+    row.ORIGIN,
+    row.DECAF,
+    row.INFUSED,
+  ]);
+
+  async function run(t: Transport) {
+    const gen = targetGen.current;
+    const what = [row.KEY, size, row.NET_WEIGHT].filter(Boolean).join(" · ");
+    setStatus({ msg: connected ? "인쇄 중…" : `${TRANSPORT_KO[t]}로 연결 중…`, cls: "" });
+    try {
+      await printLabel(t, row, design, logoDataUrl, { rotate90: rotatable && rotateForRoll });
+      setStatus({
+        msg: gen === targetGen.current ? "인쇄했습니다." : `직전 라벨(${what})을 인쇄했습니다.`,
+        cls: "ok",
+      });
+    } catch (e) {
+      // 기기 선택 창을 닫은 것만 오류가 아니다 — 나머지는 메시지에 "cancel"이 들어 있어도 알린다.
+      if (e instanceof PrintCancelledError) setStatus({ msg: "", cls: "" });
+      else {
+        // 성공 분기와 같은 기준 — 그사이 대상이 바뀌었으면 어느 라벨의 실패인지 밝힌다.
+        const msg = e instanceof Error ? e.message : String(e);
+        setStatus({
+          msg: gen === targetGen.current ? `인쇄 실패: ${msg}` : `직전 라벨(${what}) 인쇄 실패: ${msg}`,
+          cls: "error",
+        });
+      }
+    }
+  }
+
+  if (!support.usb && !support.bluetooth) {
+    return (
+      <>
+        <div className="btnrow">
+          <button type="button" disabled title={support.reason}>
+            Niimbot으로 인쇄
+          </button>
+        </div>
+        <div role="status" className="status-line">
+          {support.reason}
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <>
+      {rotatable && spec && (
+        <div className="toggles print-rotate">
+          <label>
+            <input
+              type="checkbox"
+              checked={rotateForRoll}
+              onChange={(e) => {
+                setRotateForRoll(e.target.checked);
+                saveRotateForRoll(e.target.checked);
+              }}
+            />{" "}
+            가로 용지({spec.H}×{spec.W})에 90° 돌려 인쇄
+          </label>
+        </div>
+      )}
+      <div className="btnrow">
+        {connected ? (
+          <>
+            <button
+              type="button"
+              className="primary"
+              disabled={busy || blocked}
+              onClick={() => run(connected)}
+            >
+              {size} 라벨 인쇄 ({model} · {TRANSPORT_KO[connected]})
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setStatus({ msg: "", cls: "" });
+                void disconnectPrinter();
+              }}
+            >
+              연결 끊기
+            </button>
+          </>
+        ) : (
+          (["usb", "bluetooth"] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              className="primary"
+              disabled={busy || blocked || !support[t]}
+              title={support[t] ? undefined : "이 브라우저는 이 연결 방식을 지원하지 않습니다."}
+              onClick={() => run(t)}
+            >
+              {size} 라벨 인쇄 (Niimbot · {TRANSPORT_KO[t]})
+            </button>
+          ))
+        )}
+      </div>
+      <div role="status" className={`status-line ${blocked ? "" : status.cls}`}>
+        {blocked ? (blockedReason ?? "") : status.msg}
+      </div>
+    </>
+  );
+}

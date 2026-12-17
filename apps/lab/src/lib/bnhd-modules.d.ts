@@ -10,7 +10,6 @@ declare module "@bnhd/label" {
       W: number;
       H: number;
       margin: number;
-      col2: number;
       specLH: number;
       qrDots: number;
       headline: { min: number; max: number; def: number };
@@ -18,7 +17,25 @@ declare module "@bnhd/label" {
     }
   >;
   export const SIZE_DEFAULT_FIELDS: Record<string, { subFields: string[]; specFields: string[] }>;
+  export const LABEL_FONT_SANS: string;
+  export const LABEL_FONT_SERIF: string;
+  export const LABEL_FONT_MONO: string;
+  export function withEmbeddedFonts(svg: string, fontCss: string): string;
+  export const LEGACY_DEFAULT_FIELDS: Record<string, { subFields: string[]; specFields: string[] }>;
+  export type LabelStyle = "band" | "basic";
+  export const LABEL_STYLES: Record<LabelStyle, { label: string }>;
+  export type LabelFont = "sans" | "serif";
+  export const LABEL_FONTS: Record<LabelFont, { label: string }>;
+  export interface BeanClassification {
+    blend: boolean;
+    decaf: boolean;
+    infused: boolean;
+  }
+  export function classifyBean(row: Record<string, string>): BeanClassification;
+  export function bandCodeOf(cls: BeanClassification): { code: string; label: string };
   export interface LabelDesign {
+    style: LabelStyle;
+    font: LabelFont;
     size: string;
     headlineSize: number;
     specValueSize: number;
@@ -32,16 +49,35 @@ declare module "@bnhd/label" {
     row: Record<string, string>,
     design?: LabelDesign,
     logoDataUrl?: string | null,
-  ): { svg: string; content: string; moduleCount: number; W: number; H: number };
+    opts?: { dpi?: number },
+  ): {
+    svg: string;
+    content: string;
+    moduleCount: number;
+    W: number;
+    H: number;
+    /** 켜져 있지만 자리가 모자라 이번 라벨에서 빠진 스펙(우선순위 낮은 것부터) */
+    droppedSpecs: string[];
+  };
+  export function dotPitch(dpi?: number): number;
+  export function qrDotsFor(size: string, dpi?: number): number;
   export const QR_DOT_OPTIONS: number[];
   export function qrSizeMM(dots: number, moduleCount: number): number;
   export function buildQrSVG(
     key: string,
     dots?: number,
   ): { svg: string; content: string; moduleCount: number; codeSize: number; size: number };
-  export function renderCanvas(svg: string, dpi: number): Promise<HTMLCanvasElement>;
+  export function renderCanvas(
+    svg: string,
+    dpi: number,
+  ): Promise<{ canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; pxW: number; pxH: number }>;
   export function renderPngBlob(svg: string, dpi: number): Promise<Blob>;
   export function verifyQr(svg: string, expectedContent: string, dpi?: number): Promise<{ ok: boolean }>;
+  export function refitTextToFonts(svg: string, measure: (text: string, font: string) => number): string;
+  export function verifyQrPixels(
+    image: { data: Uint8ClampedArray; width: number; height: number },
+    expectedContent: string,
+  ): { ok: boolean; decoded: string | null };
 }
 
 declare module "@bnhd/autofill" {

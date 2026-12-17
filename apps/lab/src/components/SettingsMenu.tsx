@@ -32,11 +32,18 @@ export default function SettingsMenu({
   open,
   setOpen,
   aiQuota,
+  showDevToggle = false,
+  devMode = false,
+  setDevMode,
 }: {
   open: boolean;
   setOpen: (v: boolean) => void;
   /** null이면 아직 모른다(로그인 전·응답 전) — 숫자 없이 말한다 */
   aiQuota: AiQuota | null;
+  /** 관리자이거나 이미 켜져 있을 때만 노출 — 일반 사용자에겐 숨긴다 */
+  showDevToggle?: boolean;
+  devMode?: boolean;
+  setDevMode?: (v: boolean) => void;
 }) {
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme === "dark");
   const [key, setKey] = useState(() => localStorage.getItem(GEMINI_KEY) || "");
@@ -143,6 +150,20 @@ export default function SettingsMenu({
               </a>
             </p>
           </div>
+
+          {showDevToggle && setDevMode && (
+            <div className="settings-row" style={{ marginTop: 10 }}>
+              <span className="settings-label">실험 · 개발자 기능</span>
+              <div className="seg">
+                <button type="button" className={!devMode ? "on" : ""} onClick={() => setDevMode(false)}>
+                  꺼짐
+                </button>
+                <button type="button" className={devMode ? "on" : ""} onClick={() => setDevMode(true)}>
+                  켜짐
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

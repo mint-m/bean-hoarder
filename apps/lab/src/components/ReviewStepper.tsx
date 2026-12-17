@@ -4,6 +4,7 @@
 // 스텝을 쪼개고 한 번에 하나만 연다. 각 스텝은 건너뛸 수 있고(완결성보다 흐름이 우선), 최종 필수 검사는
 // 등록 시점의 Workspace.save()가 그대로 맡는다 — 여기서 막지 않는다.
 
+import { bandCodeOf, classifyBean } from "@bnhd/label";
 import { parseRoastLevel } from "@bnhd/schema/roast";
 import { useEffect, useRef, useState } from "react";
 import { isoToDot, parseIso } from "../lib/format";
@@ -40,7 +41,7 @@ const STEPS: StepDef[] = [
   {
     id: "identity",
     title: "로스터리 · 산지",
-    keys: ["ROASTERY", "ORIGIN", "REGION"],
+    keys: ["ROASTERY", "ORIGIN", "REGION", "DECAF", "INFUSED"],
     required: ["ROASTERY", "ORIGIN"],
   },
   { id: "spec", title: "가공 · 품종", keys: ["PROCESS", "VARIETY"], required: ["PROCESS", "VARIETY"] },
@@ -155,8 +156,12 @@ function roastAgeLabel(iso: string): string | undefined {
 
 /** 접힌 스텝의 한 줄 요약 — 값이 있는 것만, 날짜는 라벨과 같은 표기(26.08.19)로 */
 function summarize(step: StepDef, form: FormState): string {
+  // 디카페인·인퓨즈드는 저장값이 비어도 자동 판별된다 — 열린 스텝·라벨 띠와 같은 판정을 쓴다
+  const cls = classifyBean(form as unknown as Record<string, string>);
   const vals = step.keys
     .map((k) => {
+      if (k === "DECAF") return cls.decaf ? "디카페인" : "";
+      if (k === "INFUSED") return cls.infused ? "인퓨즈드" : "";
       const v = (form[k] || "").trim();
       if (!v) return "";
       // 여러 줄 값(블렌드 구성)은 접힌 한 줄에서 구분자로 — 줄바꿈이 요약 줄을 깨지 않게
@@ -223,6 +228,36 @@ export default function ReviewStepper(p: Props) {
     for (const [k, v] of Object.entries(patch)) p.updateField(k as FormKey, v);
   }
 
+  /**
+   * 싱글로 바꾸며 비운 블렌드 근거 — 구성 비율은 접힌 상세 스텝에 있어 지워진 게 안 보인다.
+   * 블렌드로 되돌리면 그대로 살린다(잘못 눌러도 적어 둔 비율을 잃지 않게). 그사이 산지나 비율을 직접
+   * 고쳤으면 다른 원두를 적는 중이므로 버린다 — 안 보이는 칸에 옛 비율이 되살아나지 않게.
+   */
+  const blendStash = useRef<{ origin: string; ratio: string } | null>(null);
+
+  /** 사용자가 산지를 직접 고른/친 경우 */
+  function editOrigin(next: string) {
+    blendStash.current = null;
+    setOrigin(next);
+  }
+
+  /** 블렌드로 판정한 근거만 비운다 — 산지 이름이 블렌드거나, 구성 비율이 적혀 있거나. */
+  function toSingle() {
+    const blendOrigin = classifyBean({ ORIGIN: p.form.ORIGIN }).blend;
+    blendStash.current = { origin: blendOrigin ? p.form.ORIGIN : "", ratio: p.form.BLEND_RATIO };
+    if (blendOrigin) setOrigin("");
+    if (p.form.BLEND_RATIO.trim()) p.updateField("BLEND_RATIO", "");
+  }
+
+  function toBlend() {
+    const stash = blendStash.current;
+    blendStash.current = null;
+    if (stash?.ratio.trim()) p.updateField("BLEND_RATIO", stash.ratio);
+    // 비율만으로 블렌드였던 원두는 산지를 건드린 적이 없다 — 비율만 되살리면 된다(산지가 비었으면 채운다).
+    if (stash?.origin || !stash?.ratio.trim() || !p.form.ORIGIN.trim())
+      setOrigin(stash?.origin || BLEND_VALUE);
+  }
+
   /** 다음으로 열 스텝 = 아직 확인하지 않은 가장 가까운 뒤 스텝. 없으면 모두 접는다. */
   function advance(from: StepId) {
     const i = STEPS.findIndex((s) => s.id === from);
@@ -273,7 +308,10 @@ export default function ReviewStepper(p: Props) {
     const iv = (k: FormKey) =>
       attempted.has(step.id) && step.required.includes(k) && !(p.form[k] || "").trim();
     switch (step.id) {
-      case "identity":
+      case "identity": {
+        const cls = classifyBean(p.form as unknown as Record<string, string>);
+        const bandInfo = bandCodeOf(cls);
+        const blendSelected = cls.blend;
         return (
           <>
             <Field label="로스터리" required invalid={iv("ROASTERY")} fromAi={ai("ROASTERY")}>
@@ -300,6 +338,51 @@ export default function ReviewStepper(p: Props) {
               />
             )}
             <Field
+              label="원두 분류"
+              plain
+              aux={`${bandInfo.code} ${bandInfo.label}`}
+              fromAi={ai("DECAF") || ai("INFUSED")}
+            >
+              <div className="toggles bean-type-row">
+                <label>
+                  <input
+                    type="radio"
+                    name="bean-composition"
+                    value="single"
+                    checked={!blendSelected}
+                    onChange={toSingle}
+                  />{" "}
+                  싱글
+                </label>
+                <label>
+                  <input
+                    type="radio"
+                    name="bean-composition"
+                    value="blend"
+                    checked={blendSelected}
+                    onChange={toBlend}
+                  />{" "}
+                  블렌드
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={cls.decaf}
+                    onChange={(e) => p.updateField("DECAF", e.target.checked ? "1" : "0")}
+                  />{" "}
+                  디카페인
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={cls.infused}
+                    onChange={(e) => p.updateField("INFUSED", e.target.checked ? "1" : "0")}
+                  />{" "}
+                  인퓨즈드
+                </label>
+              </div>
+            </Field>
+            <Field
               label="국가(산지)"
               required
               aux="블렌드를 고르면 가공·품종도 함께 채워집니다"
@@ -311,7 +394,7 @@ export default function ReviewStepper(p: Props) {
                 autoComplete="off"
                 placeholder="ETHIOPIA"
                 value={p.form.ORIGIN}
-                onChange={(e) => setOrigin(e.target.value)}
+                onChange={(e) => editOrigin(e.target.value)}
               />
             </Field>
             <SuggestChips
@@ -320,13 +403,14 @@ export default function ReviewStepper(p: Props) {
               limit={CHIP_LIMIT}
               pin={BLEND_VALUE}
               value={p.form.ORIGIN}
-              onPick={setOrigin}
+              onPick={editOrigin}
             />
             <Field label="세부 지역" fromAi={ai("REGION")}>
               <input type="text" autoComplete="off" placeholder="Yirgacheffe, Gedeb" {...bind("REGION")} />
             </Field>
           </>
         );
+      }
 
       case "spec":
         return (
@@ -453,6 +537,7 @@ export default function ReviewStepper(p: Props) {
         const addable = DETAIL_FIELDS.filter((d) => !shown(d.key));
         const touch = (k: FormKey, v: string) => {
           if (!revealed.has(k)) setRevealed((r) => new Set(r).add(k));
+          if (k === "BLEND_RATIO") blendStash.current = null;
           p.updateField(k, v);
         };
         const hide = (k: FormKey) =>

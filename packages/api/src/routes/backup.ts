@@ -80,6 +80,10 @@ export async function importCsv(c: Context<AppEnv>): Promise<Response> {
   // upsert 시 excluded.* 참조 — 필드 목록은 스키마에서 파생
   const excludedSet: Record<string, unknown> = { roastery: sql.raw("excluded.roastery") };
   for (const f of FIELDS) excludedSet[f] = sql.raw(`excluded.${f}`);
+  // 분류 열(DECAF·INFUSED)이 생기기 전 백업도 아래 ARCHIVED와 같은 이유로 기존 값을 보존한다 —
+  // 빈 값으로 덮으면 직접 켜고 끈 분류가 사라지고 라벨이 글자 판별로 되돌아간다.
+  if (!header.includes("DECAF")) delete excludedSet.decaf;
+  if (!header.includes("INFUSED")) delete excludedSet.infused;
   // ARCHIVED 열이 생기기 전(라이브 v1.2.0까지)에 받아둔 백업도 복원할 수 있어야 한다. 그 파일은 보관
   // 상태를 "활성"이라고 말하는 게 아니라 아예 모르는 것이므로, upsert 대상에서 빼 기존 값을
   // 보존한다 — 넣으면 접어둔 원두가 옛 백업 한 번에 전부 되살아난다.
