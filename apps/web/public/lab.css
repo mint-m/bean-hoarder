@@ -344,6 +344,12 @@ h2 {
   border-radius: var(--radius-pill);
   color: var(--sub);
 }
+/* :where()는 구체도를 올리지 않는다 — 뒤에 오는 다른 부품의 `.x button`이 noDescendingSpecificity에 걸리지 않게.
+   이 파일의 다른 :where()도 같은 이유다. */
+.note-token button:where(:hover, :focus-visible) {
+  color: var(--ink);
+  background: var(--line);
+}
 /* 후보 목록은 입력 칸에 붙어 뜬다 — 스텝이 접혔다 펴지는 화면이라 문서 흐름을 밀지 않게 절대 배치 */
 .notepick-field {
   position: relative;
@@ -726,6 +732,14 @@ details.acc > summary {
     transform: translateX(3px);
   }
 }
+/* 채워야 할 칸 — 입력 테두리로 가리킨다. 값이 들어오는 순간 저절로 풀린다(파생 상태). */
+.field:where(.invalid) input,
+.field:where(.invalid) textarea {
+  border-color: var(--bad);
+}
+.field.invalid .field-name {
+  color: var(--bad);
+}
 @media (prefers-reduced-motion: reduce) {
   .step-blocked {
     animation: none;
@@ -875,6 +889,10 @@ details.acc > summary {
   margin-bottom: var(--sp-1);
   font-size: 11.5px;
 }
+.label-split :where(.field) input {
+  padding: 6px 8px;
+  font-size: 13px;
+}
 .label-split .chips-row {
   margin: 6px 0 0;
   gap: var(--sp-1);
@@ -934,6 +952,10 @@ details.acc > summary {
 .spec-row label {
   flex: 1;
   padding: 2px 0;
+}
+.toggles label:where(:has(input:disabled)) {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .spec-list .reorder-btns {
   display: flex;
@@ -1397,27 +1419,4 @@ input.upper {
 .cand-typo {
   font-size: 11.5px;
   color: var(--accent);
-}
-
-/* ---- 구체도가 높은 규칙 — 같은 태그를 겨누는 낮은 선택자들보다 뒤에 둔다(noDescendingSpecificity) ---- */
-.label-split .field input {
-  padding: 6px 8px;
-  font-size: 13px;
-}
-.note-token button:hover,
-.note-token button:focus-visible {
-  color: var(--ink);
-  background: var(--line);
-}
-.toggles label:has(input:disabled) {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-/* 채워야 할 칸 — 입력 테두리로 가리킨다. 값이 들어오는 순간 저절로 풀린다(파생 상태). */
-.field.invalid input,
-.field.invalid textarea {
-  border-color: var(--bad);
-}
-.field.invalid .field-name {
-  color: var(--bad);
 }
