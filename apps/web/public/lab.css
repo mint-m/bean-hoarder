@@ -33,7 +33,7 @@ body {
 .topbar .wordmark {
   font-size: 17px;
 }
-.topbar .wordmark span {
+.wordmark span {
   font-weight: 600;
   font-size: 11px;
   letter-spacing: 0.24em;
@@ -182,14 +182,14 @@ body {
   font-size: 12.5px;
   color: var(--sub);
 }
-.stage-back:hover,
-.stage-link:hover {
-  color: var(--ink);
-}
 .stage-link {
   align-self: flex-start;
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+.stage-back:hover,
+.stage-link:hover {
+  color: var(--ink);
 }
 .stage-foot {
   display: flex;
@@ -344,8 +344,9 @@ h2 {
   border-radius: var(--radius-pill);
   color: var(--sub);
 }
-.note-token button:hover,
-.note-token button:focus-visible {
+/* :where()는 구체도를 올리지 않는다 — 뒤에 오는 다른 부품의 `.x button`이 noDescendingSpecificity에 걸리지 않게.
+   이 파일의 다른 :where()도 같은 이유다. */
+.note-token button:where(:hover, :focus-visible) {
   color: var(--ink);
   background: var(--line);
 }
@@ -732,8 +733,8 @@ details.acc > summary {
   }
 }
 /* 채워야 할 칸 — 입력 테두리로 가리킨다. 값이 들어오는 순간 저절로 풀린다(파생 상태). */
-.field.invalid input,
-.field.invalid textarea {
+.field:where(.invalid) input,
+.field:where(.invalid) textarea {
   border-color: var(--bad);
 }
 .field.invalid .field-name {
@@ -888,7 +889,7 @@ details.acc > summary {
   margin-bottom: var(--sp-1);
   font-size: 11.5px;
 }
-.label-split .field input {
+.label-split :where(.field) input {
   padding: 6px 8px;
   font-size: 13px;
 }
@@ -948,11 +949,11 @@ details.acc > summary {
   justify-content: space-between;
   gap: var(--sp-2);
 }
-.spec-list .spec-row label {
+.spec-row label {
   flex: 1;
   padding: 2px 0;
 }
-.toggles label:has(input:disabled) {
+.toggles label:where(:has(input:disabled)) {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -964,7 +965,7 @@ details.acc > summary {
 .spec-list .reorder-btns.hidden {
   visibility: hidden;
 }
-.spec-list .reorder-btns button {
+.reorder-btns button {
   padding: 2px 8px;
   font-size: 11px;
   line-height: 1.5;

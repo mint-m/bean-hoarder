@@ -172,12 +172,12 @@ footer {
     opacity var(--t),
     background var(--t);
 }
-.wcard:hover .wcard-menu,
-.wcard-menu:focus-visible {
-  opacity: 1;
-}
 .wcard-menu:hover {
   background: var(--fill-muted-hover);
+}
+.wcard-menu:focus-visible,
+.wcard:hover .wcard-menu {
+  opacity: 1;
 }
 /* 터치 기기는 호버가 없으므로 메뉴 버튼을 항상 보이게 둔다 */
 @media (hover: none) {

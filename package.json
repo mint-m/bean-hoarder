@@ -1,6 +1,7 @@
 {
   "name": "bean-hoarder",
   "private": true,
+  "type": "module",
   "workspaces": [
     "apps/*",
     "packages/*"

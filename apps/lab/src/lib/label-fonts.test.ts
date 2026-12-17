@@ -1,11 +1,5 @@
 // SVG에 심는 글꼴 — 실제로 쓰는 글꼴·굵기만, 같은 파일은 한 번만.
-import {
-  buildLabelSVG,
-  DEFAULT_DESIGN,
-  LABEL_FONT_MONO,
-  LABEL_FONT_SANS,
-  LABEL_FONT_SERIF,
-} from "@bnhd/label";
+import { buildLabelSVG, DEFAULT_DESIGN, LABEL_FONT_SANS, LABEL_FONT_SERIF } from "@bnhd/label";
 import { expect, test } from "vitest";
 import { fontFaceCss, labelFaces } from "./label-fonts";
 
