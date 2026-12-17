@@ -162,6 +162,10 @@ textarea {
   color: var(--ink);
   transition: border-color var(--t);
 }
+textarea {
+  resize: vertical;
+  min-height: 48px;
+}
 /* iOS Safari는 16px 미만인 입력에 포커스하면 화면을 확대하고, 빠져나와도 되돌리지 않는다 —
    한 칸을 탭한 뒤로 화면이 어긋난 채 남는다. 데스크톱까지 16px로 올리면 랩의 12~14px 밀도가
    무너지므로, 손가락으로 쓰는 기기에서만 올린다. */
@@ -193,10 +197,6 @@ summary:focus-visible {
 }
 ::placeholder {
   color: color-mix(in srgb, var(--sub) 70%, transparent);
-}
-textarea {
-  resize: vertical;
-  min-height: 48px;
 }
 
 .wordmark {
