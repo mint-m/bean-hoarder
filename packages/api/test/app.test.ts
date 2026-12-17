@@ -405,7 +405,8 @@ test("import: 내 KEY 복원(덮어쓰기), 타인 KEY·형식 오류는 skipped
 // 아예 없어서 보관 상태만 그 규칙 밖에 있었다 — 빈 DB에 복원하면 접어둔 원두가 전부 되살아났다.
 test("export/import: 보관(archived) 상태가 백업을 통과한다", async () => {
   const user = await signupUser();
-  const { data } = await addBean(user.auth);
+  const extra = { COFFEE_NAME: "BONBON", FARM: "EL PARAISO", DECAF: "1", INFUSED: "0" };
+  const { data } = await addBean(user.auth, extra);
   const setArchived = (archived: boolean) =>
     api(`/bean/${data.key}/archive`, {
       method: "PATCH",
@@ -421,7 +422,11 @@ test("export/import: 보관(archived) 상태가 백업을 통과한다", async (
   );
   expect(backup).toContain(`${data.key},`);
   const [head, row] = parseCsv(backup) as [string[], string[]];
-  expect(row[head.indexOf("ARCHIVED")]).toBe("1"); // boolean이 아니라 0/1 (엑셀 왕복 대비)
+  expect(head.at(-1)).toBe("INFUSED");
+  expect(row.length).toBe(head.length);
+  // ARCHIVED 앞뒤 열이 밀리지 않고 제자리에 값이 있다. ARCHIVED는 boolean이 아니라 0/1 (엑셀 왕복 대비)
+  const cells = Object.fromEntries(head.map((h, i) => [h, row[i]]));
+  expect(cells).toMatchObject({ ...extra, ARCHIVED: "1" });
 
   // 보관을 해제해 두고 백업으로 복원 → 백업 시점(보관됨)으로 돌아와야 한다
   await setArchived(false);
@@ -429,7 +434,29 @@ test("export/import: 보관(archived) 상태가 백업을 통과한다", async (
   expect(((await res.json()) as { updated: number }).updated).toBe(1);
 
   const bean = (await (await api(`/bean/${data.key}`)).json()) as { bean: { ARCHIVED: boolean } };
-  expect(bean.bean.ARCHIVED).toBe(true);
+  expect(bean.bean).toMatchObject({ ...extra, ARCHIVED: true });
+});
+
+// 운영에서 받아 둔 v1.4.0 백업 그대로 — ARCHIVED가 마지막 열이고 FARM 이후 7열이 없다.
+test("import: v1.4.0 형식 백업(ARCHIVED로 끝남)에서 보관 상태까지 복원된다", async () => {
+  const user = await signupUser();
+  const { data } = await addBean(user.auth, { DECAF: "1" });
+  const header =
+    "KEY,ROASTERY,ORIGIN,REGION,PRODUCER,LOT,WASHING_STATION,VARIETY,PROCESS,ALTITUDE,HARVEST,ROAST_DATE," +
+    "PACKAGE_DATE,NET_WEIGHT,AGTRON,TASTING_NOTE,MEMO,SOURCE_URL,COFFEE_NAME,ARCHIVED";
+  const row = `${data.key},OLD CAFE,KENYA,NYERI,,,,SL28,Washed,,,26.06.28,26.07.03,20g,,"Plum, Lime",,,BONBON,1`;
+  const res = await api("/import", { method: "POST", body: `${header}\r\n${row}`, headers: user.auth });
+  expect(await res.json()).toMatchObject({ ok: true, updated: 1, skippedTotal: 0 });
+
+  const { bean } = (await (await api(`/bean/${data.key}`)).json()) as { bean: Record<string, unknown> };
+  expect(bean).toMatchObject({
+    ROASTERY: "OLD CAFE",
+    REGION: "NYERI",
+    TASTING_NOTE: "Plum, Lime",
+    COFFEE_NAME: "BONBON",
+    ARCHIVED: true,
+    DECAF: "1", // 그 파일이 모르는 분류 값은 덮어쓰지 않는다
+  });
 });
 
 // ARCHIVED 열이 생기기 전에 받아둔 백업 파일은 보관 상태를 "활성"이라 말하는 게 아니라
