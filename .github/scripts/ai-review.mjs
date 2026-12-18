@@ -452,16 +452,21 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
       };
 
       /**
-       * 지적 설명이 가리킨 경로(refPaths)가 진짜 파일인가 — 이 커밋에 있거나 PR base에 있던 파일. base에만
-       * 있으면 이 PR이 지우거나 옮긴 것이다: 그걸로 고쳤을 수 있으니 싣는다("이 커밋에 없음"으로 실린다).
-       * 어디에도 없던 경로(모델이 지어낸 예시)는 거른다.
+       * 지적 설명이 가리킨 경로(refPaths)가 진짜 파일인가 — 이 커밋에 있거나, PR base나 직전 검토 커밋에 있던
+       * 파일. 뒤의 둘에만 있으면 이 PR이 지우거나 옮긴 것이다(직전 라운드가 본 커밋에서 새로 만들었다가 지운
+       * 파일 포함): 그걸로 고쳤을 수 있으니 싣는다("이 커밋에 없음"으로 실린다). 어디에도 없던 경로(모델이
+       * 지어낸 예시)는 거른다. 커밋은 처음 필요할 때 한 번만 가져온다.
        */
-      let baseSha;
-      const atBase = (p) => {
-        if (baseSha === undefined) baseSha = (pr.base?.sha && repo.fetch(pr.base.sha)) || null;
-        return Boolean(baseSha && repo.show(baseSha, p));
+      const lazyCommit = (sha) => {
+        let got;
+        return (p) => {
+          if (got === undefined) got = (sha && repo.fetch(sha)) || null;
+          return Boolean(got && repo.show(got, p));
+        };
       };
-      const has = (p) => Boolean(tree && !isNoiseFile(p) && (repo.show(tree, p) || atBase(p)));
+      const atBase = lazyCommit(pr.base?.sha);
+      const atPrev = lazyCommit(history.lastReviewedSha);
+      const has = (p) => Boolean(tree && !isNoiseFile(p) && (repo.show(tree, p) || atBase(p) || atPrev(p)));
 
       return { tree, fileBodies, loadBodies, bodyBatches, has, gemini };
     };
@@ -530,6 +535,7 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
     },
     async ask(text, schema, label, { limit } = {}) {
       let lastError = null;
+      let overBudget = false; // 기다릴 시간이 모자라 다시 묻지 못한 모델이 있었다
       for (const [rank, model] of models.slice(0, limit ?? models.length).entries()) {
         const budget = ATTEMPTS_BY_RANK[Math.min(rank, ATTEMPTS_BY_RANK.length - 1)];
         const variants = thinkingVariants(model, level);
@@ -614,9 +620,14 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
               RETRY_BACKOFF_MS[Math.min(attempt - 1, RETRY_BACKOFF_MS.length - 1)],
               hinted || 0,
             );
-            // 기다리는 사이 실행 한도를 넘긴다 — 잠들지 않고 바로 실패로 돌려준다
-            if (deadline - Date.now() <= wait)
-              return { model: null, json: null, error: "실행 시간 한도를 넘김" };
+            // 기다리는 사이 실행 한도를 넘긴다 — 잠들지 않고 다음 후보로(바로 답할 수 있는 폴백을 버리지 않게)
+            if (deadline - Date.now() <= wait) {
+              overBudget = true;
+              warn(
+                `⚠️ ${model} 다시 묻기 전 대기(${Math.round(wait / 1000)}초)가 실행 한도를 넘김 — 다음 후보로`,
+              );
+              break;
+            }
             log(`⏳ ${Math.round(wait / 1000)}초 뒤 ${model}에 다시 묻습니다`);
             await sleep(wait);
             continue;
@@ -624,7 +635,11 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
           break;
         }
       }
-      return { model: null, json: null, error: lastError };
+      return {
+        model: null,
+        json: null,
+        error: overBudget ? `실행 시간 한도를 넘김 — 마지막 오류: ${lastError}` : lastError,
+      };
     },
   };
   return g;
@@ -1020,9 +1035,17 @@ async function reviewRound(c) {
   const verifyJobs = (plainFindings.length ? c.bodyBatches(plainFindings.map((f) => f.file)) : []).map(
     (batch) => ({ batch, subset: plainFindings.filter((f) => batch.loadedPaths.has(f.file)) }),
   );
-  for (const f of findings.filter((x) => refsOfFinding.get(x).length)) {
-    const batch = loadBodies([f.file, ...refsOfFinding.get(f)], MAX_FULL_CONTEXT_CHARS);
-    if (batch.loadedPaths.has(f.file)) verifyJobs.push({ batch, subset: [f] });
+  // 바깥 파일 지적은 다 실리면 한 번에 묻고(재확인의 refTargets와 같다), 넘칠 때만 지적별로 나눈다
+  const refFindings = findings.filter((x) => refsOfFinding.get(x).length);
+  if (refFindings.length) {
+    const paths = [...new Set(refFindings.flatMap((f) => [f.file, ...refsOfFinding.get(f)]))];
+    const all = loadBodies(paths, MAX_FULL_CONTEXT_CHARS, { notes: false });
+    if (paths.every((p) => all.loadedPaths.has(p))) verifyJobs.push({ batch: all, subset: refFindings });
+    else
+      for (const f of refFindings) {
+        const batch = loadBodies([f.file, ...refsOfFinding.get(f)], MAX_FULL_CONTEXT_CHARS);
+        if (batch.loadedPaths.has(f.file)) verifyJobs.push({ batch, subset: [f] });
+      }
   }
   if (findings.length && !verifyJobs.length) {
     log("🔬 지적한 파일을 하나도 싣지 못해 검증을 건너뜁니다 — 코드 없이 폐기하지 않습니다.");
