@@ -278,6 +278,40 @@ test("랩: 덱에서 넘어온 KEY가 없으면 빈 화면 대신 이유를 말�
   await expect(page.locator(".print-stage")).toHaveCount(0);
 });
 
+// 수정하다 저장하지 않고 인쇄로 넘어가면 라벨은 새 값, QR이 여는 조회 페이지는 옛 값이 된다 — 저장이 먼저다.
+test("랩: 저장하지 않은 수정이 있으면 인쇄 화면으로 넘어가지 못한다", async ({ page }) => {
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  const toPrint = page.getByRole("button", { name: "라벨 인쇄 →" });
+  await expect(toPrint).toBeEnabled();
+
+  const memo = page.locator(".register-bar"); // 화면이 편집 상태로 열렸다
+  await expect(memo).toContainText("수정 중입니다");
+  await page.locator(".step-head").first().click(); // 편집은 모든 스텝이 접힌 채 열린다 — 첫 스텝(로스터리)을 편다
+  const roastery = page.getByPlaceholder("SEY", { exact: true });
+  const before = await roastery.inputValue();
+  await roastery.fill(`${before}X`);
+  await expect(page.getByRole("button", { name: "라벨 인쇄 — 먼저 수정 저장" })).toBeDisabled();
+
+  await roastery.fill(before); // 되돌리면 다시 갈 수 있고, 입력 화면의 문구는 따라오지 않는다
+  await toPrint.click();
+  await expect(page.locator(".print-stage")).toBeVisible();
+  await expect(page.locator(".print-stage")).not.toContainText("수정 중입니다");
+});
+
+// 목록 조회가 잠깐 실패했으면 새로고침이 곧 재시도여야 한다 — 덱에서 받은 주소를 지우지 않는다.
+test("랩: 원두를 불러오지 못하면 덱에서 받은 주소를 남겨 새로고침으로 다시 연다", async ({ page }) => {
+  await login(page);
+  await page.route("**/api/beans", (r) => r.abort());
+  await page.goto("/lab/?print=TEST26-001");
+  await expect(page.getByText(/원두를 불러오지 못해 TEST26-001/)).toBeVisible();
+  expect(new URL(page.url()).search).toBe("?print=TEST26-001");
+
+  await page.unroute("**/api/beans");
+  await page.reload();
+  await expect(page.locator(".print-stage")).toContainText("TEST26-001");
+});
+
 // 덱은 다른 페이지라 넘어가면 쓰던 폼이 사라진다 — 저장 안 한 입력이 있을 때만 붙잡는다.
 test("랩: 저장하지 않은 입력이 있을 때만 덱으로 떠나기 전에 묻는다", async ({ page }) => {
   await login(page);

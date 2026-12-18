@@ -159,9 +159,9 @@ td code { white-space: nowrap; }
 <p>여러 로스터리에서 원두를 사 모으는 <strong>원두 호더</strong>를 위한 라벨링 &amp; 조회 서비스.
 원두마다 QR을 붙이고 스캔하면 그 원두의 상세 정보가 뜬다. <strong>원두 데이터에는 소분을 저장하지 않는다 — 원두 하나에 KEY 하나, 소분 용량(<code>NET</code>)과 소분일(<code>PACKED</code>)은 라벨을 출력할 때만 입력한다.</strong> 서비스가 책임지는 것은 세 가지다 —
 <strong>① 최적화된 정보 입력</strong>(상품 페이지 링크를 넣으면 AI가 채우고, 우선순위대로 확인만 하면 된다)
-<strong>② 인쇄에 최적화된 QR</strong>(감열 203dpi 도트 격자에 맞춘 크기, 콰이엇존 포함 PNG·SVG)
-<strong>③ 유지관리</strong>(수정·삭제·CSV 백업). 라벨 도안까지 원하면 40×20(가로/세로)·50×30(가로/세로)·50×60mm을 만들어 주지만,
-쓰는 양식과 프린터가 제각각이라 <strong>선택 기능</strong>으로 둔다.
+<strong>② 라벨 인쇄</strong>(40×20(가로/세로)·50×30(가로/세로)·50×60mm 도안을 Niimbot 감열 프린터로 바로 인쇄. 다른 양식·프린터를
+쓰면 203dpi 도트 격자에 맞춘 QR만 PNG·SVG로 받는다)
+<strong>③ 유지관리</strong>(덱에서 다시 인쇄·수정·숨기기·삭제, 랩 설정에서 CSV 백업·복원).
 Cloudflare Pages + Functions + D1 하나로 동작하며 <strong>총 운영 비용 0원</strong>.</p>
 <div class="table-wrap"><table>
 <thead>

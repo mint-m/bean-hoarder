@@ -135,6 +135,11 @@ export default function Workspace({
   const [listFailed, setListFailed] = useState(false);
   // 마지막으로 저장했거나 불러온 폼 — 지금 폼과 다르면 페이지를 떠날 때 붙잡는다
   const savedFormRef = useRef(form);
+  /** 마지막으로 저장했거나 불러온 뒤 폼을 고쳤는지 */
+  function isDirty(): boolean {
+    const saved = savedFormRef.current;
+    return (Object.keys(saved) as FormKey[]).some((k) => formRef.current[k] !== saved[k]);
+  }
 
   // 화면 이동을 히스토리에 쌓아 브라우저 뒤로가기가 "이전 단계"로 동작하게 한다 —
   // 주소는 그대로 둔다(직접 링크로 들어와도 유효한 단계가 아닐 수 있어 상태로만 관리).
@@ -418,6 +423,33 @@ export default function Workspace({
     refreshList();
   }, [refreshLogos, refreshList, beansVersion]);
 
+  // CSV 복원은 설정 서랍에서 어느 화면에서든 할 수 있다 — 지금 열어 둔 원두가 복원으로 바뀌었으면 폼도 따라가야
+  // 옛 값이 인쇄되거나, 수정 저장이 방금 복원한 값을 덮어쓰지 않는다. 고치던 중이면 덮어쓰지 않고 알리기만 한다.
+  const syncedVersion = useRef(beansVersion);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 복원 뒤 새 목록이 도착했을 때만 1회 (rowToForm 등은 렌더마다 새로 만들어진다)
+  useEffect(() => {
+    if (!beans || syncedVersion.current === beansVersion) return;
+    syncedVersion.current = beansVersion;
+    if (mode !== "edit" || !confirmedKey) return;
+    const row = beans.find((b) => b.KEY === confirmedKey);
+    if (!row) return;
+    const { next } = rowToForm(row);
+    const saved = savedFormRef.current;
+    if ((Object.keys(next) as FormKey[]).every((k) => next[k] === saved[k])) return; // 이 원두는 복원으로 바뀌지 않았다
+    if (isDirty()) {
+      setStatus({
+        msg: `복원으로 ${confirmedKey} 의 저장된 값이 바뀌었습니다 — 지금 수정 저장하면 복원한 값을 덮어씁니다.`,
+        cls: "error",
+      });
+      return;
+    }
+    setForm(next);
+    savedFormRef.current = next;
+    setFormSeq((s) => s + 1);
+    pruneSelections(next);
+    setStatus({ msg: `복원한 값으로 ${confirmedKey} 를 다시 불러왔습니다.`, cls: "ok" });
+  }, [beans, beansVersion]);
+
   // 덱의 카드 메뉴로 넘어온 경우 — 목록이 도착하면 그 원두를 편집(`?edit`)이나 인쇄(`?print`) 화면으로 연다.
   // 목록이 있어야 값을 채울 수 있으므로 기다렸다가 한 번만 실행한다.
   // biome-ignore lint/correctness/useExhaustiveDependencies: 목록 도착·실패 시 1회만 실행 (loadBean*은 렌더마다 새로 만들어져 의존성에 넣으면 반복 실행된다)
@@ -425,11 +457,17 @@ export default function Workspace({
     if (!deepLink || (!beans && !listFailed)) return;
     const { act, key } = deepLink;
     setDeepLink(null);
+    if (!beans) {
+      // 주소는 그대로 둔다 — 일시적인 실패라면 새로고침이 곧 재시도다
+      setAutofillStatus({
+        msg: `원두를 불러오지 못해 ${key} 를 열 수 없습니다. 새로고침해 보세요.`,
+        cls: "error",
+      });
+      return;
+    }
     // 주소를 정리해 새로고침·뒤로가기에서 같은 요청이 되살아나지 않게
     history.replaceState({ bhStage: "input" }, "", location.pathname);
-    if (!beans) {
-      setAutofillStatus({ msg: `원두를 불러오지 못해 ${key} 를 열 수 없습니다.`, cls: "error" });
-    } else if (!beans.some((b) => b.KEY === key)) {
+    if (!beans.some((b) => b.KEY === key)) {
       setAutofillStatus({ msg: `${key} 를 찾을 수 없습니다 — 이미 삭제됐을 수 있어요.`, cls: "error" });
     } else if (act === "edit") {
       loadBeanForEdit(key);
@@ -441,11 +479,10 @@ export default function Workspace({
   }, [beans, listFailed, deepLink]);
 
   // 덱은 다른 페이지라 넘어가면 쓰던 폼이 사라진다 — 저장하지 않은 입력이 있을 때만 브라우저가 묻게 한다.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: isDirty는 ref만 읽는다 — 한 번만 건다
   useEffect(() => {
     const onLeave = (e: BeforeUnloadEvent) => {
-      const saved = savedFormRef.current;
-      const dirty = (Object.keys(saved) as FormKey[]).some((k) => formRef.current[k] !== saved[k]);
-      if (dirty) e.preventDefault();
+      if (isDirty()) e.preventDefault();
     };
     window.addEventListener("beforeunload", onLeave);
     return () => window.removeEventListener("beforeunload", onLeave);
@@ -549,9 +586,8 @@ export default function Workspace({
   }
 
   /** 저장된 원두를 폼에 들인다(수정·인쇄 공통). 성공하면 표기가 바뀌었는지를 돌려준다. */
-  function loadBean(key: string): { retyped: boolean } | null {
-    const b = beans?.find((x) => x.KEY === key);
-    if (!b) return null;
+  /** 저장된 원두 행을 폼 값으로 — 폼으로 들어오는 모든 길(편집·재인쇄·복원 뒤 다시 읽기)이 이 규칙을 지난다 */
+  function rowToForm(b: BeanPublicRow): { next: FormState; retyped: boolean } {
     const g = (k: string) => String(b[k] || "");
     // 저장된 노트에 한글 표기가 섞여 있을 수 있다 — 자동 채우기가 "파인애플"을 넣던 시절에 등록된
     // 원두다. 폼으로 들어오는 모든 길이 같은 규칙을 지나게 한다(fillParsed와 같은 이유).
@@ -589,6 +625,13 @@ export default function Workspace({
       DECAF: g("DECAF"),
       INFUSED: g("INFUSED"),
     };
+    return { next, retyped };
+  }
+  function loadBean(key: string): { retyped: boolean } | null {
+    const b = beans?.find((x) => x.KEY === key);
+    if (!b) return null;
+    const g = (k: string) => String(b[k] || "");
+    const { next, retyped } = rowToForm(b);
     setForm(next);
     savedFormRef.current = next;
     setLogo((cur) => (cur.source === "manual" ? { dataUrl: null, source: null } : cur)); // 저장된 로고 우선
@@ -804,6 +847,7 @@ export default function Workspace({
 
   // KEY가 없으면 인쇄 화면은 성립하지 않는다 (뒤로가기로 흘러들어온 경우 입력으로 되돌린다)
   const view: Stage = stage === "print" && !confirmedKey ? "input" : stage;
+  const editDirty = mode === "edit" && isDirty();
 
   if (deepLink) {
     return (
@@ -866,9 +910,19 @@ export default function Workspace({
                   <button type="button" className="primary" onClick={save}>
                     {mode === "edit" ? `수정 저장 (${confirmedKey})` : "등록 — KEY 발급받기"}
                   </button>
+                  {/* 저장하지 않은 수정이 있으면 막는다 — 라벨에는 새 값이 찍히는데 QR이 여는 조회 페이지는 옛 값이라
+                      실물과 조회가 어긋난다. 수정 저장이 성공하면 인쇄 화면으로 넘어가므로 그쪽이 길이다. */}
                   {mode === "edit" && confirmedKey && (
-                    <button type="button" onClick={() => goStage("print")}>
-                      라벨 인쇄 →
+                    <button
+                      type="button"
+                      disabled={editDirty}
+                      title={editDirty ? "수정 저장을 누르면 인쇄 화면으로 넘어갑니다" : undefined}
+                      onClick={() => {
+                        setStatus({ msg: "", cls: "" }); // "수정 중입니다" 같은 입력 화면의 말을 인쇄 화면에 끌고 가지 않는다
+                        goStage("print");
+                      }}
+                    >
+                      {editDirty ? "라벨 인쇄 — 먼저 수정 저장" : "라벨 인쇄 →"}
                     </button>
                   )}
                   <button type="button" onClick={startNew}>

@@ -134,6 +134,7 @@ export default function App() {
     clearAdminToken(); // 관리 토큰도 함께 — 같은 탭에서 다시 로그인했을 때 키 없이 열리지 않게
     setAccount({ usercode: "", token: "" });
     setExpired(true);
+    setSettingsOpen(false); // 서랍 안(CSV 백업)에서 만료를 만나도 로그인 화면 위에 서랍이 남지 않게
   }, []);
 
   // AI 대행을 쓸 때마다 서버가 남은 횟수를 준다 — 지금 막 받은 값이라 언제나 가장 새 값이다(#103).

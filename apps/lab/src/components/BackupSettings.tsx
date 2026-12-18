@@ -1,7 +1,7 @@
 // CSV 백업·복원 — 설정 서랍의 한 칸. 가끔 쓰는 안전장치라 등록·인쇄 동선에 두지 않는다.
 //
-// 서랍은 바깥을 누르면 닫힌다. 결과(추가·덮어쓰기·건너뜀)는 닫았다 열어도 남아 있어야 하므로 상태는
-// 서랍(SettingsMenu)이 들고 여기로 내려준다.
+// 서랍은 바깥을 누르면 닫힌다. 결과(추가·덮어쓰기·건너뜀)와 진행 중 여부는 닫았다 열어도 남아 있어야
+// 하므로 서랍(SettingsMenu)이 들고 여기로 내려준다. 진행 중에는 두 버튼을 잠가 요청이 겹치지 않게 한다.
 import type { Account } from "@bnhd/session";
 import { useRef } from "react";
 import { api } from "../lib/api";
@@ -12,13 +12,33 @@ interface Props {
   account: Account;
   status: StatusLine;
   setStatus: (s: StatusLine) => void;
+  busy: boolean;
+  setBusy: (b: boolean) => void;
   /** 복원으로 원두가 바뀌었다 — 랩이 들고 있는 원두(중복 확인·추천)를 다시 읽게 한다 */
   onImported: () => void;
   onSessionExpired: () => void;
 }
 
-export default function BackupSettings({ account, status, setStatus, onImported, onSessionExpired }: Props) {
+export default function BackupSettings({
+  account,
+  status,
+  setStatus,
+  busy,
+  setBusy,
+  onImported,
+  onSessionExpired,
+}: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
+
+  async function locked(task: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await task();
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function exportCsv() {
     // CSV는 JSON이 아니라 파일이라 api() 래퍼를 쓰지 않는 유일한 인증 호출 — 실패도 401도 직접 본다
@@ -41,6 +61,10 @@ export default function BackupSettings({ account, status, setStatus, onImported,
       )
     )
       return;
+    await locked(() => restore(text));
+  }
+
+  async function restore(text: string) {
     setStatus({ msg: "복원 중…", cls: "ok" });
     const { status: http, body } = await api<{
       added: number;
@@ -71,10 +95,10 @@ export default function BackupSettings({ account, status, setStatus, onImported,
     <div className="settings-block">
       <span className="settings-label">CSV 백업</span>
       <div className="btnrow">
-        <button type="button" onClick={exportCsv}>
+        <button type="button" disabled={busy} onClick={() => locked(exportCsv)}>
           백업 다운로드
         </button>
-        <button type="button" onClick={() => fileRef.current?.click()}>
+        <button type="button" disabled={busy} onClick={() => fileRef.current?.click()}>
           백업 복원
         </button>
       </div>

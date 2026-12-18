@@ -58,6 +58,8 @@ export default function SettingsMenu({
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme === "dark");
   const [key, setKey] = useState(() => localStorage.getItem(GEMINI_KEY) || "");
   const [backupStatus, setBackupStatus] = useState<StatusLine>({ msg: "", cls: "" });
+  // 서랍을 닫아 BackupSettings가 사라져도 진행 중임을 기억해야 다시 열고 한 번 더 누르지 못한다
+  const [backupBusy, setBackupBusy] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const keyRef = useRef<HTMLInputElement>(null);
 
@@ -166,6 +168,8 @@ export default function SettingsMenu({
             <BackupSettings
               account={account}
               status={backupStatus}
+              busy={backupBusy}
+              setBusy={setBackupBusy}
               setStatus={setBackupStatus}
               onImported={onImported}
               onSessionExpired={onSessionExpired}
