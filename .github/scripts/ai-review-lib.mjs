@@ -344,6 +344,22 @@ export function roundHistory(reviews) {
   return { lastReviewedSha: last, rounds };
 }
 
+/**
+ * 가장 최근 검토 표식 뒤에 표식 없는 봇 라운드가 있었는가 — 일부 파일을 못 본 라운드처럼 지적은 올리고
+ * 표식은 남기지 않은 경우다. 다음 증분은 그 앞의 표식부터 diff하므로, 그 라운드가 지적한 파일을 표식 시점으로
+ * 되돌리거나 지우면 증분에 안 잡혀 지적이 재확인되지 못한다.
+ */
+export function hasUnrecordedRound(reviews) {
+  let unrecorded = false;
+  for (const r of reviews) {
+    if (!isBotLogin(r.user?.login)) continue;
+    const body = String(r.body || "");
+    if (REVIEWED_TAG_RE.test(body)) unrecorded = false;
+    else if (body.startsWith(BOT_SIGNATURE)) unrecorded = true;
+  }
+  return unrecorded;
+}
+
 const BADGE_RE = /\*\*(?:🔴|🟠|🟡|🔵|⚪|⚫) (CRITICAL|HIGH|MEDIUM|LOW|NIT)\*\*/;
 
 /**

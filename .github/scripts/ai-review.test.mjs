@@ -24,6 +24,7 @@ import {
   discussTarget,
   FINDING_TAG,
   fingerprint,
+  hasUnrecordedRound,
   isHardQuota,
   isNearDuplicate,
   isNoiseFile,
@@ -314,6 +315,16 @@ describe("라운드 판정", () => {
       { user: bot, body: `요약: \`${REVIEWED_TAG(SHA2)}\` 표식을 다룬 PR\n---\n*model*` },
     ]);
     expect(h).toEqual({ lastReviewedSha: SHA1, rounds: 1 });
+  });
+
+  it("마지막 검토 표식 뒤에 표식 없는 봇 라운드가 있는지 — 남의 리뷰는 세지 않는다", () => {
+    const bot = (body) => ({ body, user: { login: "github-actions[bot]" } });
+    const round = "<!-- ai-pr-review-bot -->\n### 라운드";
+    expect(hasUnrecordedRound([])).toBe(false);
+    expect(hasUnrecordedRound([bot(`${round}\n${REVIEWED_TAG(SHA1)}`)])).toBe(false);
+    expect(hasUnrecordedRound([bot(`${round}\n${REVIEWED_TAG(SHA1)}`), bot(round)])).toBe(true);
+    expect(hasUnrecordedRound([bot(round), bot(`${round}\n${REVIEWED_TAG(SHA2)}`)])).toBe(false);
+    expect(hasUnrecordedRound([{ body: round, user: { login: "mallory" } }])).toBe(false);
   });
 
   it("봇이 아닌 계정이 남긴 검토 표식은 믿지 않는다 — 공개 저장소라 누구나 리뷰를 남길 수 있다", () => {
@@ -1498,6 +1509,7 @@ describe("견고성", () => {
     expect(gh.reviews[0].body).toContain("big.ts");
     expect(gh.reviews[0].body).toContain("⚠️ 미검토");
     expect(gh.reviews[0].body).not.toContain("✅ 수렴");
+    expect(gh.reviews[0].body).not.toContain("승인 권고"); // 모델이 APPROVE해도 못 본 파일이 있다
     expect(gh.statuses.at(-1)).toMatchObject({ state: "error", sha: SHA1 });
     // 다음 push는 이 커밋을 직전 검토 커밋으로 보지 않는다 — 증분으로 빠진 파일을 건너뛰지 않게
     expect(roundHistory(gh.reviews.map((x) => ({ ...x, user: { login: "github-actions[bot]" } })))).toEqual({
@@ -1524,6 +1536,84 @@ describe("견고성", () => {
     expect(again.status.state).toBe("error");
     expect(gh.statuses.at(-1)).toMatchObject({ state: "error", sha: SHA1 });
     expect(gh.statuses.at(-1).description).toContain("일부 파일 미검토");
+
+    // 실수였다며 Unresolve하고 다시 /gemini status — 그 error도 판정된 것이라 failure로 돌아간다
+    gh.threads[0].isResolved = false;
+    const back = await harness({ gh, gemini: fakeGemini({}), repo: fakeRepo({}) }).go({
+      EVENT_NAME: "issue_comment",
+      REVIEW_COMMAND: "status",
+      GEMINI_API_KEY: "",
+    });
+    expect(back.status.state).toBe("failure");
+    expect(gh.statuses.at(-1)).toMatchObject({ state: "failure", sha: SHA1 });
+    expect(gh.statuses.at(-1).description).toMatch(/^일부 파일 미검토\(1개\) · 열린 지적 1건/);
+  });
+
+  it("일부 미검토 failure의 차단 지적을 하나씩 닫으면 failure를 지키다 마지막에 error — 머리는 한 번만", async () => {
+    const second = { ...HIGH, line: 12, description: "c도 검증 전에 기록된다" };
+    const { gh } = await partialRound([HIGH, second]);
+    expect(gh.threads).toHaveLength(2);
+    const status = () =>
+      harness({ gh, gemini: fakeGemini({}), repo: fakeRepo({}) }).go({
+        EVENT_NAME: "issue_comment",
+        REVIEW_COMMAND: "status",
+        GEMINI_API_KEY: "",
+      });
+    gh.threads[0].isResolved = true;
+    expect((await status()).status.state).toBe("failure");
+    const desc = gh.statuses.at(-1).description;
+    expect(desc.match(/일부 파일 미검토/g)).toHaveLength(1);
+    expect(desc).toContain("열린 지적 1건");
+    gh.threads[1].isResolved = true;
+    expect((await status()).status.state).toBe("error");
+    expect(gh.statuses.at(-1).description.match(/일부 파일 미검토/g)).toHaveLength(1);
+  });
+
+  it("일부 미검토 failure의 지적을 대화로 수긍해도 success가 아니라 error", async () => {
+    const { gh } = await partialRound([HIGH]);
+    gh.threads[0].comments.push({ databaseId: 50, body: "이건 의도된 동작입니다", author: "me" });
+    const gemini = fakeGemini(
+      { discuss: [{ reason: "12행", decision: "CONCEDE", reply: "맞습니다." }] },
+      { models: ["gemini-4-neon"] },
+    );
+    const r = await harness({ gh, gemini, repo: fakeRepo({ [SHA1]: { [HIGH.file]: "CODE" } }) }).go({
+      EVENT_NAME: "pull_request_review_comment",
+      EVENT_ACTION: "created",
+      COMMENT_ID: "50",
+    });
+    expect(r).toMatchObject({ decision: "CONCEDE", status: { state: "error" } });
+    expect(gh.threads[0].isResolved).toBe(true);
+    expect(gh.statuses.at(-1)).toMatchObject({ state: "error", sha: SHA1 });
+  });
+
+  it("직전 라운드가 표식 없이 지적을 올렸으면 증분이 그 파일을 안 건드려도 재확인한다", async () => {
+    const gh = fakeGitHub({ headSha: SHA2 });
+    // SHA1은 정상 검토, 그 뒤 일부 미검토 라운드가 auth.ts에 지적을 올리고 표식은 남기지 않았다
+    gh.reviews.push({ body: REVIEWED_TAG(SHA1) }, { body: "<!-- ai-pr-review-bot -->\n### 일부 미검토" });
+    gh.threads.push({
+      id: "T1",
+      isResolved: false,
+      path: HIGH.file,
+      line: 11,
+      comments: [{ databaseId: 1, body: renderFinding(HIGH) }],
+    });
+    const gemini = fakeGemini({
+      recheck: [{ checks: [{ index: 0, status: "FIXED", reason: "SHA1 상태로 되돌림" }] }],
+      review: [{ summary: "s", checklist: [], findings: [], verdict: "APPROVE" }],
+    });
+    // auth.ts를 SHA1 상태로 되돌렸다 — SHA1..SHA2 증분에는 docs만 남는다
+    const repo = fakeRepo({
+      [SHA1]: { [HIGH.file]: "a\nb\n" },
+      [SHA2]: { [HIGH.file]: "a\nb\n" },
+      delta: `diff --git a/docs${PR_DIFF.split("diff --git a/docs")[1].split("diff --git a/package")[0]}`,
+    });
+    const r = await harness({ gh, gemini, repo }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "synchronize",
+    });
+    expect(r).toMatchObject({ mode: "incremental", fixed: 1, status: { state: "success" } });
+    expect(gemini.calls).toEqual(["recheck", "review"]);
+    expect(gh.threads[0].isResolved).toBe(true);
   });
 
   it("인라인이 422로 거절되면 줄 지적을 파일 스레드로 내리고, 그것도 실패하면 PR 코멘트로 남긴다", async () => {

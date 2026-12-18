@@ -41,6 +41,7 @@ import {
   FALLBACK_MODELS,
   fingerprint,
   fixedFromRecheck,
+  hasUnrecordedRound,
   isBotLogin,
   isHardQuota,
   isNearDuplicate,
@@ -281,16 +282,19 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
   // 스레드 이벤트의 재계산은 라운드가 이미 판정한(success·failure) 커밋만 고쳐 쓴다 — 아직 안 봤거나(없음)
   // 보는 중(pending)·보다 실패한(error) 커밋을 열린 지적이 없다는 이유로 success로 덮으면 안 본 코드가 통과한다
   // force: 이 커밋을 검토한 표식이 있을 때(같은 커밋 재실행) — 등록 뒤 status만 못 찍고 끝난 라운드를 복구한다
-  // 일부 파일을 못 본 라운드가 찍은 failure는 차단 지적이 풀려도 success가 아니라 error로 둔다
+  // 일부 파일을 못 본 라운드가 찍은 failure는 차단 지적이 풀려도 success가 아니라 error로 두고, 그 error도
+  // 지적이 다시 열리면 failure로 고쳐 쓴다
   const refreshStatus = async ({ force = false } = {}) => {
     let status = computeStatus(await loadThreads(), failOn);
     const prior = force ? null : await currentStatus();
     const cur = prior?.state ?? null;
-    if (!force && cur !== "success" && cur !== "failure") {
+    const skippedCount = partialCount(prior?.description);
+    // 일부 파일을 못 본 라운드의 error는 판정된 것이다 — 지적을 Unresolve하면 failure로 돌아가야 한다
+    const partialError = cur === "error" && skippedCount != null;
+    if (!force && cur !== "success" && cur !== "failure" && !partialError) {
       log(`📍 status를 고쳐 쓰지 않음 — 이 커밋은 아직 판정 전입니다(${cur || "없음"})`);
       return { state: cur || "none", description: "판정 전 — 그대로 둠" };
     }
-    const skippedCount = partialCount(prior?.description);
     if (skippedCount != null) status = partialStatus(status, skippedCount);
     await setStatus(status.state, status.description);
     return status;
@@ -676,7 +680,10 @@ async function reviewRound(c) {
 
   // ── 재확인: 열린 지적이 고쳐졌는가 ──────────────────────────
   const fixed = [];
-  const candidates = threads.filter((t) => !t.closed && (effectiveMode === "full" || deltaFiles.has(t.path)));
+  // 직전 라운드가 표식 없이 지적을 올렸으면 열린 지적을 전부 재확인한다 — 그 파일을 표식 시점으로 되돌리면
+  // 증분에 안 잡혀 영영 재확인되지 않는다
+  const recheckAll = effectiveMode === "full" || hasUnrecordedRound(reviews);
+  const candidates = threads.filter((t) => !t.closed && (recheckAll || deltaFiles.has(t.path)));
   // 코드를 못 가져왔으면 재확인할 수 없다 — 그대로 검토 표식을 남기면 다음 증분이 그 파일을 안 건드리는 한
   // 고쳐진 지적이 다시는 재확인되지 않는다
   if (candidates.length && !tree) throw new Error("커밋을 가져오지 못해 열린 지적을 재확인할 수 없음");
@@ -859,7 +866,8 @@ async function reviewRound(c) {
   if (partial) projected = partialStatus(projected, packed.skipped.length);
   const renderArgs = {
     reviewed: !unreviewed && !partial,
-    review,
+    // 일부 파일을 못 본 라운드는 승인 권고를 찍지 않는다 — 아래의 "미검토" 상태와 어긋난다
+    review: partial && review.verdict === "APPROVE" ? { ...review, verdict: "COMMENT" } : review,
     mode: effectiveMode,
     round: history.rounds + 1,
     range,
