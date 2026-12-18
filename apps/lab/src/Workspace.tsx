@@ -592,6 +592,18 @@ export default function Workspace({
         return;
       }
     }
+    // 복원 뒤 다시 읽지 못했다면 이 폼은 복원 전 값일 수 있다 — 저장은 방금 복원한 서버 값을 덮어쓴다
+    if (
+      mode === "edit" &&
+      staleRef.current &&
+      !confirm(
+        "복원 뒤 원두를 다시 읽지 못해, 이 화면이 복원 전 값일 수 있습니다.\n" +
+          "지금 저장하면 방금 복원한 값을 이 화면의 값으로 덮어씁니다. 계속할까요?",
+      )
+    ) {
+      setStatus({ msg: STALE_MSG, cls: "error" });
+      return;
+    }
     const payload: Record<string, string> = { ...row, YEAR: YY };
     delete payload.KEY;
     const wasEdit = mode === "edit";

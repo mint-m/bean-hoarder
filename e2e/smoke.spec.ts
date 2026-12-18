@@ -419,6 +419,43 @@ test("랩: 복원 뒤 원두를 다시 읽지 못하면 인쇄를 막고 새로�
   await expect(page.getByRole("button", { name: "라벨 인쇄 — 새로고침 필요" })).toBeDisabled();
 });
 
+// 다시 읽기에 실패한 동안은 앞으로가기로도 인쇄 화면에 가지 못하고, 수정 저장은 복원 값을 덮어쓰기 전에 묻는다.
+test("랩: 복원 뒤 다시 읽지 못하면 앞으로가기도 막고, 저장은 덮어쓰기 전에 묻는다", async ({ page }) => {
+  const asked: string[] = [];
+  page.on("dialog", (d) => {
+    asked.push(d.message());
+    // 복원 확인은 받아들이고, 덮어쓰기 확인은 거절한다
+    void (d.message().includes("방금 복원한 값을") ? d.dismiss() : d.accept());
+  });
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await page.getByRole("button", { name: "라벨 인쇄 →" }).click();
+  await expect(page.locator(".print-stage")).toBeVisible();
+  await page.goBack(); // 앞으로가기 기록에 인쇄 화면을 남겨 둔다
+
+  await page.getByRole("button", { name: "설정" }).click();
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "백업 다운로드" }).click();
+  const file = await (await downloading).path();
+  await page.route("**/api/beans", (r) => r.abort());
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press("Escape");
+
+  await page.goForward();
+  await expect(page.locator(".print-stage")).toHaveCount(0);
+  await expect(page.getByText(/복원 뒤 원두를 다시 읽지 못했습니다/)).toBeVisible();
+
+  const puts: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "PUT") puts.push(r.url());
+  });
+  await page.getByRole("button", { name: /^수정 저장/ }).click();
+  await expect.poll(() => asked.some((m) => m.includes("방금 복원한 값을"))).toBe(true);
+  await expect(page.getByText(/복원 뒤 원두를 다시 읽지 못했습니다/)).toBeVisible();
+  expect(puts, "거절하면 저장 요청을 보내지 않는다").toEqual([]);
+});
+
 // 새 원두를 쓰는 중이면 인쇄 화면은 원래 없다 — 뒤로가기가 그 기록에 닿아도 말없이 입력에 머문다.
 test("랩: 새 원두를 쓰다 뒤로가기로 인쇄 기록에 닿으면 조용히 입력에 머문다", async ({ page }) => {
   await login(page);
