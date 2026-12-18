@@ -2,6 +2,8 @@ name: AI PR Review
 
 # 리뷰 루프 — 리뷰어는 Gemini 4 Neon(#143). push마다 라운드 하나를 돌고, 지적 스레드의 반박에
 # 답하고, 커밋 status `AI Review`로 수렴 여부를 알린다. 동작과 이유는 .github/scripts/ai-review.mjs 머리 주석.
+# 승격 PR(base가 deploy인 main→deploy PR)은 전체 diff를 보내지 않는다 — 각 PR에서 AI Review가 success였던
+# 커밋은 건너뛰고, PR 없이 main에 들어왔거나 success가 아닌 채 병합된 커밋만 리뷰한다(#173, #170의 한도·406).
 on:
   # opened/reopened = 전체 리뷰, synchronize(push) = 직전 라운드 이후의 증분 리뷰 + 열린 지적 재확인.
   # 예전에는 push마다 전체 diff를 다시 읽는 낭비 때문에 synchronize를 아예 뺐는데, 그러자 고친 뒤
@@ -89,6 +91,8 @@ jobs:
           AI_REVIEW_THINKING: ${{ vars.AI_REVIEW_THINKING || 'HIGH' }}
           # 이 심각도 이상의 열린 지적이 있으면 status failure (critical|high|medium|low|nit|none).
           AI_REVIEW_FAIL_ON: ${{ vars.AI_REVIEW_FAIL_ON || 'medium' }}
+          # 이 브랜치로 가는 PR은 승격 PR로 본다 — 검토 이력이 없는 커밋만 리뷰한다.
+          AI_REVIEW_PROMOTION_BASE: deploy
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}

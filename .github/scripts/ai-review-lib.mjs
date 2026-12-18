@@ -155,7 +155,7 @@ export const isNoiseFile = (path) => NOISE_FILE_RE.test(path);
 export function packDiff(diff, maxChars) {
   const chunks = diff
     .split(/^diff --git /m)
-    .filter(Boolean)
+    .filter((chunk) => chunk.trim()) // 빈 diff·선두 공백이 "diff --git " 가짜 청크가 되지 않게
     .map((chunk) => `diff --git ${chunk}`);
   let text = "";
   const skipped = [];
@@ -476,23 +476,116 @@ export function computeStatus(threads, failOn = "medium") {
   };
 }
 
-/** 일부 파일을 못 본 라운드의 status 설명 머리 — 재계산이 이것을 보고 success로 덮지 않는다(140자에 잘리지 않게 맨 앞) */
-const PARTIAL_RE = /^일부 파일 미검토\((\d+)개\)/;
+/** 일부를 못 본 라운드의 status 설명 머리와 그때 할 일 — 승격 PR은 파일이 아니라 커밋 단위로 센다 */
+export const PROMOTION_BLOCKED_LABEL = "승격 미검토 커밋";
+const PARTIAL_HINT = {
+  "일부 파일 미검토": "PR을 나누거나 /gemini review",
+  [PROMOTION_BLOCKED_LABEL]: "그 커밋을 PR로 나눠 올리거나 /gemini review",
+};
+/** 일부를 못 본 라운드의 status 설명 머리 — 재계산이 이것을 보고 success로 덮지 않는다(140자에 잘리지 않게 맨 앞) */
+const PARTIAL_RE = new RegExp(`^(${Object.keys(PARTIAL_HINT).join("|")})\\((\\d+)개\\)`);
 
 /**
  * diff 한도로 일부 파일이 빠진 라운드의 status. 실린 파일에 차단 지적이 있으면 failure를 유지하고,
  * 없으면 success 대신 error — 빠진 파일은 아무도 안 봤으니 수렴이 아니다.
  */
-export function partialStatus(status, skippedCount) {
-  const head = `일부 파일 미검토(${skippedCount}개)`;
+export function partialStatus(status, skippedCount, label = "일부 파일 미검토") {
+  const head = `${label}(${skippedCount}개)`;
   if (status.state === "failure") return { state: "failure", description: `${head} · ${status.description}` };
-  return { state: "error", description: `${head} — PR을 나누거나 /gemini review · ${status.description}` };
+  return { state: "error", description: `${head} — ${PARTIAL_HINT[label]} · ${status.description}` };
 }
 
-/** 커밋에 남은 status 설명이 일부 파일을 못 본 라운드의 것이면 빠진 파일 수, 아니면 null */
+/** 커밋에 남은 status 설명이 일부를 못 본 라운드의 것이면 빠진 수, 아니면 null */
 export function partialCount(description) {
   const m = String(description || "").match(PARTIAL_RE);
-  return m ? Number(m[1]) : null;
+  return m ? Number(m[2]) : null;
+}
+
+/** 일부를 못 본 라운드의 머리 이름 — 재계산이 같은 머리로 다시 적는다 */
+export function partialLabel(description) {
+  return String(description || "").match(PARTIAL_RE)?.[1];
+}
+
+// ── 승격 PR (main→deploy) ────────────────────────────────────────
+// 승격 PR의 커밋은 대부분 각자의 PR에서 이미 리뷰를 통과했다. 그것을 통째로 다시 보내면 한도를 태우고,
+// diff가 잘리거나 조회부터 406으로 막힌다(#170). 검토 이력이 없는 커밋만 모아 리뷰한다.
+
+/** 승격 PR 요약 코멘트의 표식 — 다음 실행이 이 코멘트를 찾아 고쳐 쓴다(실행마다 쌓이지 않게) */
+export const PROMOTION_TAG = "<!-- ai-promotion-summary -->";
+
+/**
+ * 커밋을 들여온 PR — `main`에 병합된 것만 검토 이력으로 친다. `/commits/{sha}/pulls`는 그 커밋을 담은
+ * 열린 PR(승격 PR 자신 포함)도 주는데, 그것들은 그 커밋을 리뷰했다는 근거가 아니다.
+ * squash 병합이면 병합 커밋이 곧 그 커밋이라 그 PR을 먼저 고른다.
+ */
+export function sourcePr(pulls, { sha, mainRef, selfNumber }) {
+  const merged = (Array.isArray(pulls) ? pulls : []).filter(
+    (p) => p?.merged_at && p.base?.ref === mainRef && p.number !== selfNumber && p.head?.sha,
+  );
+  return merged.find((p) => p.merge_commit_sha === sha) || merged[0] || null;
+}
+
+/**
+ * 승격 PR의 커밋을 검토된 것과 아닌 것으로 나눈다. 검토됐다 = 들여온 PR의 마지막 head에 `AI Review`가
+ * success였다. PR이 없거나(main 직접 push) success가 아닌 채(failure·error·없음) 병합된 커밋은 다시 본다.
+ * prOf: sha → sourcePr 결과, statusOf: PR head sha → AI Review state(모르면 null)
+ */
+export function classifyPromotion(commits, { prOf, statusOf }) {
+  const prs = new Map();
+  const unreviewed = [];
+  for (const c of commits) {
+    const p = prOf.get(c.sha);
+    const state = p ? statusOf.get(p.head.sha) : null;
+    if (p && state === "success") {
+      if (!prs.has(p.number)) prs.set(p.number, { number: p.number, title: p.title || "", commits: [] });
+      prs.get(p.number).commits.push(c.sha);
+      continue;
+    }
+    unreviewed.push({
+      ...c,
+      why: p ? `#${p.number}의 AI Review가 ${state || "없음"}인 채 병합됨` : "PR 없이 main에 직접 들어옴",
+    });
+  }
+  return { reviewedPrs: [...prs.values()], unreviewed };
+}
+
+/** 승격 PR의 status — 막은 커밋이 있으면 일부 미검토(success가 되지 않는다), 없으면 머리에 이력 요약 */
+export function promotionStatus(status, { prs, fresh, blocked }) {
+  if (blocked) return partialStatus(status, blocked, PROMOTION_BLOCKED_LABEL);
+  return {
+    ...status,
+    description: `승격 · 검토된 PR ${prs}개 · 새로 본 커밋 ${fresh}개 — ${status.description}`,
+  };
+}
+
+const commitLine = (c, tail) =>
+  `- \`${c.sha.slice(0, 7)}\` ${firstLine(c.message) || "(메시지 없음)"} — ${tail}`;
+
+/** 승격 PR의 요약 코멘트 — 무엇을 믿고 건너뛰었고, 무엇을 새로 봤고, 무엇을 못 봐서 막았는가 */
+export function renderPromotionComment({ headSha, status, reviewedPrs, fresh, blocked, skippedFiles = [] }) {
+  const label = { failure: "❌ 미수렴", error: "⚠️ 미검토" }[status.state] || "✅ 수렴";
+  const skipped = reviewedPrs.reduce((n, p) => n + p.commits.length, 0);
+  const out = [
+    PROMOTION_TAG,
+    `### 🤖 AI 리뷰 · 승격 PR — 대상 커밋 \`${headSha.slice(0, 7)}\``,
+    "",
+    `- 상태: **${label}** — ${status.description}`,
+    "- 각 PR에서 `AI Review`가 success였던 커밋은 다시 보지 않습니다. PR 없이 main에 들어왔거나 success가 아닌 채 병합된 커밋만 봅니다.",
+    `\n#### 검토가 끝난 PR — ${reviewedPrs.length}개 (커밋 ${skipped}개 건너뜀)`,
+    ...(reviewedPrs.length ? reviewedPrs.map((p) => `- #${p.number} ${p.title}`) : ["- 없음"]),
+    `\n#### 새로 본 커밋 — ${fresh.length}개`,
+    ...(fresh.length ? fresh.map((c) => commitLine(c, c.why)) : ["- 없음"]),
+    `\n#### 미검토라서 막은 커밋 — ${blocked.length}개`,
+    ...blocked.map((c) => commitLine(c, `${c.why} · ${c.reason}`)),
+  ];
+  // "없음"은 막은 커밋도 빠진 파일도 없을 때만 — 빠진 파일 목록과 한 섹션에서 엇갈리지 않게
+  if (!blocked.length && !skippedFiles.length) out.push("- 없음");
+  if (skippedFiles.length) out.push(`- 리뷰 중 한도로 빠진 파일: ${[...new Set(skippedFiles)].join(", ")}`);
+  if (blocked.length || skippedFiles.length)
+    out.push(
+      "\n> 막은 커밋이 있으면 status는 success가 되지 않습니다 — 그 커밋을 나눠 PR로 리뷰받거나 `/gemini review`로 다시 요청하세요.",
+    );
+  return out.join("\n");
 }
 
 // ── 수정 제안 ────────────────────────────────────────────────────
@@ -1102,7 +1195,7 @@ export function renderBody({
   const findings = [...placed.inline, ...placed.file, ...placed.body];
   const out = [
     BOT_SIGNATURE,
-    `### 🤖 AI 리뷰 · 라운드 ${round} — ${mode === "incremental" ? `증분 \`${range}\`` : "전체"}`,
+    `### 🤖 AI 리뷰 · 라운드 ${round} — ${mode === "incremental" ? `증분 \`${range}\`` : mode === "promotion" ? "승격(검토 이력 없는 커밋만)" : "전체"}`,
     "",
     `**판정: ${VERDICT_LABEL[review.verdict] || review.verdict || "—"}**`,
   ];
