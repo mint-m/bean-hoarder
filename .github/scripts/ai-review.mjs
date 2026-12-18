@@ -30,6 +30,7 @@ import {
   addUsage,
   applyVerification,
   batchCommits,
+  blockingCount,
   bodyFingerprints,
   botThreads,
   CLOSED_FALLBACK_TAG,
@@ -751,19 +752,26 @@ async function reviewRound(c) {
   if (candidates.length && !tree) throw new Error("커밋을 가져오지 못해 열린 지적을 재확인할 수 없음");
   const jobs = [];
   const gapTargets = testPaths.length ? candidates.filter(isGap) : [];
+  // 바뀐 테스트를 **전부** 실은 묶음에서만 test-gap을 묻는다 — 일부만 실리면 정작 테스트를 더한 파일 없이
+  // 물어 OPEN으로 남는다. 한 번에 안 들어가면 지적마다 따로 싣는다.
+  const withTests = (paths) => {
+    const b = loadBodies([...new Set([...paths, ...testPaths])], MAX_FULL_CONTEXT_CHARS, { notes: false });
+    return paths.every((p) => b.loadedPaths.has(p)) && testPaths.every((p) => b.loadedPaths.has(p))
+      ? b
+      : null;
+  };
   if (gapTargets.length) {
-    const b = loadBodies(
-      [...new Set([...gapTargets.map((t) => t.path), ...testPaths])],
-      MAX_FULL_CONTEXT_CHARS,
-      {
-        notes: false,
-      },
-    );
-    const ready = gapTargets.filter((t) => b.loadedPaths.has(t.path));
-    if (ready.length && testPaths.some((p) => b.loadedPaths.has(p))) jobs.push({ batch: b, targets: ready });
+    const all = withTests(gapTargets.map((t) => t.path));
+    if (all) jobs.push({ batch: all, targets: gapTargets });
+    else
+      for (const t of gapTargets) {
+        const b = withTests([t.path]);
+        if (b) jobs.push({ batch: b, targets: [t] });
+      }
   }
   const gapDone = new Set(jobs.flatMap((j) => j.targets));
-  const plain = candidates.filter((t) => !gapDone.has(t));
+  // 테스트와 함께 싣지 못한 test-gap 지적은 테스트 없이 묻지 않는다 — 지적 파일 자체가 바뀌었을 때만 그 파일로 본다
+  const plain = candidates.filter((t) => !gapDone.has(t) && (recheckAll || deltaFiles.has(t.path)));
   const recheckBatches = plain.length ? c.bodyBatches(plain.map((t) => t.path)) : [];
   // 코드를 실은 파일의 지적만 재확인한다 — 크기 한도로 빠진 파일은 코드 없이 "고쳐짐"으로 닫힐 수 있다
   for (const batch of recheckBatches) {
@@ -813,23 +821,27 @@ async function reviewRound(c) {
 
   // ── 리뷰 ──────────────────────────────────────────────────
   const open = threads.filter((t) => !t.closed);
-  // 심볼이 먼저, 테이블은 남는 예산으로 — 테이블은 "행의 의미가 바뀐" 변경을 잡는 보조 신호다
-  const lookups = [
-    ...changedSymbols(reviewDiff).map((name) => ({ name, label: name })),
-    ...changedTables(reviewDiff).map((name) => ({ name, label: `테이블 ${name}` })),
-  ];
-  let callSites = "";
-  if (tree && lookups.length) {
+  /**
+   * diff 밖 호출부 — 리뷰어가 보는 diff 기준으로 센다. 승격 묶음은 묶음마다: 다른 묶음의 파일을 "이미 diff에
+   * 있다"고 빼면 이 묶음의 리뷰어는 그 호출부를 어디서도 못 본다(#127 회귀), 예산도 묶음마다 따로.
+   */
+  const callSitesFor = (diff, inDiff) => {
+    // 심볼이 먼저, 테이블은 남는 예산으로 — 테이블은 "행의 의미가 바뀐" 변경을 잡는 보조 신호다
+    const lookups = [
+      ...changedSymbols(diff).map((name) => ({ name, label: name })),
+      ...changedTables(diff).map((name) => ({ name, label: `테이블 ${name}` })),
+    ];
+    if (!tree || !lookups.length) return "";
     const blocks = [];
     for (const { name, label } of lookups) {
       // 증분 라운드의 리뷰어는 이번에 바뀐 파일만 본다 — 그 밖의 PR 파일도 "바깥"으로 보여 줘야 한다
-      const block = callSiteBlock(name, repo.grep(name, tree), deltaFiles, { label });
+      const block = callSiteBlock(name, repo.grep(name, tree), inDiff, { label });
       if (!block) continue;
       if (blocks.join("\n\n").length + block.length > MAX_CALLSITE_CHARS) continue; // 큰 블록 하나가 뒤의 작은 것까지 막지 않게
       blocks.push(block);
     }
-    callSites = blocks.join("\n\n");
-  }
+    return blocks.join("\n\n");
+  };
 
   let review = { summary: "", findings: [], verdict: "COMMENT" };
   let unreviewed = false; // 실을 diff가 없어서가 아니라 너무 커서 못 봤다
@@ -854,7 +866,7 @@ async function reviewRound(c) {
           mode: effectiveMode,
           diff: u.packed.text,
           skipped: u.packed.skipped,
-          callSites,
+          callSites: todo.length > 1 ? callSitesFor(u.diff, unitFiles) : callSitesFor(reviewDiff, deltaFiles),
           // 전체 리뷰에도 바뀐 파일 전문을 싣는다 — 훅만 보고는 "다른 경로가 이미 처리하나"를 알 수 없다
           fileBodies:
             effectiveMode === "incremental"
@@ -1041,6 +1053,22 @@ async function reviewRound(c) {
     ].join("\n\n");
     const r = await post(`/issues/${prNumber}/comments`, { body });
     if (!r.ok) warn(`⚠️ 대체 코멘트도 실패(${r.status}) — 위 지적은 로그에만 남습니다.`);
+  }
+
+  // 못 올린 차단 지적이 있으면 이 라운드를 "검토됨"으로 남기지 않는다 — 표식이 남으면 다음 push는 증분이라
+  // 그 지적을 다시 찾지 않고, 같은 커밋의 재실행은 status만 세어 success로 덮는다. 표식을 뺀 본문으로 고쳐
+  // 쓰면 다음 실행이 미기록 라운드로 보고 전체를 다시 본다.
+  if (blockingCount(lost, failOn) && renderArgs.reviewed) {
+    const id = (await postRes.json().catch(() => null))?.id;
+    const r = id
+      ? await post(
+          `/pulls/${prNumber}/reviews/${id}`,
+          { body: renderBody({ ...renderArgs, reviewed: false, placed }) },
+          "PUT",
+        )
+      : null;
+    if (!r?.ok)
+      warn(`⚠️ 리뷰 본문의 검토 표식을 빼지 못함(${r?.status ?? "id 없음"}) — 다음 실행은 /gemini review로`);
   }
 
   // 실제로 올라간 것으로 다시 센다 — 파일 스레드가 거절됐다면 그만큼 빠진다

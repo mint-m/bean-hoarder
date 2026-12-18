@@ -250,7 +250,6 @@ export function changedSymbols(diff) {
 /** SQL 키워드 뒤의 테이블 이름 — 이 저장소의 SQL은 키워드를 대문자로 쓴다(소문자 산문 "from x"를 피하려고) */
 const SQL_TABLE_RE =
   /\b(?:FROM|INTO|UPDATE|JOIN|TABLE(?:\s+IF\s+(?:NOT\s+)?EXISTS)?)\s+["`]?([a-z_][a-z0-9_]*)/g;
-const TEST_FILE_RE = /(^|\/)(test|e2e)\/|\.test\.[cm]?[jt]sx?$|\.spec\.[jt]s$/;
 
 /**
  * 이 diff의 헌크(바뀐 줄과 앞뒤 문맥)에 나오는 SQL 테이블 — diff 밖에서 **같은 행을 읽는 곳**을 찾는 데 쓴다.
@@ -264,7 +263,7 @@ export function changedTables(diff) {
   for (const line of diff.split("\n")) {
     if (line.startsWith("diff --git ")) {
       const file = (line.match(/ b\/(\S+)$/) || [])[1] || "";
-      skip = !file || isNoiseFile(file) || TEST_FILE_RE.test(file);
+      skip = !file || isNoiseFile(file) || isTestPath(file);
       continue;
     }
     if (skip || /^(\+\+\+|---|@@)/.test(line) || !/^[+\- ]/.test(line)) continue;
@@ -295,7 +294,7 @@ export function callSiteBlock(sym, hits, changedFiles, { perSymbol = 8, tooCommo
     if (/\.(md|css):/.test(h)) return 2; // 그 심볼을 부를 수 없는 파일 — 산문이거나 우연이다
     if (/^(\*|\/\/|\/\*|#|<!--|--)/.test(body)) return 2; // -- 는 SQL 주석
     // 테스트의 사용은 운영 코드의 사용 뒤로 — 앞에 오면 여덟 칸이 테스트로 차 실제 소비처가 밀려난다
-    if (TEST_FILE_RE.test(h.slice(0, h.indexOf(":")))) return 1;
+    if (isTestPath(h.slice(0, h.indexOf(":")))) return 1;
     return USE_RE.test(body) ? 0 : 1;
   };
   const shown = outside
@@ -482,9 +481,11 @@ export function computeStatus(threads, failOn = "medium") {
 
 /** 일부를 못 본 라운드의 status 설명 머리와 그때 할 일 — 승격 PR은 파일이 아니라 커밋 단위로 센다 */
 export const PROMOTION_BLOCKED_LABEL = "승격 미검토 커밋";
+export const LOST_THREAD_LABEL = "차단 지적 스레드 등록 실패";
 const PARTIAL_HINT = {
   "일부 파일 미검토": "PR을 나누거나 /gemini review",
   [PROMOTION_BLOCKED_LABEL]: "그 커밋을 PR로 나눠 올리거나 /gemini review",
+  [LOST_THREAD_LABEL]: "PR 코멘트의 지적을 확인하고 /gemini review",
 };
 /** 일부를 못 본 라운드의 status 설명 머리 — 재계산이 이것을 보고 success로 덮지 않는다(140자에 잘리지 않게 맨 앞) */
 const PARTIAL_RE = new RegExp(`^(${Object.keys(PARTIAL_HINT).join("|")})\\((\\d+)개\\)`);
@@ -499,18 +500,20 @@ export function partialStatus(status, skippedCount, label = "일부 파일 미�
   return { state: "error", description: `${head} — ${PARTIAL_HINT[label]} · ${status.description}` };
 }
 
+/** 차단 기준(failOn) 이상인 지적 수 — failOn이 none이면 아무것도 막지 않는다 */
+export const blockingCount = (list, failOn = "medium") =>
+  failOn === "none" ? 0 : list.filter((f) => sevRank(f.severity) <= sevRank(failOn)).length;
+
 /**
- * 스레드로 못 올린 차단 지적이 있으면 success를 찍지 않는다 — 남은 스레드만 세면 "열린 지적 없음"이 되고,
- * 검토 표식은 이미 남아 다음 증분도 그 지적을 다시 보지 않는다. failure·error는 그대로 둔다.
+ * 스레드로 못 올린 차단 지적이 있는 라운드의 status — 일부를 못 본 라운드처럼 머리에 적는다. 남은 스레드만
+ * 세면 "열린 지적 없음"이 되고, 다른 차단 스레드와 함께 failure였다면 그 스레드가 닫힐 때 success로 덮인다.
+ * 머리(PARTIAL_RE)가 있으면 `/gemini status`·대화의 재계산도 success로 덮지 않고 failure↔error를 오간다.
+ * 이미 일부를 못 본 라운드면 그 머리가 같은 일을 하므로 그대로 둔다.
  */
 export function lostStatus(status, lost, failOn = "medium") {
-  if (status.state !== "success" || failOn === "none") return status;
-  const blocking = lost.filter((f) => sevRank(f.severity) <= sevRank(failOn)).length;
-  if (!blocking) return status;
-  return {
-    state: "error",
-    description: `차단 지적 ${blocking}건 스레드 등록 실패 — PR 코멘트를 확인하고 /gemini review · ${status.description}`,
-  };
+  const blocking = blockingCount(lost, failOn);
+  if (!blocking || partialCount(status.description) != null) return status;
+  return partialStatus(status, blocking, LOST_THREAD_LABEL);
 }
 
 /**
