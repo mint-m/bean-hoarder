@@ -71,6 +71,7 @@ import {
   REVIEW_SCHEMA,
   rankModels,
   recheckPrompt,
+  refPaths,
   regradeFindingBody,
   renderBody,
   renderDiscussReply,
@@ -110,6 +111,14 @@ const ATTEMPTS_BY_RANK = [6, 4, 2, 1];
 const RETRY_BACKOFF_MS = [5_000, 15_000, 30_000, 60_000, 90_000];
 /** 구글이 알려 준 대기가 이보다 길면 기다리지 않는다 — 하루 한도는 기다려도 안 풀린다 */
 const MAX_HINTED_WAIT_MS = 120_000;
+/**
+ * Gemini 요청 하나와 실행 전체의 시간 한도 — 응답 없이 멈춘 연결을 fetch가 끝없이 기다리면 잡 타임아웃(30분)이
+ * 프로세스를 죽여 catch가 돌지 않고, 커밋 status가 pending에 영구히 묶인다. 실행 한도는 잡 타임아웃보다 짧게 둬
+ * 실패를 status error로 남길 시간을 번다(AI_REVIEW_BUDGET_MS로 바꿀 수 있다 — 테스트용).
+ */
+const REQUEST_TIMEOUT_MS = 8 * 60_000;
+const RUN_BUDGET_MS = 25 * 60_000;
+const MODELS_TIMEOUT_MS = 30_000;
 
 /** 실제 git — PR 트리를 체크아웃하지 않고 객체만 가져와 읽는다 */
 export const gitRepo = {
@@ -442,7 +451,24 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
         return batches;
       };
 
-      return { tree, fileBodies, loadBodies, bodyBatches, gemini };
+      /**
+       * 지적 설명이 가리킨 경로(refPaths)가 진짜 파일인가 — 이 커밋에 있거나, PR base나 직전 검토 커밋에 있던
+       * 파일. 뒤의 둘에만 있으면 이 PR이 지우거나 옮긴 것이다(직전 라운드가 본 커밋에서 새로 만들었다가 지운
+       * 파일 포함): 그걸로 고쳤을 수 있으니 싣는다("이 커밋에 없음"으로 실린다). 어디에도 없던 경로(모델이
+       * 지어낸 예시)는 거른다. 커밋은 처음 필요할 때 한 번만 가져온다.
+       */
+      const lazyCommit = (sha) => {
+        let got;
+        return (p) => {
+          if (got === undefined) got = (sha && repo.fetch(sha)) || null;
+          return Boolean(got && repo.show(got, p));
+        };
+      };
+      const atBase = lazyCommit(pr.base?.sha);
+      const atPrev = lazyCommit(history.lastReviewedSha);
+      const has = (p) => Boolean(tree && !isNoiseFile(p) && (repo.show(tree, p) || atBase(p) || atPrev(p)));
+
+      return { tree, fileBodies, loadBodies, bodyBatches, has, gemini };
     };
 
     const base = { env, pr, prNumber, headSha, rules, now, log, warn, repo };
@@ -473,6 +499,7 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
   const thinkingIdx = new Map(); // 모델별 — 한 모델의 400이 다른 모델의 형식을 바꾸지 않게
   let models = [];
   let intended = null;
+  const deadline = Date.now() + (Number(env.AI_REVIEW_BUDGET_MS) || RUN_BUDGET_MS);
 
   const g = {
     usage,
@@ -482,8 +509,10 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
     async init() {
       let ranked = [];
       try {
+        // 목록 조회가 멈추면 고정 목록으로 넘어간다 — 멈춘 채면 잡 타임아웃에 status가 pending으로 남는다
         const res = await fetch(`${GEMINI}/models`, {
           headers: { "x-goog-api-key": apiKey, "User-Agent": UA },
+          signal: AbortSignal.timeout(MODELS_TIMEOUT_MS),
         });
         if (res.ok) {
           const available = ((await res.json()).models || [])
@@ -506,12 +535,16 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
     },
     async ask(text, schema, label, { limit } = {}) {
       let lastError = null;
+      let overBudget = false; // 기다릴 시간이 모자라 다시 묻지 못한 모델이 있었다
       for (const [rank, model] of models.slice(0, limit ?? models.length).entries()) {
         const budget = ATTEMPTS_BY_RANK[Math.min(rank, ATTEMPTS_BY_RANK.length - 1)];
         const variants = thinkingVariants(model, level);
         let attempt = 0;
         for (;;) {
           attempt += 1;
+          const left = deadline - Date.now();
+          // 실행 한도를 넘겼다 — 더 묻지 않고 실패로 돌려준다(부르는 쪽이 라운드를 error로 끝낸다)
+          if (left <= 0) return { model: null, json: null, error: "실행 시간 한도를 넘김" };
           const vi = thinkingIdx.get(model) || 0;
           log(`🤖 ${label} — ${model}${attempt > 1 ? ` (${attempt}/${budget})` : ""}`);
           // 네트워크가 끊기면 fetch가 던진다 — 5xx처럼 재시도·다음 후보로 가야지, 이미 끝낸 리뷰까지
@@ -532,12 +565,19 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
                   ...variants[vi],
                 },
               }),
+              signal: AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, left)),
             });
             if (res.ok) data = await res.json();
             else errText = await res.text();
           } catch (e) {
             res = { ok: false, status: 599 }; // 연결 실패 — 서버 오류처럼 다룬다
             errText = String(e?.message || e);
+            // 응답 없이 시간 한도에 걸렸다 — 같은 모델에 다시 8분을 걸면 실행 한도 안에 폴백을 못 해 본다
+            if (e?.name === "TimeoutError" || e?.name === "AbortError") {
+              lastError = `시간 한도 초과 ${errorLine(errText)}`;
+              warn(`⚠️ ${model} 응답 없음(시간 한도) — 다음 후보로`);
+              break;
+            }
           }
           if (res.ok) {
             addUsage(usage, data?.usageMetadata);
@@ -580,6 +620,14 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
               RETRY_BACKOFF_MS[Math.min(attempt - 1, RETRY_BACKOFF_MS.length - 1)],
               hinted || 0,
             );
+            // 기다리는 사이 실행 한도를 넘긴다 — 잠들지 않고 다음 후보로(바로 답할 수 있는 폴백을 버리지 않게)
+            if (deadline - Date.now() <= wait) {
+              overBudget = true;
+              warn(
+                `⚠️ ${model} 다시 묻기 전 대기(${Math.round(wait / 1000)}초)가 실행 한도를 넘김 — 다음 후보로`,
+              );
+              break;
+            }
             log(`⏳ ${Math.round(wait / 1000)}초 뒤 ${model}에 다시 묻습니다`);
             await sleep(wait);
             continue;
@@ -587,7 +635,11 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
           break;
         }
       }
-      return { model: null, json: null, error: lastError };
+      return {
+        model: null,
+        json: null,
+        error: overBudget ? `실행 시간 한도를 넘김 — 마지막 오류: ${lastError}` : lastError,
+      };
     },
   };
   return g;
@@ -595,7 +647,7 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
 
 /** 대화 — 작성자가 지적 스레드에 답했다. 코드를 다시 보고 수긍·하향·유지 중 하나로 답한다. */
 async function discuss(c) {
-  const { env, prNumber, headSha, rules, log, warn, gh, post, gemini, loadBodies } = c;
+  const { env, prNumber, headSha, rules, log, warn, gh, post, gemini, loadBodies, has } = c;
   const commentId = Number(env.COMMENT_ID);
   const target = discussTarget(await c.loadThreads(), commentId);
   if (target.skip) {
@@ -604,8 +656,10 @@ async function discuss(c) {
   }
   const t = target.thread;
   // 코드 없이 판정하면 작성자 주장의 어조만 보고 수긍·하향하게 된다 — 그럴 바엔 사람에게 둔다
-  const { text: bodies, loaded } = loadBodies([t.path], MAX_FULL_CONTEXT_CHARS);
-  if (!loaded) {
+  // 설명이 가리킨 바깥 파일도 싣는다 — 작성자는 흔히 그 파일을 고쳤다고 답한다
+  const refs = refPaths(t.text, t.path, has);
+  const { text: bodies, loadedPaths } = loadBodies([t.path, ...refs], MAX_FULL_CONTEXT_CHARS);
+  if (!loadedPaths.has(t.path)) {
     warn("⚠️ 지적한 파일을 읽지 못해 대화를 건너뜁니다 — 코드 없이 판정하지 않습니다.");
     return { mode: "discuss", skipped: "no-code" };
   }
@@ -702,13 +756,20 @@ async function reviewRound(c) {
   const lineMap = promo ? new Map() : diffLineMap(prDiff);
 
   let threads = await c.loadThreads();
+  /** 지적 설명이 가리킨 바깥 파일(호출부·같은 테이블 소비자 등) — 실제 파일만 */
+  const refsCache = new Map();
+  const refsOf = (t) => {
+    if (!refsCache.has(t)) refsCache.set(t, refPaths(t.text, t.path, c.has));
+    return refsCache.get(t);
+  };
   let effectiveMode = mode;
   let reviewDiff = prDiff;
   let range = "";
   if (mode === "incremental") {
     // 범위에 열린 지적의 파일도 넣는다 — 지적받은 파일을 되돌리거나 지우면 PR 파일에서 빠져, 범위를
     // PR 파일로만 잡으면 그 지적은 재확인되지 못하고 영원히 열려 있다
-    const openPaths = threads.filter((t) => !t.closed).map((t) => t.path);
+    // 설명이 가리킨 바깥 파일도 넣는다 — 그 파일만 고친 push가 증분에 잡혀야 재확인된다
+    const openPaths = threads.filter((t) => !t.closed).flatMap((t) => [t.path, ...refsOf(t)]);
     const scope = [...new Set([...prFiles, ...openPaths])];
     const prev = tree && repo.fetch(history.lastReviewedSha);
     // 범위가 비면 경로 없이 diff하지 않는다 — 그러면 merge로 들어온 무관한 파일이 전부 딸려 온다
@@ -745,7 +806,12 @@ async function reviewRound(c) {
   const testPaths = [...(recheckAll ? prFiles : deltaFiles)].filter(isTestPath);
   const isGap = (t) => /^test[-_]gap$/.test(t.category);
   const candidates = threads.filter(
-    (t) => !t.closed && (recheckAll || deltaFiles.has(t.path) || (isGap(t) && testPaths.length > 0)),
+    (t) =>
+      !t.closed &&
+      (recheckAll ||
+        deltaFiles.has(t.path) ||
+        refsOf(t).some((p) => deltaFiles.has(p)) ||
+        (isGap(t) && testPaths.length > 0)),
   );
   // 코드를 못 가져왔으면 재확인할 수 없다 — 그대로 검토 표식을 남기면 다음 증분이 그 파일을 안 건드리는 한
   // 고쳐진 지적이 다시는 재확인되지 않는다
@@ -801,11 +867,28 @@ async function reviewRound(c) {
   }
   const gapDone = new Set(jobs.flatMap((j) => j.targets));
   const gapSet = new Set(gapTargets);
+  // 설명이 바깥 파일을 가리키는 지적은 그 파일과 함께 묻는다 — 바깥에서 깨지는 결함은 바깥 파일을 고쳐서
+  // 닫히는데, 지적 파일만 실으면 고쳐졌는지 볼 수 없어 영영 열려 있다(#170). 한꺼번에 못 실으면 지적별로,
+  // 그때는 못 실은 파일에 "단정하지 말 것" 안내를 붙인다.
+  const refTargets = candidates.filter((t) => !gapDone.has(t) && !gapSet.has(t) && refsOf(t).length);
+  if (refTargets.length) {
+    const paths = [...new Set(refTargets.flatMap((t) => [t.path, ...refsOf(t)]))];
+    const all = loadBodies(paths, MAX_FULL_CONTEXT_CHARS, { notes: false });
+    if (paths.every((p) => all.loadedPaths.has(p))) jobs.push({ batch: all, targets: refTargets });
+    else
+      for (const t of refTargets) {
+        // 이번에 바뀐 바깥 파일을 앞에 — 안 바뀐 큰 파일이 예산을 채워 고친 파일이 빠지면 영영 OPEN이다
+        const refs = [...refsOf(t)].sort((a, b) => Number(deltaFiles.has(b)) - Number(deltaFiles.has(a)));
+        const b = loadBodies([t.path, ...refs], MAX_FULL_CONTEXT_CHARS);
+        if (b.loadedPaths.has(t.path) && b.loaded > 1) jobs.push({ batch: b, targets: [t] });
+      }
+  }
+  const refDone = new Set(jobs.flatMap((j) => j.targets));
   // 테스트와 함께 싣지 못한 test-gap 지적은 테스트 없이 묻지 않는다 — 전체 리뷰·미기록 라운드라도. 증분에서
   // 지적 파일 자체가 바뀌었을 때만 그 파일로 본다(코드가 사라져 지적이 무의미해졌을 수 있다)
   const plain = candidates.filter(
     (t) =>
-      !gapDone.has(t) &&
+      !refDone.has(t) &&
       (gapSet.has(t)
         ? effectiveMode === "incremental" && deltaFiles.has(t.path)
         : recheckAll || deltaFiles.has(t.path)),
@@ -945,15 +1028,33 @@ async function reviewRound(c) {
 
   // ── 검증 ──────────────────────────────────────────────────
   let refutedCount = 0;
-  const verifyBatches = findings.length ? c.bodyBatches(findings.map((f) => f.file)) : [];
-  if (findings.length && !verifyBatches.length) {
+  // 바깥 파일을 가리킨 지적은 그 파일과 한 묶음으로 검증한다 — 묶음이 갈리면 지적은 바깥 파일 없이 검증되고,
+  // 바깥 파일만 실린 묶음은 검증할 지적 없이 모델을 부른다. 못 실은 파일에는 "단정하지 말 것" 안내를 붙인다.
+  const refsOfFinding = new Map(findings.map((f) => [f, refPaths(f.description, f.file, c.has)]));
+  const plainFindings = findings.filter((f) => !refsOfFinding.get(f).length);
+  const verifyJobs = (plainFindings.length ? c.bodyBatches(plainFindings.map((f) => f.file)) : []).map(
+    (batch) => ({ batch, subset: plainFindings.filter((f) => batch.loadedPaths.has(f.file)) }),
+  );
+  // 바깥 파일 지적은 다 실리면 한 번에 묻고(재확인의 refTargets와 같다), 넘칠 때만 지적별로 나눈다
+  const refFindings = findings.filter((x) => refsOfFinding.get(x).length);
+  if (refFindings.length) {
+    const paths = [...new Set(refFindings.flatMap((f) => [f.file, ...refsOfFinding.get(f)]))];
+    const all = loadBodies(paths, MAX_FULL_CONTEXT_CHARS, { notes: false });
+    if (paths.every((p) => all.loadedPaths.has(p))) verifyJobs.push({ batch: all, subset: refFindings });
+    else
+      for (const f of refFindings) {
+        const batch = loadBodies([f.file, ...refsOfFinding.get(f)], MAX_FULL_CONTEXT_CHARS);
+        if (batch.loadedPaths.has(f.file)) verifyJobs.push({ batch, subset: [f] });
+      }
+  }
+  if (findings.length && !verifyJobs.length) {
     log("🔬 지적한 파일을 하나도 싣지 못해 검증을 건너뜁니다 — 코드 없이 폐기하지 않습니다.");
   }
   // 코드를 실은 파일의 지적만 검증한다 — 나머지는 그대로 둔다(코드 없이 폐기·버튼 부여를 하지 않게)
   const checked = [];
   const kept = [];
-  for (const batch of verifyBatches) {
-    const subset = findings.filter((f) => batch.loadedPaths.has(f.file));
+  for (const { batch, subset } of verifyJobs) {
+    if (!subset.length) continue;
     checked.push(...subset);
     const res = await gemini.ask(
       verifyPrompt({ rules, findings: subset, fileBodies: batch.text }),
