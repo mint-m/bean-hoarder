@@ -149,10 +149,23 @@ export default function Workspace({
     window.scrollTo({ top: 0 });
   }, []);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 한 번만 건다 — isDirty는 ref만 읽어 첫 렌더의 것으로 충분하다
   useEffect(() => {
     history.replaceState({ bhStage: "input" }, "");
     const onPop = (e: PopStateEvent) => {
-      setStage(((e.state as { bhStage?: Stage } | null)?.bhStage ?? "input") as Stage);
+      const next = ((e.state as { bhStage?: Stage } | null)?.bhStage ?? "input") as Stage;
+      // 뒤로·앞으로가기도 "라벨 인쇄" 버튼과 같은 규칙 — 저장하지 않은 수정은 인쇄 화면에 들이지 않는다.
+      // 이 기록 칸을 입력으로 바꿔 두어 같은 탐색이 되풀이돼도 인쇄로 새지 않게 한다.
+      if (next === "print" && isDirty()) {
+        history.replaceState({ bhStage: "input" }, "");
+        setStage("input");
+        setStatus({
+          msg: "저장하지 않은 수정이 있어 인쇄 화면을 열지 않았습니다 — 수정 저장을 누르면 넘어갑니다.",
+          cls: "error",
+        });
+        return;
+      }
+      setStage(next);
       window.scrollTo({ top: 0 });
     };
     window.addEventListener("popstate", onPop);
@@ -399,12 +412,12 @@ export default function Workspace({
   }, [call]);
 
   // ── 원두 목록 ───────────────────────────────────────────────
-  const refreshList = useCallback(async () => {
+  const refreshList = useCallback(async (): Promise<BeanPublicRow[] | null> => {
     const { body } = await call<{ beans: BeanPublicRow[] }>("/api/beans");
     if (!body?.ok || !body.beans) {
       setBeans(null);
       setListFailed(true);
-      return;
+      return null;
     }
     setListFailed(false);
     setBeans(body.beans);
@@ -415,40 +428,48 @@ export default function Workspace({
       if (m) max = Math.max(max, Number.parseInt(m[1] as string, 10));
     }
     setPreviewSeq(max + 1);
+    return body.beans;
   }, [call, account.usercode]);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: beansVersion은 값이 아니라 "다시 읽어라"는 계기다
-  useEffect(() => {
-    refreshLogos();
-    refreshList();
-  }, [refreshLogos, refreshList, beansVersion]);
 
   // CSV 복원은 설정 서랍에서 어느 화면에서든 할 수 있다 — 지금 열어 둔 원두가 복원으로 바뀌었으면 폼도 따라가야
   // 옛 값이 인쇄되거나, 수정 저장이 방금 복원한 값을 덮어쓰지 않는다. 고치던 중이면 덮어쓰지 않고 알리기만 한다.
-  const syncedVersion = useRef(beansVersion);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 복원 뒤 새 목록이 도착했을 때만 1회 (rowToForm 등은 렌더마다 새로 만들어진다)
-  useEffect(() => {
-    if (!beans || syncedVersion.current === beansVersion) return;
-    syncedVersion.current = beansVersion;
-    if (mode !== "edit" || !confirmedKey) return;
-    const row = beans.find((b) => b.KEY === confirmedKey);
+  // 복원이 일으킨 다시 읽기의 **응답**으로만 맞춘다 — 응답 전의 목록은 복원 전 값이다.
+  const openBean = useRef({ mode, confirmedKey });
+  openBean.current = { mode, confirmedKey };
+  const syncAfterRestore = (list: BeanPublicRow[]) => {
+    const { mode: m, confirmedKey: key } = openBean.current;
+    if (m !== "edit" || !key) return;
+    const row = list.find((b) => b.KEY === key);
     if (!row) return;
     const { next } = rowToForm(row);
     const saved = savedFormRef.current;
     if ((Object.keys(next) as FormKey[]).every((k) => next[k] === saved[k])) return; // 이 원두는 복원으로 바뀌지 않았다
-    if (isDirty()) {
+    const dirty = isDirty();
+    // 기준은 언제나 서버에 저장된 값이다 — 고치던 칸을 복원 전 값으로 되돌려도 "수정 있음"으로 남는다
+    savedFormRef.current = next;
+    if (dirty) {
       setStatus({
-        msg: `복원으로 ${confirmedKey} 의 저장된 값이 바뀌었습니다 — 지금 수정 저장하면 복원한 값을 덮어씁니다.`,
+        msg: `복원으로 ${key} 의 저장된 값이 바뀌었습니다 — 지금 수정 저장하면 복원한 값을 덮어씁니다.`,
         cls: "error",
       });
       return;
     }
     setForm(next);
-    savedFormRef.current = next;
     setFormSeq((s) => s + 1);
     pruneSelections(next);
-    setStatus({ msg: `복원한 값으로 ${confirmedKey} 를 다시 불러왔습니다.`, cls: "ok" });
-  }, [beans, beansVersion]);
+    setStatus({ msg: `복원한 값으로 ${key} 를 다시 불러왔습니다.`, cls: "ok" });
+  };
+  const listVersion = useRef(beansVersion); // 마지막으로 다시 읽기를 시작한 계기
+  // biome-ignore lint/correctness/useExhaustiveDependencies: beansVersion은 값이 아니라 "다시 읽어라"는 계기다 (syncAfterRestore는 ref만 읽는다)
+  useEffect(() => {
+    const restored = listVersion.current !== beansVersion;
+    listVersion.current = beansVersion;
+    refreshLogos();
+    refreshList().then((list) => {
+      // 연달아 복원했으면 마지막 복원의 응답만 반영한다
+      if (restored && list && listVersion.current === beansVersion) syncAfterRestore(list);
+    });
+  }, [refreshLogos, refreshList, beansVersion]);
 
   // 덱의 카드 메뉴로 넘어온 경우 — 목록이 도착하면 그 원두를 편집(`?edit`)이나 인쇄(`?print`) 화면으로 연다.
   // 목록이 있어야 값을 채울 수 있으므로 기다렸다가 한 번만 실행한다.

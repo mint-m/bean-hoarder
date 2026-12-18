@@ -1,5 +1,6 @@
 // 스모크 e2e — 서비스의 핵심 동선이 실제 브라우저에서 끝까지 동작하는지 확인한다.
 // DB는 e2e 전용 persist 디렉터리(.wrangler-e2e)라 라이브·로컬 개발 데이터와 격리된다.
+import { readFile, writeFile } from "node:fs/promises";
 import { expect, type Page, test } from "@playwright/test";
 
 /** 시드의 TEST 계정으로 랩에 로그인한다 */
@@ -297,6 +298,59 @@ test("랩: 저장하지 않은 수정이 있으면 인쇄 화면으로 넘어가
   await toPrint.click();
   await expect(page.locator(".print-stage")).toBeVisible();
   await expect(page.locator(".print-stage")).not.toContainText("수정 중입니다");
+});
+
+// 브라우저 뒤로·앞으로가기도 버튼과 같은 규칙이어야 한다 — 그렇지 않으면 버튼만 막고 길은 열려 있다.
+test("랩: 저장하지 않은 수정은 뒤로가기로도 인쇄 화면에 들어가지 못한다", async ({ page }) => {
+  await login(page);
+  await page.goto("/lab/?print=TEST26-001");
+  await page.getByRole("button", { name: "← 입력으로" }).click();
+  await page.locator(".step-head").first().click();
+  const roastery = page.getByPlaceholder("SEY", { exact: true });
+  await roastery.fill(`${await roastery.inputValue()}X`);
+
+  await page.goBack();
+  await expect(page.locator(".print-stage")).toHaveCount(0);
+  await expect(page.getByText(/저장하지 않은 수정이 있어 인쇄 화면을 열지 않았습니다/)).toBeVisible();
+  await expect(roastery).toHaveValue(/X$/);
+});
+
+// 복원은 어느 화면에서든 서랍으로 한다 — 열어 둔 원두가 바뀌었으면 미리보기도 복원한 값이어야 옛 값이 인쇄되지 않는다.
+test("랩: 인쇄 화면을 열어 둔 채 CSV를 복원하면 그 원두를 다시 읽는다", async ({ page }, info) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  const stamp = Date.now().toString(36);
+  const [before, after] = [`Restore Before ${stamp}`, `Restore After ${stamp}`];
+  const token = await page.evaluate(() => localStorage.getItem("bh_session"));
+  const res = await page.request.post("/api/beans", {
+    headers: { Authorization: `Bearer ${token}` },
+    data: {
+      ROASTERY: "SYNC ROASTERY",
+      ORIGIN: "KENYA",
+      COFFEE_NAME: before,
+      VARIETY: "SL28",
+      PROCESS: "Washed",
+      ROAST_DATE: "26.06.01",
+    },
+  });
+  const { key } = (await res.json()) as { key: string };
+
+  await page.goto(`/lab/?print=${key}`);
+  const preview = page.locator(".print-stage .preview-wrap svg");
+  await expect(preview).toContainText(before);
+
+  await page.getByRole("button", { name: "설정" }).click();
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "백업 다운로드" }).click();
+  const csv = await readFile(await (await downloading).path(), "utf8");
+  expect(csv).toContain(before);
+  const edited = info.outputPath("restore.csv");
+  await writeFile(edited, csv.replace(before, after));
+
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(edited);
+  await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+  await expect(preview).toContainText(after);
+  await expect(page.locator(".print-stage")).toContainText(`복원한 값으로 ${key} 를 다시 불러왔습니다`);
 });
 
 // 목록 조회가 잠깐 실패했으면 새로고침이 곧 재시도여야 한다 — 덱에서 받은 주소를 지우지 않는다.

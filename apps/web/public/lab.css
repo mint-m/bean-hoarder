@@ -69,6 +69,8 @@ body {
 }
 /* 덱으로 가는 길 — 버튼 무리보다 조용하게 글자로만 */
 .topbar-link {
+  /* 모바일에선 "덱" 한 글자만 남는다 — 글자보다 넓게 눌리게 */
+  padding: 6px 4px;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--sub);
