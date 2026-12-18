@@ -2787,7 +2787,7 @@ describe("#177 라운드 1 지적 — 등록 실패의 검토 표식·status 머
     expect(gh.threads[1].isResolved).toBe(false);
   });
 
-  it("바뀐 테스트를 다 싣지 못하면 test-gap을 테스트 없이 묻지 않고 열어 둔다", async () => {
+  it("한도를 넘는 테스트가 섞여 있으면 실을 수 있는 테스트만으로 test-gap을 재확인한다", async () => {
     const gh = fakeGitHub({ headSha: SHA2 });
     gh.reviews.push({ body: REVIEWED_TAG(SHA1) });
     gh.threads.push(gapThread("TG93", "packages/api/src/lib/ratelimit.ts", "test-gap", "경계 테스트 없음"));
@@ -2804,13 +2804,18 @@ describe("#177 라운드 1 지적 — 등록 실패의 검토 표식·status 머
       },
       delta,
     });
-    const gemini = fakeGemini({ review: [{ summary: "s", findings: [], verdict: "APPROVE" }] });
+    const gemini = fakeGemini({
+      recheck: [{ checks: [{ index: 0, status: "FIXED", reason: "small.test.ts 2행" }] }],
+      review: [{ summary: "s", findings: [], verdict: "APPROVE" }],
+    });
     const h = harness({ gh, gemini, repo });
-    await h.go({ EVENT_NAME: "pull_request", EVENT_ACTION: "synchronize" });
+    const r = await h.go({ EVENT_NAME: "pull_request", EVENT_ACTION: "synchronize" });
 
-    expect(gemini.calls).not.toContain("recheck");
-    expect(gh.threads[0].isResolved).toBe(false);
-    expect(h.logs.join("\n")).toContain("재확인에서 뺀 지적 1건");
+    // OPEN 판정은 아무것도 바꾸지 않는다 — 실을 수 있는 테스트까지 버리면 고친 지적이 닫히지 않는다
+    expect(gemini.calls[0]).toBe("recheck");
+    expect(gemini.prompts[0]).toContain('it("x")');
+    expect(gemini.prompts[0]).not.toContain("yyyy");
+    expect(r.fixed).toBe(1);
   });
 
   it("승격 묶음마다 그 묶음 diff 기준으로 호출부를 싣는다 — 다른 묶음의 파일을 '이미 diff에 있다'고 빼지 않는다", async () => {
@@ -2938,5 +2943,63 @@ describe("#177 라운드 2 지적 — test-gap 묶음 나누기·전체 리뷰 �
     expect(body).not.toContain("스레드로 달았습니다");
     expect(body).toContain("차단 지적 스레드 등록 실패(1개)");
     expect(r.status.description).toContain("차단 지적 스레드 등록 실패(1개)");
+  });
+});
+
+describe("#177 라운드 3 지적 — 테스트 파일 자체의 test-gap, 비차단 등록 실패의 본문", () => {
+  it("지적 파일이 곧 테스트이고 다른 큰 테스트가 함께 바뀌어도 그 테스트 파일로 재확인한다(전체 리뷰)", async () => {
+    const target = "packages/api/test/a.test.ts";
+    const other = "packages/api/test/b.test.ts";
+    const delta = [target, other]
+      .map((f) => `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -1 +1,2 @@\n a\n+x\n`)
+      .join("");
+    // 전체 리뷰는 지적 파일만으로 묻는 폴백이 없다 — 테스트 묶음에 못 실으면 영영 재확인되지 않는다
+    const gh = fakeGitHub({ diff: delta });
+    gh.reviews.push({ body: REVIEWED_TAG(SHA1) });
+    gh.threads.push({
+      id: "TG7",
+      isResolved: false,
+      path: target,
+      line: 2,
+      comments: [
+        {
+          databaseId: 97,
+          body: renderFinding({ ...HIGH, severity: "medium", category: "test-gap", file: target, line: 2 }),
+        },
+      ],
+    });
+    const repo = fakeRepo({
+      [SHA1]: { [target]: `${"a".repeat(160_000)}\ntargetMarker\n`, [other]: "b".repeat(150_000) },
+    });
+    const gemini = fakeGemini({
+      recheck: [{ checks: [{ index: 0, status: "FIXED", reason: "a.test.ts" }] }],
+      review: [{ summary: "s", findings: [], verdict: "APPROVE" }],
+    });
+    const r = await harness({ gh, gemini, repo }).go({
+      EVENT_NAME: "issue_comment",
+      REVIEW_COMMAND: "review",
+    });
+
+    expect(gemini.calls[0]).toBe("recheck");
+    expect(gemini.prompts[0]).toContain("targetMarker");
+    expect(r.fixed).toBe(1);
+  });
+
+  it("비차단 지적만 스레드로 못 올려도 본문은 그 지적을 '스레드로 달았다'고 하지 않고 검토 표식은 남긴다", async () => {
+    const gh = fakeGitHub();
+    gh.rejectInline = true;
+    gh.failFileThread = true;
+    const low = { ...HIGH, severity: "low", description: "사소한 것" };
+    const gemini = fakeGemini({
+      review: [{ summary: "s", checklist: [], findings: [low], verdict: "COMMENT" }],
+      verify: [{ checks: [{ index: 0, verdict: "CONFIRMED", reason: "11행" }] }],
+    });
+    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "a\nb\n" } });
+    const r = await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+
+    const body = gh.reviews.at(-1).body;
+    expect(body).not.toContain("스레드로 달았습니다");
+    expect(body).toContain(REVIEWED_TAG(SHA1));
+    expect(r.status.state).toBe("success");
   });
 });

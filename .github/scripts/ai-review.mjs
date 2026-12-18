@@ -754,10 +754,12 @@ async function reviewRound(c) {
   const gapTargets = testPaths.length ? candidates.filter(isGap) : [];
   /**
    * test-gap 재확인 묶음 — 지적 파일은 묶음마다 고정으로 싣고, 바뀐 테스트는 남은 예산 안에서 여러 묶음으로
-   * 나눠 **전부** 한 번씩 싣는다. 테스트 하나라도 못 실으면 묻지 않는다 — 정작 테스트를 더한 파일 없이 물으면
-   * OPEN으로 남는다. 앞 묶음에서 닫히면 뒤 묶음은 묻지 않는다(아래 루프).
+   * 나눠 싣는다. 여러 지적 파일을 한꺼번에 볼 때는 테스트를 **전부** 실어야 하고(못 실으면 파일별로 다시),
+   * 파일별로 볼 때는 실을 수 있는 테스트만이라도 싣는다 — OPEN 판정은 아무것도 바꾸지 않으니 버릴 이유가
+   * 없다. 실린 테스트가 하나도 없으면 묻지 않는다(지적 파일 자체가 테스트면 그것이 곧 테스트다).
+   * 앞 묶음에서 닫히면 뒤 묶음은 묻지 않는다(아래 루프).
    */
-  const gapJobs = (targets) => {
+  const gapJobs = (targets, { allowPartial = false } = {}) => {
     const paths = [...new Set(targets.map((t) => t.path))];
     const head = loadBodies(paths, MAX_FULL_CONTEXT_CHARS, { notes: false });
     if (!paths.every((p) => head.loadedPaths.has(p))) return null;
@@ -767,7 +769,10 @@ async function reviewRound(c) {
     if (!rest.length) return [{ batch: head, targets }];
     while (rest.length) {
       const b = loadBodies(rest, budget, { notes: false });
-      if (!b.loaded) return null; // 혼자 남은 예산을 넘는 테스트가 있다
+      if (!b.loaded) {
+        if (!allowPartial) return null; // 남은 예산을 넘는 테스트가 있다 — 파일별로 다시
+        break;
+      }
       out.push({
         batch: {
           text: `${head.text}\n\n${b.text}`,
@@ -777,14 +782,21 @@ async function reviewRound(c) {
       });
       rest = rest.filter((p) => !b.loadedPaths.has(p));
     }
-    return out;
+    if (out.length) return out;
+    return paths.every(isTestPath) ? [{ batch: head, targets }] : null;
   };
   if (gapTargets.length) {
-    const all = gapJobs(gapTargets);
+    const gapPaths = [...new Set(gapTargets.map((t) => t.path))];
+    const all = gapPaths.length > 1 ? gapJobs(gapTargets) : null;
     if (all) jobs.push(...all);
     else
-      for (const path of new Set(gapTargets.map((t) => t.path))) {
-        jobs.push(...(gapJobs(gapTargets.filter((t) => t.path === path)) || []));
+      for (const path of gapPaths) {
+        jobs.push(
+          ...(gapJobs(
+            gapTargets.filter((t) => t.path === path),
+            { allowPartial: true },
+          ) || []),
+        );
       }
   }
   const gapDone = new Set(jobs.flatMap((j) => j.targets));
@@ -1084,8 +1096,10 @@ async function reviewRound(c) {
   // 못 올린 차단 지적이 있으면 이 라운드를 "검토됨"으로 남기지 않는다 — 표식이 남으면 다음 push는 증분이라
   // 그 지적을 다시 찾지 않고, 같은 커밋의 재실행은 status만 세어 success로 덮는다. 표식을 뺀 본문으로 고쳐
   // 쓰면 다음 실행이 미기록 라운드로 보고 전체를 다시 본다.
-  if (blockingCount(lost, failOn) && renderArgs.reviewed) {
-    // 고쳐 쓰는 본문은 실제로 올라간 지적과, 곧 찍힐 status에 맞춘다 — 못 올린 지적을 "스레드로 달았다"고 하지 않게
+  if (lost.length) {
+    // 고쳐 쓰는 본문은 실제로 올라간 지적과, 곧 찍힐 status에 맞춘다 — 못 올린 지적을 "스레드로 달았다"고 하지 않게.
+    // 일부를 못 본 라운드·승격 PR(지적이 전부 파일 스레드)·비차단 지적의 실패도 마찬가지다.
+    const dropReviewed = blockingCount(lost, failOn) > 0;
     const lostSet = new Set(lost);
     const postedOnly = { ...placed, file: placed.file.filter((f) => !lostSet.has(f)) };
     const fixedStatus = lostStatus(
@@ -1108,12 +1122,23 @@ async function reviewRound(c) {
     const r = id
       ? await post(
           `/pulls/${prNumber}/reviews/${id}`,
-          { body: renderBody({ ...renderArgs, reviewed: false, status: fixedStatus, placed: postedOnly }) },
+          {
+            body: renderBody({
+              ...renderArgs,
+              reviewed: renderArgs.reviewed && !dropReviewed,
+              status: fixedStatus,
+              placed: postedOnly,
+            }),
+          },
           "PUT",
         )
       : null;
     if (!r?.ok)
-      warn(`⚠️ 리뷰 본문의 검토 표식을 빼지 못함(${r?.status ?? "id 없음"}) — 다음 실행은 /gemini review로`);
+      warn(
+        dropReviewed && renderArgs.reviewed
+          ? `⚠️ 리뷰 본문의 검토 표식을 빼지 못함(${r?.status ?? "id 없음"}) — 다음 실행은 /gemini review로`
+          : `⚠️ 리뷰 본문을 등록 결과에 맞춰 고쳐 쓰지 못함(${r?.status ?? "id 없음"})`,
+      );
   }
 
   // 실제로 올라간 것으로 다시 센다 — 파일 스레드가 거절됐다면 그만큼 빠진다
