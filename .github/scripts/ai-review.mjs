@@ -752,26 +752,52 @@ async function reviewRound(c) {
   if (candidates.length && !tree) throw new Error("커밋을 가져오지 못해 열린 지적을 재확인할 수 없음");
   const jobs = [];
   const gapTargets = testPaths.length ? candidates.filter(isGap) : [];
-  // 바뀐 테스트를 **전부** 실은 묶음에서만 test-gap을 묻는다 — 일부만 실리면 정작 테스트를 더한 파일 없이
-  // 물어 OPEN으로 남는다. 한 번에 안 들어가면 지적마다 따로 싣는다.
-  const withTests = (paths) => {
-    const b = loadBodies([...new Set([...paths, ...testPaths])], MAX_FULL_CONTEXT_CHARS, { notes: false });
-    return paths.every((p) => b.loadedPaths.has(p)) && testPaths.every((p) => b.loadedPaths.has(p))
-      ? b
-      : null;
+  /**
+   * test-gap 재확인 묶음 — 지적 파일은 묶음마다 고정으로 싣고, 바뀐 테스트는 남은 예산 안에서 여러 묶음으로
+   * 나눠 **전부** 한 번씩 싣는다. 테스트 하나라도 못 실으면 묻지 않는다 — 정작 테스트를 더한 파일 없이 물으면
+   * OPEN으로 남는다. 앞 묶음에서 닫히면 뒤 묶음은 묻지 않는다(아래 루프).
+   */
+  const gapJobs = (targets) => {
+    const paths = [...new Set(targets.map((t) => t.path))];
+    const head = loadBodies(paths, MAX_FULL_CONTEXT_CHARS, { notes: false });
+    if (!paths.every((p) => head.loadedPaths.has(p))) return null;
+    const budget = MAX_FULL_CONTEXT_CHARS - head.text.length;
+    const out = [];
+    let rest = testPaths.filter((p) => !head.loadedPaths.has(p)); // 지적 파일이 곧 테스트면 이미 실렸다
+    if (!rest.length) return [{ batch: head, targets }];
+    while (rest.length) {
+      const b = loadBodies(rest, budget, { notes: false });
+      if (!b.loaded) return null; // 혼자 남은 예산을 넘는 테스트가 있다
+      out.push({
+        batch: {
+          text: `${head.text}\n\n${b.text}`,
+          loadedPaths: new Set([...head.loadedPaths, ...b.loadedPaths]),
+        },
+        targets,
+      });
+      rest = rest.filter((p) => !b.loadedPaths.has(p));
+    }
+    return out;
   };
   if (gapTargets.length) {
-    const all = withTests(gapTargets.map((t) => t.path));
-    if (all) jobs.push({ batch: all, targets: gapTargets });
+    const all = gapJobs(gapTargets);
+    if (all) jobs.push(...all);
     else
-      for (const t of gapTargets) {
-        const b = withTests([t.path]);
-        if (b) jobs.push({ batch: b, targets: [t] });
+      for (const path of new Set(gapTargets.map((t) => t.path))) {
+        jobs.push(...(gapJobs(gapTargets.filter((t) => t.path === path)) || []));
       }
   }
   const gapDone = new Set(jobs.flatMap((j) => j.targets));
-  // 테스트와 함께 싣지 못한 test-gap 지적은 테스트 없이 묻지 않는다 — 지적 파일 자체가 바뀌었을 때만 그 파일로 본다
-  const plain = candidates.filter((t) => !gapDone.has(t) && (recheckAll || deltaFiles.has(t.path)));
+  const gapSet = new Set(gapTargets);
+  // 테스트와 함께 싣지 못한 test-gap 지적은 테스트 없이 묻지 않는다 — 전체 리뷰·미기록 라운드라도. 증분에서
+  // 지적 파일 자체가 바뀌었을 때만 그 파일로 본다(코드가 사라져 지적이 무의미해졌을 수 있다)
+  const plain = candidates.filter(
+    (t) =>
+      !gapDone.has(t) &&
+      (gapSet.has(t)
+        ? effectiveMode === "incremental" && deltaFiles.has(t.path)
+        : recheckAll || deltaFiles.has(t.path)),
+  );
   const recheckBatches = plain.length ? c.bodyBatches(plain.map((t) => t.path)) : [];
   // 코드를 실은 파일의 지적만 재확인한다 — 크기 한도로 빠진 파일은 코드 없이 "고쳐짐"으로 닫힐 수 있다
   for (const batch of recheckBatches) {
@@ -1059,11 +1085,30 @@ async function reviewRound(c) {
   // 그 지적을 다시 찾지 않고, 같은 커밋의 재실행은 status만 세어 success로 덮는다. 표식을 뺀 본문으로 고쳐
   // 쓰면 다음 실행이 미기록 라운드로 보고 전체를 다시 본다.
   if (blockingCount(lost, failOn) && renderArgs.reviewed) {
+    // 고쳐 쓰는 본문은 실제로 올라간 지적과, 곧 찍힐 status에 맞춘다 — 못 올린 지적을 "스레드로 달았다"고 하지 않게
+    const lostSet = new Set(lost);
+    const postedOnly = { ...placed, file: placed.file.filter((f) => !lostSet.has(f)) };
+    const fixedStatus = lostStatus(
+      finish(
+        computeStatus(
+          [
+            ...threads,
+            ...[...postedOnly.inline, ...postedOnly.file].map((f) => ({
+              severity: f.severity,
+              closed: false,
+            })),
+          ],
+          failOn,
+        ),
+      ),
+      lost,
+      failOn,
+    );
     const id = (await postRes.json().catch(() => null))?.id;
     const r = id
       ? await post(
           `/pulls/${prNumber}/reviews/${id}`,
-          { body: renderBody({ ...renderArgs, reviewed: false, placed }) },
+          { body: renderBody({ ...renderArgs, reviewed: false, status: fixedStatus, placed: postedOnly }) },
           "PUT",
         )
       : null;
