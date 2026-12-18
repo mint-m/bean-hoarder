@@ -483,8 +483,9 @@ export default function Workspace({
   // 옛 값이 인쇄되거나, 수정 저장이 방금 복원한 값을 덮어쓰지 않는다. 고치던 중이면 덮어쓰지 않고 알리기만 한다.
   // 복원이 일으킨 다시 읽기의 **응답**으로만 맞춘다 — 응답 전의 목록은 복원 전 값이다.
   const syncAfterRestore = (list: BeanPublicRow[]) => {
-    // 지난번 다시 읽기가 실패해 남긴 말은 이번 성공으로 틀린 말이 된다 — 아래에서 할 말이 없어도 지운다
-    if (staleRef.current) setStatus({ msg: "", cls: "" });
+    // 지난번 다시 읽기 실패나 확인 중 안내로 남긴 말은 이번 성공으로 틀린 말이 된다 — 아래에서 할 말이 없어도 지운다
+    const wasStale = staleRef.current;
+    setStatus((cur) => (wasStale || cur.msg === SYNCING_MSG ? { msg: "", cls: "" } : cur));
     setStale(false);
     const { mode: m, confirmedKey: key } = openBean.current;
     if (m !== "edit" || !key) return;
@@ -666,6 +667,7 @@ export default function Workspace({
     setForm(next);
     savedFormRef.current = next;
     setStale(false);
+    setSyncing(false); // 복원 확인 잠금은 지금 닫는 원두의 것이다 — 새 원두의 인쇄·저장까지 막지 않는다
     setAutofillText("");
     setAutofillStatus({ msg: "", cls: "" });
     setLogo({ dataUrl: null, source: null });
@@ -1031,10 +1033,10 @@ export default function Workspace({
                         goStage("print");
                       }}
                     >
-                      {stale
-                        ? "라벨 인쇄 — 덱에서 다시 열기"
-                        : syncing
-                          ? "라벨 인쇄 — 복원한 값 확인 중"
+                      {syncing
+                        ? "라벨 인쇄 — 복원한 값 확인 중"
+                        : stale
+                          ? "라벨 인쇄 — 덱에서 다시 열기"
                           : editDirty
                             ? "라벨 인쇄 — 먼저 수정 저장"
                             : "라벨 인쇄 →"}
