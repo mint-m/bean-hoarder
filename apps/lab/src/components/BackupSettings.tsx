@@ -17,6 +17,8 @@ interface Props {
   /** 복원으로 원두가 바뀌었다 — 랩이 들고 있는 원두(중복 확인·추천)를 다시 읽게 한다 */
   onImported: () => void;
   onSessionExpired: () => void;
+  /** 이 서랍이 아직 같은 계정의 것인가 — 늦게 끝난 읽기·내려받기가 다음 계정 화면에서 묻거나 보내지 않게 */
+  isAlive: () => boolean;
 }
 
 export default function BackupSettings({
@@ -27,6 +29,7 @@ export default function BackupSettings({
   setBusy,
   onImported,
   onSessionExpired,
+  isAlive,
 }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -46,7 +49,9 @@ export default function BackupSettings({
       const res = await fetch("/api/export.csv", { headers: { Authorization: `Bearer ${account.token}` } });
       if (res.status === 401) return onSessionExpired();
       if (!res.ok) return setStatus({ msg: "내보내기 실패", cls: "error" });
-      download(`bean_sheet_${account.usercode}.csv`, await res.blob());
+      const blob = await res.blob();
+      if (!isAlive()) return; // 그사이 로그아웃·계정 전환 — 이전 계정의 파일을 내려받지 않는다
+      download(`bean_sheet_${account.usercode}.csv`, blob);
       setStatus({ msg: "CSV 백업 저장 완료", cls: "ok" });
     } catch (_e) {
       setStatus({ msg: "내보내기 실패 — 인터넷 연결을 확인해 주세요.", cls: "error" });
@@ -64,6 +69,8 @@ export default function BackupSettings({
         setStatus({ msg: "파일을 읽지 못했습니다 — 기기에 내려받은 뒤 다시 골라 주세요.", cls: "error" });
         return;
       }
+      // 읽는 동안 로그아웃·계정 전환이 있었다 — 다음 화면 위에 묻거나 이전 계정 토큰으로 보내지 않는다
+      if (!isAlive()) return;
       if (
         !confirm(
           "백업 CSV의 내용으로 복원합니다.\n같은 KEY가 이미 있으면 백업 내용으로 덮어씁니다. 계속할까요?",

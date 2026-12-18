@@ -182,6 +182,7 @@ export default function SettingsMenu({
               setStatus={setBackupStatus}
               onImported={() => alive.current && onImported()}
               onSessionExpired={() => alive.current && onSessionExpired()}
+              isAlive={() => alive.current}
             />
           )}
 
