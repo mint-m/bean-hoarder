@@ -983,6 +983,13 @@ export function applyVerification(findings, checks) {
       refuted += 1;
       continue;
     }
+    // 검증이 지적 줄을 옮겼는데 그 줄이 수정안 범위 밖이다 — 수정안은 옛 줄을 덮는다. 검증 스키마에는 수정안
+    // 범위를 고칠 칸이 없으니, 버튼을 달면 엉뚱한 줄을 한 번의 클릭으로 바꾼다. 참고용으로만 싣는다.
+    const fixStart = Number(f.fix?.start_line);
+    const fixEnd = Number(f.fix?.end_line ?? f.fix?.start_line);
+    // 같은 줄 번호를 되돌려 준 것은 옮긴 게 아니다(null과 같은 뜻) — 1차 리뷰가 증상 줄을 짚고 원인 줄을 고칠 수 있다
+    const lineMoved = c.line != null && (f.line == null || Number(c.line) !== Number(f.line));
+    const movedOut = f.fix != null && lineMoved && !(Number(c.line) >= fixStart && Number(c.line) <= fixEnd);
     kept.push({
       ...f,
       line: c.line != null ? c.line : f.line,
@@ -991,7 +998,11 @@ export function applyVerification(findings, checks) {
       verifiedWhy: c.reason,
       // 커밋 버튼은 "확인됨"이고 수정안까지 맞다고 한 것에만 — 가능성 단계의 지적에 버튼을 주면
       // 고칠 필요가 없을지도 모르는 코드를 한 번의 클릭으로 바꾸게 된다
-      fixOk: c.verdict === "CONFIRMED" && c.fixOk === true,
+      fixOk: c.verdict === "CONFIRMED" && c.fixOk === true && !movedOut,
+      // "확인됨" 지적에 "검증 미확인이라 버튼 없음"이 찍히지 않게, 버튼을 뺀 진짜 이유를 남긴다
+      ...(c.verdict === "CONFIRMED" && c.fixOk === true && movedOut
+        ? { noAnchorWhy: "지적 줄이 수정안 범위 밖으로 옮겨져" }
+        : {}),
       // 검증이 수정안을 **틀렸다고** 한 것은 참고용으로도 싣지 않는다 — 깨진 코드를 보여 주는 셈이다
       fix: c.fixOk === false ? null : f.fix,
     });
