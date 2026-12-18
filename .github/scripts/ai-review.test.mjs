@@ -1447,7 +1447,7 @@ describe("대화 라운드", () => {
   });
 
   it("지적한 파일이 크기 한도를 넘어 코드를 못 실어도 건너뛴다", async () => {
-    const { gemini, go } = setup(undefined, { repoFiles: { [SHA1]: { [HIGH.file]: "x".repeat(130_000) } } });
+    const { gemini, go } = setup(undefined, { repoFiles: { [SHA1]: { [HIGH.file]: "x".repeat(310_000) } } });
     const r = await go();
     expect(r.skipped).toBe("no-code");
     expect(gemini.calls).toEqual([]);
@@ -1514,7 +1514,7 @@ describe("견고성", () => {
     const gemini = fakeGemini({
       review: [{ summary: "s", checklist: [], findings: [HIGH], verdict: "REQUEST_CHANGES" }],
     });
-    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "x".repeat(130_000) } });
+    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "x".repeat(310_000) } });
     const h = harness({ gh, gemini, repo });
     const r = await h.go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
     expect(gemini.calls).toEqual(["review"]);
@@ -1790,7 +1790,7 @@ describe("견고성", () => {
       // 검증 대상은 HIGH 하나뿐 — index 0이 HIGH여야 한다
       verify: [{ checks: [{ index: 0, verdict: "CONFIRMED", reason: "11행" }] }],
     });
-    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "a\nb\n", [big.file]: "x".repeat(130_000) } });
+    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "a\nb\n", [big.file]: "x".repeat(310_000) } });
     const r = await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
     expect(gemini.prompts[1]).toContain(HIGH.description);
     expect(gemini.prompts[1]).not.toContain(big.description);
@@ -2021,7 +2021,7 @@ describe("견고성", () => {
       .join("");
     const repo = fakeRepo({
       [SHA1]: {},
-      [SHA2]: { [files[0]]: "x".repeat(130_000), [files[1]]: near },
+      [SHA2]: { [files[0]]: "x".repeat(310_000), [files[1]]: near },
       delta,
     });
     const r = await harness({ gh, gemini, repo }).go({
@@ -2131,7 +2131,7 @@ describe("견고성", () => {
       .join("");
     const repo = fakeRepo({
       [SHA1]: {},
-      [SHA2]: { [small.file]: "b\n", [big.file]: "x".repeat(130_000) },
+      [SHA2]: { [small.file]: "b\n", [big.file]: "x".repeat(310_000) },
       delta,
     });
     const r = await harness({ gh, gemini, repo }).go({
@@ -2503,5 +2503,164 @@ describe("승격 PR (main→deploy)", () => {
     });
     expect(r.mode).toBe("error");
     expect(gh.statuses.filter((s) => s.sha === SHA1).at(-1)).toMatchObject({ state: "error" });
+  });
+});
+
+describe("#170 라운드 3 지적 — 승격 묶음 리뷰·등록 실패·교차 파일 재확인·큰 파일", () => {
+  const CX = "c".repeat(40);
+  const CY = "d".repeat(40);
+  const CZ = "9".repeat(40);
+  const commitDiff = (file, line) =>
+    `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1,1 +1,2 @@\n a\n+${line}\n`;
+  const directPromotion = (diffs) => {
+    const gh = fakeGitHub({ base: "deploy" });
+    const shas = Object.keys(diffs);
+    gh.prCommits = shas.map((sha) => ({ sha, commit: { message: `커밋 ${sha.slice(0, 3)}` } }));
+    gh.prCommitCount = shas.length;
+    gh.commitPulls = Object.fromEntries(shas.map((sha) => [sha, []]));
+    gh.commitDiffs = diffs;
+    return gh;
+  };
+  const APPROVE = { summary: "s", checklist: [], findings: [], verdict: "APPROVE" };
+
+  it("승격: 합치면 한도를 넘지만 하나하나는 들어가는 커밋들은 묶음으로 나눠 모두 리뷰한다", async () => {
+    const gh = directPromotion({
+      [CX]: commitDiff("apps/web/src/x.js", `x${"1".repeat(150_000)}`),
+      [CY]: commitDiff("apps/web/src/y.js", `y${"2".repeat(150_000)}`),
+      [CZ]: commitDiff("apps/web/src/z.js", "smallZ()"),
+    });
+    const gemini = fakeGemini({ review: [APPROVE, APPROVE] });
+    const repo = fakeRepo({ [SHA1]: {} });
+    const r = await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+
+    expect(gemini.calls).toEqual(["review", "review"]);
+    expect(gemini.prompts.join("\n")).toContain("x1111");
+    expect(gemini.prompts.join("\n")).toContain("y2222");
+    expect(gemini.prompts.join("\n")).toContain("smallZ()");
+    // 한 묶음은 한도 안이다 — 둘을 한 프롬프트에 몰지 않는다
+    expect(gemini.prompts.every((p) => !(p.includes("x1111") && p.includes("y2222")))).toBe(true);
+    expect(r.status.state).toBe("success");
+    expect(r.blocked).toEqual([]);
+    expect(gh.issueComments[0].split("#### 미검토라서 막은 커밋")[1]).toContain("- 없음");
+  });
+
+  it("승격: 묶음 리뷰의 지적은 모두 모아 올리고, 하나라도 보완 요청이면 판정도 보완 요청", async () => {
+    const gh = directPromotion({
+      [CX]: commitDiff("apps/web/src/x.js", `x${"1".repeat(150_000)}`),
+      [CY]: commitDiff("apps/web/src/y.js", `y${"2".repeat(150_000)}`),
+    });
+    const fx = { ...HIGH, file: "apps/web/src/x.js", line: 2, description: "x 결함" };
+    const fy = { ...HIGH, file: "apps/web/src/y.js", line: 2, description: "y 결함" };
+    const gemini = fakeGemini({
+      review: [
+        { summary: "묶음1", checklist: [], findings: [fx], verdict: "REQUEST_CHANGES" },
+        { summary: "묶음2", checklist: [], findings: [fy], verdict: "COMMENT" },
+      ],
+      verify: [
+        {
+          checks: [
+            { index: 0, verdict: "CONFIRMED", reason: "2행" },
+            { index: 1, verdict: "CONFIRMED", reason: "2행" },
+          ],
+        },
+      ],
+    });
+    const repo = fakeRepo({ [SHA1]: { "apps/web/src/x.js": "a\nx\n", "apps/web/src/y.js": "a\ny\n" } });
+    const r = await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+
+    expect(r.status.state).toBe("failure");
+    expect(gh.threads.map((t) => t.path).sort()).toEqual(["apps/web/src/x.js", "apps/web/src/y.js"]);
+    const body = gh.reviews.at(-1).body;
+    expect(body).toContain("묶음1");
+    expect(body).toContain("묶음2");
+    expect(body).toContain("보완 요청");
+  });
+
+  it("차단 지적을 스레드로 못 올렸으면 남은 스레드만 세어 success를 찍지 않는다", async () => {
+    const gh = fakeGitHub();
+    gh.rejectInline = true;
+    gh.failFileThread = true;
+    const gemini = fakeGemini({
+      review: [{ summary: "s", checklist: [], findings: [HIGH], verdict: "REQUEST_CHANGES" }],
+      verify: [{ checks: [{ index: 0, verdict: "CONFIRMED", reason: "11행" }] }],
+    });
+    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "a\nb\n" } });
+    const r = await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+
+    expect(r.status.state).toBe("error");
+    expect(r.status.description).toContain("스레드 등록 실패");
+    expect(gh.statuses.filter((s) => s.sha === SHA1).at(-1).state).toBe("error");
+  });
+
+  it("테스트 파일만 고쳐 올려도 다른 파일에 걸린 test-gap 지적을 그 테스트와 함께 재확인한다", async () => {
+    const gh = fakeGitHub({ headSha: SHA2 });
+    gh.reviews.push({ body: REVIEWED_TAG(SHA1) });
+    const gap = {
+      ...HIGH,
+      severity: "medium",
+      category: "test-gap",
+      file: "packages/api/src/lib/ratelimit.ts",
+      line: 2,
+      description: "한도 경계 테스트가 없다",
+    };
+    gh.threads.push({
+      id: "TG",
+      isResolved: false,
+      path: gap.file,
+      line: 2,
+      comments: [{ databaseId: 70, body: renderFinding(gap) }],
+    });
+    const test = "packages/api/test/app.test.ts";
+    const delta = `diff --git a/${test} b/${test}\n--- a/${test}\n+++ b/${test}\n@@ -1 +1,2 @@\n a\n+it("limitEdgeCase")\n`;
+    const repo = fakeRepo({
+      [SHA1]: {},
+      [SHA2]: { [gap.file]: "a\nlimit()\n", [test]: 'a\nit("limitEdgeCase")\n' },
+      delta,
+    });
+    const gemini = fakeGemini({
+      recheck: [{ checks: [{ index: 0, status: "FIXED", reason: "app.test.ts 2행" }] }],
+      review: [{ summary: "s", findings: [], verdict: "APPROVE" }],
+    });
+    const r = await harness({ gh, gemini, repo }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "synchronize",
+    });
+
+    expect(gemini.calls[0]).toBe("recheck");
+    expect(gemini.prompts[0]).toContain("ratelimit.ts:2");
+    expect(gemini.prompts[0]).toContain("limitEdgeCase");
+    expect(r.fixed).toBe(1);
+    expect(gh.threads[0].isResolved).toBe(true);
+  });
+
+  it("혼자 파일 전문 한도(12만 자)를 넘는 파일도 더 큰 한도로 따로 실어 재확인한다", async () => {
+    const gh = fakeGitHub({ headSha: SHA2 });
+    gh.reviews.push({ body: REVIEWED_TAG(SHA1) });
+    const big = { ...HIGH, file: "packages/api/src/big.ts", line: 2, description: "큰 파일 지적" };
+    gh.threads.push({
+      id: "TB",
+      isResolved: false,
+      path: big.file,
+      line: 2,
+      comments: [{ databaseId: 80, body: renderFinding(big) }],
+    });
+    const delta = `diff --git a/${big.file} b/${big.file}\n--- a/${big.file}\n+++ b/${big.file}\n@@ -1 +1 @@\n-a\n+b\n`;
+    const repo = fakeRepo({
+      [SHA1]: {},
+      [SHA2]: { [big.file]: `${"x".repeat(130_000)}\nbigMarker\n` },
+      delta,
+    });
+    const gemini = fakeGemini({
+      recheck: [{ checks: [{ index: 0, status: "FIXED", reason: "고침" }] }],
+      review: [{ summary: "s", findings: [], verdict: "APPROVE" }],
+    });
+    const r = await harness({ gh, gemini, repo }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "synchronize",
+    });
+
+    expect(gemini.calls[0]).toBe("recheck");
+    expect(gemini.prompts[0]).toContain("bigMarker");
+    expect(r.fixed).toBe(1);
   });
 });

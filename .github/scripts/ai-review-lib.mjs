@@ -148,6 +148,10 @@ const NOISE_FILE_RE =
   /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$|(^|\/)vendor\/|^(HOW_IT_WORKS\.html|STRUCTURE\.md)$/;
 export const isNoiseFile = (path) => NOISE_FILE_RE.test(path);
 
+/** 테스트 파일 — test-gap 지적은 다른 파일(테스트)을 고쳐서 닫히므로 재확인에 함께 싣는다 */
+export const isTestPath = (path) =>
+  /(^|\/)(test|tests|e2e|__tests__)\//.test(path) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(path);
+
 /**
  * 모델에게 줄 diff를 파일 단위로 담는다. 중간에서 끊지 않는다 — 반쪽짜리 파일은 잘못된 판단을
  * 부른다. 예전에는 이어 붙인 문자열을 통째로 잘라 큰 PR에서 **전체의 11%**만 남겼다.
@@ -493,6 +497,73 @@ export function partialStatus(status, skippedCount, label = "일부 파일 미�
   const head = `${label}(${skippedCount}개)`;
   if (status.state === "failure") return { state: "failure", description: `${head} · ${status.description}` };
   return { state: "error", description: `${head} — ${PARTIAL_HINT[label]} · ${status.description}` };
+}
+
+/**
+ * 스레드로 못 올린 차단 지적이 있으면 success를 찍지 않는다 — 남은 스레드만 세면 "열린 지적 없음"이 되고,
+ * 검토 표식은 이미 남아 다음 증분도 그 지적을 다시 보지 않는다. failure·error는 그대로 둔다.
+ */
+export function lostStatus(status, lost, failOn = "medium") {
+  if (status.state !== "success" || failOn === "none") return status;
+  const blocking = lost.filter((f) => sevRank(f.severity) <= sevRank(failOn)).length;
+  if (!blocking) return status;
+  return {
+    state: "error",
+    description: `차단 지적 ${blocking}건 스레드 등록 실패 — PR 코멘트를 확인하고 /gemini review · ${status.description}`,
+  };
+}
+
+/**
+ * 승격 PR의 다시 볼 커밋을 한도 안의 묶음으로 나눈다(커밋 순서 유지). 커밋 하나가 혼자 한도를 넘을
+ * 때만 막는다 — 합계로 재면 앞 커밋들이 예산을 다 써, 작은 커밋까지 "한도를 넘어" 막힌다(#170 라운드 3).
+ */
+export function batchCommits(parts, limit) {
+  const batches = [];
+  const blocked = [];
+  let cur = [];
+  let used = 0;
+  for (const p of parts) {
+    if (p.size > limit) {
+      blocked.push(p);
+      continue;
+    }
+    if (cur.length && used + p.size > limit) {
+      batches.push(cur);
+      cur = [];
+      used = 0;
+    }
+    cur.push(p);
+    used += p.size;
+  }
+  if (cur.length) batches.push(cur);
+  return { batches, blocked };
+}
+
+const VERDICT_RANK = { REQUEST_CHANGES: 0, COMMENT: 1, APPROVE: 2 };
+const CHECK_RANK = { FAIL: 0, UNKNOWN: 1, PASS: 2, NA: 3 };
+
+/**
+ * 묶음마다 받은 리뷰를 하나로 — 지적은 모으고, 판정은 가장 엄한 것, 채점표는 항목마다 가장 나쁜 것.
+ * 요약은 묶음 순서대로 잇는다.
+ */
+export function mergeReviews(list) {
+  if (list.length === 1) return list[0];
+  const checks = new Map();
+  for (const r of list) {
+    for (const c of Array.isArray(r.checklist) ? r.checklist : []) {
+      const prev = checks.get(c.item);
+      if (!prev || (CHECK_RANK[c.status] ?? 9) < (CHECK_RANK[prev.status] ?? 9)) checks.set(c.item, c);
+    }
+  }
+  const verdict = list
+    .map((r) => r.verdict)
+    .sort((a, b) => (VERDICT_RANK[a] ?? 1) - (VERDICT_RANK[b] ?? 1))[0];
+  return {
+    summary: list.map((r, i) => `(묶음 ${i + 1}/${list.length}) ${r.summary || ""}`.trim()).join(" "),
+    checklist: [...checks.values()],
+    findings: list.flatMap((r) => (Array.isArray(r.findings) ? r.findings : [])),
+    verdict: verdict || "COMMENT",
+  };
 }
 
 /** 커밋에 남은 status 설명이 일부를 못 본 라운드의 것이면 빠진 수, 아니면 null */
