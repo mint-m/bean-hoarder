@@ -15,8 +15,9 @@
 //
 // 승격 PR (base가 `deploy`인 main→deploy PR): 전체 diff를 보내지 않는다. 커밋마다 들여온 PR과 그 PR의
 // 마지막 head의 `AI Review`를 확인해, success였던 PR의 커밋은 건너뛰고 PR 없이 main에 들어왔거나
-// success가 아닌 채 병합된 커밋의 변경만 모아 위 라운드로 보낸다. 그런 커밋이 없으면 모델을 부르지
-// 않는다. 못 본 커밋(diff 조회 실패·한도 초과)이 하나라도 있으면 error — 결과는 요약 코멘트 한 건에.
+// success가 아닌 채 병합된 커밋의 변경만 모아 위 라운드로 보낸다. 합쳐서 한도를 넘으면 커밋을 묶음으로
+// 나눠 묶음마다 리뷰하고 지적을 모은다. 그런 커밋이 없으면 모델을 부르지 않는다. 못 본 커밋(diff 조회
+// 실패·커밋 하나가 한도 초과)이 하나라도 있으면 error — 결과는 요약 코멘트 한 건에.
 //
 // status가 루프의 손잡이다. 열린 지적 중 AI_REVIEW_FAIL_ON(기본 medium) 이상이 있으면 failure —
 // 고치고 push하면 다음 라운드가 닫고, 반박하면 대화로, 사람이 resolve하고 `/gemini status`해도 닫힌다.
@@ -28,6 +29,8 @@ import { pathToFileURL } from "node:url";
 import {
   addUsage,
   applyVerification,
+  batchCommits,
+  blockingCount,
   bodyFingerprints,
   botThreads,
   CLOSED_FALLBACK_TAG,
@@ -52,7 +55,10 @@ import {
   isHardQuota,
   isNearDuplicate,
   isNoiseFile,
+  isTestPath,
+  lostStatus,
   MAX_BOT_REPLIES,
+  mergeReviews,
   numbered,
   PROMOTION_TAG,
   packDiff,
@@ -417,13 +423,21 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
       // 지적이 재확인에서 영영 빠지거나 검증 없이 올라간다. 혼자서 한도를 넘는 파일만 끝내 못 싣는다.
       const bodyBatches = (paths) => {
         const batches = [];
+        const big = new Set();
         let rest = [...new Set(paths.filter(Boolean))];
         while (rest.length) {
           // 묶음에는 다른 묶음 파일의 "못 실음" 안내를 넣지 않는다 — 실은 파일의 지적만 묻는다
           const b = loadBodies(rest, MAX_FILE_CONTEXT_CHARS, { notes: false });
+          for (const p of b.oversize) big.add(p);
           if (!b.loaded) break;
           batches.push(b);
           rest = rest.filter((p) => !b.loadedPaths.has(p) && !b.oversize.has(p));
+        }
+        // 혼자 한도를 넘는 파일은 더 큰 한도로 따로 싣는다 — 못 실으면 그 파일의 지적은 검증·재확인·대화
+        // 어디서도 닫히지 않는 스레드가 된다(#170). 그 한도마저 넘는 파일만 끝내 못 싣는다.
+        for (const p of big) {
+          const b = loadBodies([p], MAX_FULL_CONTEXT_CHARS, { notes: false });
+          if (b.loaded) batches.push(b);
         }
         return batches;
       };
@@ -590,7 +604,7 @@ async function discuss(c) {
   }
   const t = target.thread;
   // 코드 없이 판정하면 작성자 주장의 어조만 보고 수긍·하향하게 된다 — 그럴 바엔 사람에게 둔다
-  const { text: bodies, loaded } = loadBodies([t.path]);
+  const { text: bodies, loaded } = loadBodies([t.path], MAX_FULL_CONTEXT_CHARS);
   if (!loaded) {
     warn("⚠️ 지적한 파일을 읽지 못해 대화를 건너뜁니다 — 코드 없이 판정하지 않습니다.");
     return { mode: "discuss", skipped: "no-code" };
@@ -646,7 +660,23 @@ async function discuss(c) {
 
 /** 리뷰 라운드 — 재확인 → 리뷰 → 검증 → 등록 → status */
 async function reviewRound(c) {
-  const { env, pr, prNumber, headSha, rules, now, log, warn, repo, tree, fileBodies, gh, post, gemini } = c;
+  const {
+    env,
+    pr,
+    prNumber,
+    headSha,
+    rules,
+    now,
+    log,
+    warn,
+    repo,
+    tree,
+    fileBodies,
+    loadBodies,
+    gh,
+    post,
+    gemini,
+  } = c;
   const { mode, reviews, history, failOn } = c;
   const { promo } = c;
   await c.setStatus(
@@ -692,7 +722,15 @@ async function reviewRound(c) {
     }
   }
   const deltaFiles = diffFiles(reviewDiff);
-  const packed = packDiff(reviewDiff, MAX_DIFF_CHARS);
+  // 승격 PR은 커밋을 한도 안의 묶음으로 나눠 묶음마다 리뷰한다 — 그 밖에는 diff 하나가 묶음 하나다
+  const units = (promo?.batches ?? [{ diff: reviewDiff, note: null }]).map((u) => ({
+    ...u,
+    packed: packDiff(u.diff, MAX_DIFF_CHARS),
+  }));
+  const packed = {
+    text: units.map((u) => u.packed.text).join(""),
+    skipped: units.flatMap((u) => u.packed.skipped),
+  };
   log(
     `📏 ${effectiveMode === "incremental" ? `증분 ${range}` : "전체"} diff ${packed.text.length}자 · 파일 ${deltaFiles.size}개${packed.skipped.length ? ` (제외 ${packed.skipped.length})` : ""}`,
   );
@@ -702,19 +740,91 @@ async function reviewRound(c) {
   // 직전 라운드가 표식 없이 지적을 올렸으면 열린 지적을 전부 재확인한다 — 그 파일을 표식 시점으로 되돌리면
   // 증분에 안 잡혀 영영 재확인되지 않는다
   const recheckAll = effectiveMode === "full" || hasUnrecordedRound(reviews);
-  const candidates = threads.filter((t) => !t.closed && (recheckAll || deltaFiles.has(t.path)));
+  // test-gap 지적은 테스트 파일을 고쳐서 닫힌다 — 지적이 걸린 파일을 안 건드린 push라도, 이번에 바뀐
+  // 테스트가 있으면 재확인하고 그 테스트를 함께 싣는다(#170 · #175가 이 때문에 멈췄다)
+  const testPaths = [...(recheckAll ? prFiles : deltaFiles)].filter(isTestPath);
+  const isGap = (t) => /^test[-_]gap$/.test(t.category);
+  const candidates = threads.filter(
+    (t) => !t.closed && (recheckAll || deltaFiles.has(t.path) || (isGap(t) && testPaths.length > 0)),
+  );
   // 코드를 못 가져왔으면 재확인할 수 없다 — 그대로 검토 표식을 남기면 다음 증분이 그 파일을 안 건드리는 한
   // 고쳐진 지적이 다시는 재확인되지 않는다
   if (candidates.length && !tree) throw new Error("커밋을 가져오지 못해 열린 지적을 재확인할 수 없음");
-  const recheckBatches = candidates.length ? c.bodyBatches(candidates.map((t) => t.path)) : [];
+  const jobs = [];
+  const gapTargets = testPaths.length ? candidates.filter(isGap) : [];
+  /**
+   * test-gap 재확인 묶음 — 지적 파일은 묶음마다 고정으로 싣고, 바뀐 테스트는 남은 예산 안에서 여러 묶음으로
+   * 나눠 싣는다. 여러 지적 파일을 한꺼번에 볼 때는 테스트를 **전부** 실어야 하고(못 실으면 파일별로 다시),
+   * 파일별로 볼 때는 실을 수 있는 테스트만이라도 싣는다 — OPEN 판정은 아무것도 바꾸지 않으니 버릴 이유가
+   * 없다. 실린 테스트가 하나도 없으면 묻지 않는다(지적 파일 자체가 테스트면 그것이 곧 테스트다).
+   * 앞 묶음에서 닫히면 뒤 묶음은 묻지 않는다(아래 루프).
+   */
+  const gapJobs = (targets, { allowPartial = false } = {}) => {
+    const paths = [...new Set(targets.map((t) => t.path))];
+    const head = loadBodies(paths, MAX_FULL_CONTEXT_CHARS, { notes: false });
+    if (!paths.every((p) => head.loadedPaths.has(p))) return null;
+    const budget = MAX_FULL_CONTEXT_CHARS - head.text.length;
+    const out = [];
+    let rest = testPaths.filter((p) => !head.loadedPaths.has(p)); // 지적 파일이 곧 테스트면 이미 실렸다
+    if (!rest.length) return [{ batch: head, targets }];
+    while (rest.length) {
+      const b = loadBodies(rest, budget, { notes: false });
+      if (!b.loaded) {
+        if (!allowPartial) return null; // 남은 예산을 넘는 테스트가 있다 — 파일별로 다시
+        break;
+      }
+      out.push({
+        batch: {
+          text: `${head.text}\n\n${b.text}`,
+          loadedPaths: new Set([...head.loadedPaths, ...b.loadedPaths]),
+        },
+        targets,
+      });
+      rest = rest.filter((p) => !b.loadedPaths.has(p));
+    }
+    if (out.length) return out;
+    return paths.every(isTestPath) ? [{ batch: head, targets }] : null;
+  };
+  if (gapTargets.length) {
+    const gapPaths = [...new Set(gapTargets.map((t) => t.path))];
+    const all = gapPaths.length > 1 ? gapJobs(gapTargets) : null;
+    if (all) jobs.push(...all);
+    else
+      for (const path of gapPaths) {
+        jobs.push(
+          ...(gapJobs(
+            gapTargets.filter((t) => t.path === path),
+            { allowPartial: true },
+          ) || []),
+        );
+      }
+  }
+  const gapDone = new Set(jobs.flatMap((j) => j.targets));
+  const gapSet = new Set(gapTargets);
+  // 테스트와 함께 싣지 못한 test-gap 지적은 테스트 없이 묻지 않는다 — 전체 리뷰·미기록 라운드라도. 증분에서
+  // 지적 파일 자체가 바뀌었을 때만 그 파일로 본다(코드가 사라져 지적이 무의미해졌을 수 있다)
+  const plain = candidates.filter(
+    (t) =>
+      !gapDone.has(t) &&
+      (gapSet.has(t)
+        ? effectiveMode === "incremental" && deltaFiles.has(t.path)
+        : recheckAll || deltaFiles.has(t.path)),
+  );
+  const recheckBatches = plain.length ? c.bodyBatches(plain.map((t) => t.path)) : [];
   // 코드를 실은 파일의 지적만 재확인한다 — 크기 한도로 빠진 파일은 코드 없이 "고쳐짐"으로 닫힐 수 있다
-  const recheckable = candidates.filter((t) => recheckBatches.some((b) => b.loadedPaths.has(t.path)));
+  for (const batch of recheckBatches) {
+    const targets = plain.filter((t) => batch.loadedPaths.has(t.path));
+    if (targets.length) jobs.push({ batch, targets });
+  }
+  const recheckable = [...new Set(jobs.flatMap((j) => j.targets))];
   if (candidates.length > recheckable.length) {
     log(`🔄 코드를 싣지 못해 재확인에서 뺀 지적 ${candidates.length - recheckable.length}건 — 열어 둡니다`);
   }
   // push든 명령이든 고쳐진 것부터 닫고 시작한다(첫 라운드에는 대상이 없다)
-  for (const batch of recheckBatches) {
-    const targets = recheckable.filter((t) => batch.loadedPaths.has(t.path));
+  for (const { batch, targets: all } of jobs) {
+    // 앞 묶음에서 이미 닫힌 지적은 다시 묻지 않는다
+    const targets = all.filter((t) => !t.closed);
+    if (!targets.length) continue;
     const res = await gemini.ask(
       recheckPrompt({
         targets,
@@ -749,23 +859,27 @@ async function reviewRound(c) {
 
   // ── 리뷰 ──────────────────────────────────────────────────
   const open = threads.filter((t) => !t.closed);
-  // 심볼이 먼저, 테이블은 남는 예산으로 — 테이블은 "행의 의미가 바뀐" 변경을 잡는 보조 신호다
-  const lookups = [
-    ...changedSymbols(reviewDiff).map((name) => ({ name, label: name })),
-    ...changedTables(reviewDiff).map((name) => ({ name, label: `테이블 ${name}` })),
-  ];
-  let callSites = "";
-  if (tree && lookups.length) {
+  /**
+   * diff 밖 호출부 — 리뷰어가 보는 diff 기준으로 센다. 승격 묶음은 묶음마다: 다른 묶음의 파일을 "이미 diff에
+   * 있다"고 빼면 이 묶음의 리뷰어는 그 호출부를 어디서도 못 본다(#127 회귀), 예산도 묶음마다 따로.
+   */
+  const callSitesFor = (diff, inDiff) => {
+    // 심볼이 먼저, 테이블은 남는 예산으로 — 테이블은 "행의 의미가 바뀐" 변경을 잡는 보조 신호다
+    const lookups = [
+      ...changedSymbols(diff).map((name) => ({ name, label: name })),
+      ...changedTables(diff).map((name) => ({ name, label: `테이블 ${name}` })),
+    ];
+    if (!tree || !lookups.length) return "";
     const blocks = [];
     for (const { name, label } of lookups) {
       // 증분 라운드의 리뷰어는 이번에 바뀐 파일만 본다 — 그 밖의 PR 파일도 "바깥"으로 보여 줘야 한다
-      const block = callSiteBlock(name, repo.grep(name, tree), deltaFiles, { label });
+      const block = callSiteBlock(name, repo.grep(name, tree), inDiff, { label });
       if (!block) continue;
       if (blocks.join("\n\n").length + block.length > MAX_CALLSITE_CHARS) continue; // 큰 블록 하나가 뒤의 작은 것까지 막지 않게
       blocks.push(block);
     }
-    callSites = blocks.join("\n\n");
-  }
+    return blocks.join("\n\n");
+  };
 
   let review = { summary: "", findings: [], verdict: "COMMENT" };
   let unreviewed = false; // 실을 diff가 없어서가 아니라 너무 커서 못 봤다
@@ -778,29 +892,36 @@ async function reviewRound(c) {
     );
   let reviewModel = null;
   if (packed.text.trim()) {
-    const res = await gemini.ask(
-      reviewPrompt({
-        rules,
-        pr: { number: prNumber, title: pr.title, body: promo ? promo.note : pr.body },
-        mode: effectiveMode,
-        diff: packed.text,
-        skipped: packed.skipped,
-        callSites,
-        // 전체 리뷰에도 바뀐 파일 전문을 싣는다 — 훅만 보고는 "다른 경로가 이미 처리하나"를 알 수 없다
-        fileBodies:
-          effectiveMode === "incremental"
-            ? fileBodies([...deltaFiles])
-            : fileBodies([...prFiles], MAX_FULL_CONTEXT_CHARS),
-        openFindings: open,
-        range,
-      }),
-      REVIEW_SCHEMA,
-      effectiveMode === "incremental" ? "증분 리뷰" : "전체 리뷰",
-    );
-    if (!res.json) throw new Error(`모든 Gemini 모델 호출 실패. 마지막 오류: ${res.error}`);
-    review = res.json;
-    reviewModel = res.model;
-    gemini.prefer(res.model);
+    const got = [];
+    const todo = units.filter((u) => u.packed.text.trim());
+    for (const [i, u] of todo.entries()) {
+      // 묶음이 여럿이면 그 묶음의 파일 전문만 싣는다 — 모든 묶음에 전체를 실으면 한도를 넘는다
+      const unitFiles = todo.length > 1 ? diffFiles(u.diff) : prFiles;
+      const res = await gemini.ask(
+        reviewPrompt({
+          rules,
+          pr: { number: prNumber, title: pr.title, body: promo ? u.note : pr.body },
+          mode: effectiveMode,
+          diff: u.packed.text,
+          skipped: u.packed.skipped,
+          callSites: todo.length > 1 ? callSitesFor(u.diff, unitFiles) : callSitesFor(reviewDiff, deltaFiles),
+          // 전체 리뷰에도 바뀐 파일 전문을 싣는다 — 훅만 보고는 "다른 경로가 이미 처리하나"를 알 수 없다
+          fileBodies:
+            effectiveMode === "incremental"
+              ? fileBodies([...deltaFiles])
+              : fileBodies([...unitFiles], MAX_FULL_CONTEXT_CHARS),
+          openFindings: open,
+          range,
+        }),
+        REVIEW_SCHEMA,
+        `${effectiveMode === "incremental" ? "증분 리뷰" : "전체 리뷰"}${todo.length > 1 ? ` ${i + 1}/${todo.length}` : ""}`,
+      );
+      if (!res.json) throw new Error(`모든 Gemini 모델 호출 실패. 마지막 오류: ${res.error}`);
+      got.push(res.json);
+      reviewModel = res.model;
+      gemini.prefer(res.model);
+    }
+    review = mergeReviews(got);
   } else {
     if (packed.skipped.length) {
       unreviewed = true;
@@ -972,9 +1093,59 @@ async function reviewRound(c) {
     if (!r.ok) warn(`⚠️ 대체 코멘트도 실패(${r.status}) — 위 지적은 로그에만 남습니다.`);
   }
 
+  // 못 올린 차단 지적이 있으면 이 라운드를 "검토됨"으로 남기지 않는다 — 표식이 남으면 다음 push는 증분이라
+  // 그 지적을 다시 찾지 않고, 같은 커밋의 재실행은 status만 세어 success로 덮는다. 표식을 뺀 본문으로 고쳐
+  // 쓰면 다음 실행이 미기록 라운드로 보고 전체를 다시 본다.
+  if (lost.length) {
+    // 고쳐 쓰는 본문은 실제로 올라간 지적과, 곧 찍힐 status에 맞춘다 — 못 올린 지적을 "스레드로 달았다"고 하지 않게.
+    // 일부를 못 본 라운드·승격 PR(지적이 전부 파일 스레드)·비차단 지적의 실패도 마찬가지다.
+    const dropReviewed = blockingCount(lost, failOn) > 0;
+    const lostSet = new Set(lost);
+    const postedOnly = { ...placed, file: placed.file.filter((f) => !lostSet.has(f)) };
+    const fixedStatus = lostStatus(
+      finish(
+        computeStatus(
+          [
+            ...threads,
+            ...[...postedOnly.inline, ...postedOnly.file].map((f) => ({
+              severity: f.severity,
+              closed: false,
+            })),
+          ],
+          failOn,
+        ),
+      ),
+      lost,
+      failOn,
+    );
+    const id = (await postRes.json().catch(() => null))?.id;
+    const r = id
+      ? await post(
+          `/pulls/${prNumber}/reviews/${id}`,
+          {
+            body: renderBody({
+              ...renderArgs,
+              reviewed: renderArgs.reviewed && !dropReviewed,
+              status: fixedStatus,
+              placed: postedOnly,
+            }),
+          },
+          "PUT",
+        )
+      : null;
+    if (!r?.ok)
+      warn(
+        dropReviewed && renderArgs.reviewed
+          ? `⚠️ 리뷰 본문의 검토 표식을 빼지 못함(${r?.status ?? "id 없음"}) — 다음 실행은 /gemini review로`
+          : `⚠️ 리뷰 본문을 등록 결과에 맞춰 고쳐 쓰지 못함(${r?.status ?? "id 없음"})`,
+      );
+  }
+
   // 실제로 올라간 것으로 다시 센다 — 파일 스레드가 거절됐다면 그만큼 빠진다
   threads = await c.loadThreads();
-  const status = unreviewed && !promo ? projected : finish(computeStatus(threads, failOn));
+  // 스레드로 못 올린 차단 지적은 위 집계에서 빠진다 — 그것만으로 success가 되지 않게
+  const status =
+    unreviewed && !promo ? projected : lostStatus(finish(computeStatus(threads, failOn)), lost, failOn);
   await c.setStatus(status.state, status.description);
   log(
     `✅ 라운드 ${history.rounds + 1} 완료 — status ${status.state}: ${status.description} · ${usageLine(gemini.usage)}`,
@@ -1030,9 +1201,9 @@ async function promotionRound(c) {
   // 다시 볼 커밋의 diff를 하나씩 받는다 — 커밋 하나의 diff는 PR 전체보다 훨씬 작다.
   // 한도는 커밋 단위로 잰다: 커밋 diff를 통째로 싣거나 통째로 막는다. 파일 이름으로 되짚지 않으니
   // 공백·비ASCII 경로처럼 diff 헤더를 못 읽는 파일도 "못 본 커밋"에서 빠지지 않는다.
+  // 합쳐서 한도를 넘으면 묶음으로 나눠 묶음마다 리뷰한다 — 혼자 한도를 넘는 커밋만 막는다.
   const blockedList = [];
-  const parts = [];
-  let used = 0;
+  const fetched = [];
   for (const u of unreviewed) {
     const res = await gh(`/commits/${u.sha}`, { headers: { Accept: "application/vnd.github.v3.diff" } });
     if (!res.ok) {
@@ -1044,14 +1215,16 @@ async function promotionRound(c) {
     // 빈 커밋(--allow-empty·순변경 없는 merge)은 실을 것이 없다 — 줄바꿈만 붙여 가짜 청크를 만들지 않는다
     const diff = raw && !raw.endsWith("\n") ? `${raw}\n` : raw;
     const size = packDiff(diff, Number.POSITIVE_INFINITY).text.length; // lockfile·생성 문서는 세지 않는다
-    if (used + size > MAX_DIFF_CHARS) {
-      warn(`⚠️ 커밋 ${u.sha.slice(0, 7)} diff가 한도(${MAX_DIFF_CHARS}자)를 넘어 그 커밋은 막습니다`);
-      blockedList.push({ ...u, reason: "diff가 한도를 넘어 싣지 못함" });
-      continue;
-    }
-    used += size;
-    parts.push({ ...u, diff });
+    fetched.push({ ...u, diff, size });
   }
+  const { batches, blocked: tooBig } = batchCommits(fetched, MAX_DIFF_CHARS);
+  for (const { diff: _d, size: _s, ...u } of tooBig) {
+    warn(`⚠️ 커밋 ${u.sha.slice(0, 7)} diff 하나가 한도(${MAX_DIFF_CHARS}자)를 넘어 그 커밋은 막습니다`);
+    blockedList.push({ ...u, reason: "커밋 하나의 diff가 한도를 넘어 싣지 못함" });
+  }
+  const parts = batches.flat();
+  if (batches.length > 1)
+    log(`📦 다시 볼 커밋 ${parts.length}개를 묶음 ${batches.length}개로 나눠 리뷰합니다`);
   const blockedFor = () => blockedList;
   // 방어선: 그래도 리뷰 라운드에서 빠진 파일이 나오면 그만큼 못 본 것으로 센다 — success가 되지 않게
   const decorate = (s, skipped = []) =>
@@ -1064,15 +1237,26 @@ async function promotionRound(c) {
   let result;
   const reviewDiff = parts.map((p) => p.diff).join("");
   if (packDiff(reviewDiff, Number.POSITIVE_INFINITY).text.trim()) {
-    const note = [
-      `승격 PR(${pr.head?.ref || mainRef}→${pr.base.ref})입니다. 각 PR에서 AI 리뷰를 통과한 커밋은 뺐고, 아래 diff는 검토 이력이 없는 커밋 ${parts.length}개의 변경을 커밋 순서대로 이어 붙인 것입니다(같은 파일이 여러 번 나올 수 있습니다):`,
-      ...parts.map((p) => `- ${p.sha.slice(0, 7)} ${p.message.split("\n")[0]} — ${p.why}`),
-    ].join("\n");
+    const noteFor = (batch, i) =>
+      [
+        `승격 PR(${pr.head?.ref || mainRef}→${pr.base.ref})입니다. 각 PR에서 AI 리뷰를 통과한 커밋은 뺐고, 아래 diff는 검토 이력이 없는 커밋 ${batch.length}개의 변경을 커밋 순서대로 이어 붙인 것입니다(같은 파일이 여러 번 나올 수 있습니다):`,
+        ...(batches.length > 1
+          ? [
+              `(묶음 ${i + 1}/${batches.length} — 다시 볼 커밋 ${parts.length}개가 한도를 넘어 나눠 보냅니다. 다른 묶음의 커밋은 따로 리뷰하니, 여기 없는 커밋을 "못 봤다"고 적지 마세요.)`,
+            ]
+          : []),
+        ...batch.map((p) => `- ${p.sha.slice(0, 7)} ${p.message.split("\n")[0]} — ${p.why}`),
+      ].join("\n");
     result = await reviewRound({
       ...c,
       ...(await c.prepare()),
       mode: "full",
-      promo: { diff: reviewDiff, note, blockedFor, decorate },
+      promo: {
+        diff: reviewDiff,
+        batches: batches.map((b, i) => ({ diff: b.map((p) => p.diff).join(""), note: noteFor(b, i) })),
+        blockedFor,
+        decorate,
+      },
     });
   } else {
     // 모델을 부르지 않는다(실을 변경이 없다) — 남은 지적(이전 승격 라운드의 것)만 센다
