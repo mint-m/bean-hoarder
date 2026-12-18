@@ -151,15 +151,16 @@ export const isNoiseFile = (path) => NOISE_FILE_RE.test(path);
 /**
  * 지적 설명이 가리키는 다른 파일 — 리뷰 프롬프트는 diff 밖에서 깨지는 곳(호출부·같은 테이블을 읽는 파일)을
  * `파일:줄`로 description에 적게 한다. 작성자는 흔히 그 바깥 파일을 고치므로, 재확인·검증·대화는 지적이
- * 걸린 파일만이 아니라 이 파일들도 보고 싣는다(#170). 경로처럼 생긴 것만 고르고, 실제 파일인지는 부르는
- * 쪽이 트리로 가린다. 지적이 걸린 파일 자신과 URL은 뺀다.
+ * 걸린 파일만이 아니라 이 파일들도 보고 싣는다(#170). 설명은 한국어라 경로 뒤에 조사·마침표·가운뎃점·괄호가
+ * 바로 붙는다 — 끝은 "경로가 더 이어지지 않는 곳"으로만 본다. 실제 파일인지는 keep이 가리고, 상한은 걸러진
+ * 것에만 센다(가짜·상대 경로가 자리를 차지하지 않게). 지적이 걸린 파일 자신과 URL은 뺀다.
  */
-export function refPaths(text, self, max = 6) {
+export function refPaths(text, self, keep = () => true, max = 6) {
   const out = [];
-  const re = /(?<![\w/.:@-])((?:[\w@.-]+\/)+[\w.-]*[\w-]\.[A-Za-z][\w]{0,4})(?=[:\s`'",)\]]|$)/g;
+  const re = /(?<![\w/.:@-])((?:[\w@.-]+\/)+[\w.-]*[\w-]\.[A-Za-z]\w{0,4})(?![\w/-]|\.[A-Za-z])/g;
   for (const m of String(text || "").matchAll(re)) {
     const p = m[1].replace(/^\.\//, "");
-    if (p === self || p.startsWith("//") || out.includes(p)) continue;
+    if (p === self || p.startsWith("../") || out.includes(p) || !keep(p)) continue;
     out.push(p);
     if (out.length >= max) break;
   }

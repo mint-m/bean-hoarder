@@ -624,7 +624,7 @@ function fakeGitHub({ headSha = SHA1, diff = PR_DIFF, base } = {}) {
         title: "fix: 인증",
         body: "설명",
         head: { sha: gh.headSha, ref: gh.headRef || (gh.base ? "main" : "fix/x") },
-        ...(gh.base ? { base: { ref: gh.base } } : {}),
+        ...(gh.base || gh.baseSha ? { base: { ref: gh.base, sha: gh.baseSha } } : {}),
         ...(gh.prCommitCount != null ? { commits: gh.prCommitCount } : {}),
       });
     }
@@ -795,7 +795,7 @@ const fakeRepo = (files) => ({
   grep: () => [],
 });
 
-function harness({ gh, gemini, repo, env = {} }) {
+function harness({ gh, gemini, repo, env = {}, sleep = async () => {} }) {
   const logs = [];
   return {
     logs,
@@ -811,7 +811,7 @@ function harness({ gh, gemini, repo, env = {} }) {
         },
         fetch: (url, init) => (url.includes("googleapis") ? gemini.handle(url, init) : gh.handle(url, init)),
         repo,
-        sleep: async () => {},
+        sleep,
         log: (...a) => logs.push(a.join(" ")),
         warn: (...a) => logs.push(a.join(" ")),
         rules: "규칙",
@@ -3147,5 +3147,178 @@ describe("#170 라운드 4 지적 — 바깥 파일을 가리킨 지적의 재�
     expect(r.mode).toBe("error");
     expect(gh2.statuses.at(-1)).toMatchObject({ state: "error" });
     expect(gh2.statuses.at(-1).description).toContain("실행 시간 한도");
+  });
+});
+
+describe("#180 라운드 1 지적 — 한국어 조사 뒤 경로, 검증 묶음, 지운 바깥 파일, 시간 한도", () => {
+  const SRC = "packages/api/src/lib/ratelimit.ts";
+  const OUT = "packages/api/src/routes/admin.ts";
+  const BASE = "b".repeat(40);
+  const diffOf = (f, line) =>
+    `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -1 +1,2 @@\n a\n+${line}\n`;
+  const threadOn = (id, description) => ({
+    id,
+    isResolved: false,
+    path: SRC,
+    line: 2,
+    comments: [
+      {
+        databaseId: Number(id.replace(/\D/g, "")),
+        body: renderFinding({
+          ...HIGH,
+          severity: "medium",
+          category: "correctness",
+          file: SRC,
+          line: 2,
+          description,
+        }),
+      },
+    ],
+  });
+
+  it("refPaths는 한국어 조사·마침표·가운뎃점·볼드·괄호가 붙은 경로도 고르고, 상한은 걸러진 것에만 센다", () => {
+    const AUTH = "packages/api/src/lib/auth.ts";
+    expect(refPaths(`${OUT}에서 집계가 깨진다`, SRC)).toEqual([OUT]);
+    expect(refPaths(`**${OUT}**의 쿼리와 ${AUTH}.`, SRC)).toEqual([OUT, AUTH]);
+    expect(refPaths(`${OUT}(43행)·${AUTH}`, SRC)).toEqual([OUT, AUTH]);
+    expect(refPaths("../lib/a.js 와 ./b/c.ts", SRC)).toEqual(["b/c.ts"]);
+    const fakes = Array.from({ length: 7 }, (_, i) => `x/fake${i}.ts`).join(" ");
+    expect(refPaths(`${fakes} ${OUT}`, SRC, (p) => p === OUT)).toEqual([OUT]);
+  });
+
+  it("바깥 파일을 가리킨 지적은 그 파일과 한 묶음으로 검증하고, 지적 없는 묶음으로 모델을 부르지 않는다", async () => {
+    const PLAIN = "packages/api/src/lib/other.ts";
+    const gh = fakeGitHub({ diff: diffOf(SRC, "srcMarker") + diffOf(PLAIN, "plainMarker") });
+    const repo = fakeRepo({
+      [SHA1]: {
+        [SRC]: `a\nsrcMarker\n${"s".repeat(80_000)}`,
+        [PLAIN]: `a\nplainMarker\n${"p".repeat(30_000)}`,
+        [OUT]: `a\noutMarker\n${"o".repeat(130_000)}`,
+      },
+    });
+    const gemini = fakeGemini({
+      review: [
+        {
+          summary: "s",
+          findings: [
+            { ...HIGH, file: PLAIN, line: 2, description: "다른 결함" },
+            { ...HIGH, file: SRC, line: 2, description: `${OUT}에서 집계가 깨진다` },
+          ],
+          verdict: "REQUEST_CHANGES",
+        },
+      ],
+      verify: [
+        { checks: [{ index: 0, verdict: "CONFIRMED", reason: "r" }] },
+        { checks: [{ index: 0, verdict: "CONFIRMED", reason: "r" }] },
+      ],
+    });
+    await harness({ gh, gemini, repo }).go({ EVENT_NAME: "issue_comment", REVIEW_COMMAND: "review" });
+
+    const verifies = gemini.prompts.filter((_, i) => gemini.calls[i] === "verify");
+    expect(verifies).toHaveLength(2);
+    const withSrc = verifies.find((v) => v.includes("srcMarker"));
+    expect(withSrc).toContain("outMarker");
+  });
+
+  it("이 PR이 지운 바깥 파일을 가리킨 지적도 재확인하고, 지워졌다고 싣는다", async () => {
+    const gh = fakeGitHub({ headSha: SHA2 });
+    gh.baseSha = BASE;
+    gh.reviews.push({ body: REVIEWED_TAG(SHA1) });
+    gh.threads.push(threadOn("TD91", `${OUT}의 집계가 깨진다`));
+    const repo = fakeRepo({
+      [BASE]: { [OUT]: "a\nold\n" },
+      [SHA1]: {},
+      [SHA2]: { [SRC]: "a\nsrcMarker\n" },
+      delta: `diff --git a/${OUT} b/${OUT}\ndeleted file mode 100644\n--- a/${OUT}\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-old\n`,
+    });
+    const gemini = fakeGemini({
+      recheck: [{ checks: [{ index: 0, status: "FIXED", reason: "admin.ts 삭제" }] }],
+      review: [{ summary: "s", findings: [], verdict: "APPROVE" }],
+    });
+    const r = await harness({ gh, gemini, repo }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "synchronize",
+    });
+
+    expect(gemini.calls[0]).toBe("recheck");
+    expect(gemini.prompts[0]).toContain(`### ${OUT}\n(이 커밋에 없음`);
+    expect(r.fixed).toBe(1);
+  });
+
+  it("지적별로 실을 때 이번에 바뀐 바깥 파일을 안 바뀐 큰 바깥 파일보다 먼저 싣는다", async () => {
+    const UNCHANGED = "packages/api/src/lib/big.ts";
+    const FIXED = "packages/api/src/routes/fixed.ts";
+    const gh = fakeGitHub({ headSha: SHA2 });
+    gh.reviews.push({ body: REVIEWED_TAG(SHA1) });
+    gh.threads.push(threadOn("TF92", `${UNCHANGED}와 ${FIXED}가 깨진다`));
+    const repo = fakeRepo({
+      [SHA1]: {},
+      [SHA2]: {
+        [SRC]: `a\n${"s".repeat(100_000)}`,
+        [UNCHANGED]: `a\n${"u".repeat(180_000)}`,
+        [FIXED]: `a\nfixedMarker\n${"f".repeat(100_000)}`,
+      },
+      delta: diffOf(FIXED, "fixedMarker"),
+    });
+    const gemini = fakeGemini({
+      recheck: [{ checks: [{ index: 0, status: "FIXED", reason: "fixed.ts 2행" }] }],
+      review: [{ summary: "s", findings: [], verdict: "APPROVE" }],
+    });
+    await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "synchronize" });
+
+    expect(gemini.calls[0]).toBe("recheck");
+    expect(gemini.prompts[0]).toContain("fixedMarker");
+  });
+
+  it("응답 없이 시간 한도에 걸린 모델은 다시 묻지 않고 다음 후보로 넘어가고, 모델 목록 조회에도 한도를 건다", async () => {
+    const gh = fakeGitHub();
+    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "CODE" } });
+    const gemini = fakeGemini(
+      { review: [{ summary: "s", findings: [], verdict: "APPROVE" }] },
+      { models: ["gemini-4-neon", "gemini-3.8-flash"] },
+    );
+    const asked = [];
+    let listSignal;
+    const handle = gemini.handle;
+    gemini.handle = (url, init) => {
+      if (url.endsWith("/models")) {
+        listSignal = init.signal;
+        return handle(url, init);
+      }
+      asked.push(url.match(/models\/([^:]+):/)[1]);
+      if (asked.length === 1) throw Object.assign(new Error("signal timed out"), { name: "TimeoutError" });
+      return handle(url, init);
+    };
+    const r = await harness({ gh, gemini, repo }).go({
+      EVENT_NAME: "issue_comment",
+      REVIEW_COMMAND: "review",
+    });
+
+    expect(listSignal).toBeInstanceOf(AbortSignal);
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).not.toBe(asked[0]);
+    expect(r.status.state).toBe("success");
+  });
+
+  it("다시 묻기 전 대기가 실행 한도를 넘기면 잠들지 않고 바로 error로 끝낸다", async () => {
+    const gh = fakeGitHub();
+    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "CODE" } });
+    const gemini = fakeGemini({ review: [{ summary: "s", findings: [], verdict: "APPROVE" }] });
+    gemini.handle = async (url) =>
+      url.endsWith("/models")
+        ? { ok: true, json: async () => ({ models: [] }) }
+        : { ok: false, status: 503, text: async () => "overloaded" };
+    const slept = [];
+    const r = await harness({
+      gh,
+      gemini,
+      repo,
+      env: { AI_REVIEW_BUDGET_MS: "3000" },
+      sleep: async (ms) => slept.push(ms),
+    }).go({ EVENT_NAME: "issue_comment", REVIEW_COMMAND: "review" });
+
+    expect(slept).toEqual([]);
+    expect(r.mode).toBe("error");
+    expect(gh.statuses.at(-1).description).toContain("실행 시간 한도");
   });
 });
