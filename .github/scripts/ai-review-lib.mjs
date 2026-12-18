@@ -322,11 +322,14 @@ export const numbered = (text) =>
  *    다시 읽는 낭비 때문에 push 트리거를 아예 꺼 버렸고, 그래서 고친 뒤 아무도 다시 보지 않았다.
  *  - discuss: 지적 스레드에 답글이 달렸다 → 그 스레드 하나만 놓고 수긍·하향·유지를 정한다.
  */
-export function decideMode({ eventName, action, command, lastReviewedSha, headSha }) {
+export function decideMode({ eventName, action, command, lastReviewedSha, headSha, unrecorded = false }) {
   if (eventName === "pull_request_review_comment") return "discuss";
   if (eventName === "issue_comment") return command === "status" ? "status" : "full";
   if (action === "synchronize" && lastReviewedSha && lastReviewedSha !== headSha) return "incremental";
-  if (action === "synchronize" && lastReviewedSha === headSha) return "status"; // 같은 커밋 재실행
+  // 같은 커밋 재실행 — 단, 그 표식 뒤에 표식 없는 라운드가 있었으면(일부 미검토) status만 다시 세지 않고
+  // 다시 본다. 표식 커밋으로 force-push해 돌아오면 그 라운드의 지적이 재확인 없이 남고, 일부 미검토 error가
+  // 열린 지적만 센 success로 덮인다(hasUnrecordedRound)
+  if (action === "synchronize" && lastReviewedSha === headSha) return unrecorded ? "full" : "status";
   return "full";
 }
 

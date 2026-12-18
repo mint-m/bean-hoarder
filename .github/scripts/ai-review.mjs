@@ -323,6 +323,7 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
       action: env.EVENT_ACTION,
       lastReviewedSha: history.lastReviewedSha,
       headSha,
+      unrecorded: hasUnrecordedRound(reviews),
     });
     log(
       !threadEvent

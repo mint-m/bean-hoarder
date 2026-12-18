@@ -293,6 +293,16 @@ describe("라운드 판정", () => {
     expect(
       decideMode({ eventName: "pull_request", action: "synchronize", lastReviewedSha: SHA2, headSha: SHA2 }),
     ).toBe("status");
+    // 표식 뒤에 표식 없는 라운드가 있었으면 같은 커밋이라도 다시 본다
+    expect(
+      decideMode({
+        eventName: "pull_request",
+        action: "synchronize",
+        lastReviewedSha: SHA2,
+        headSha: SHA2,
+        unrecorded: true,
+      }),
+    ).toBe("full");
     expect(decideMode({ eventName: "issue_comment", lastReviewedSha: SHA1, headSha: SHA2 })).toBe("full");
     expect(decideMode({ eventName: "issue_comment", command: "status", headSha: SHA2 })).toBe("status");
     expect(decideMode({ eventName: "issue_comment", command: "review", headSha: SHA2 })).toBe("full");
@@ -1584,6 +1594,38 @@ describe("견고성", () => {
     expect(r).toMatchObject({ decision: "CONCEDE", status: { state: "error" } });
     expect(gh.threads[0].isResolved).toBe(true);
     expect(gh.statuses.at(-1)).toMatchObject({ state: "error", sha: SHA1 });
+  });
+
+  it("표식 없는 라운드 뒤 표식 커밋으로 force-push해 돌아오면 status만 세지 않고 다시 보며 그 지적을 재확인한다", async () => {
+    const gh = fakeGitHub({ headSha: SHA1 });
+    gh.reviews.push({ body: REVIEWED_TAG(SHA1) }, { body: "<!-- ai-pr-review-bot -->\n### 일부 미검토" });
+    gh.threads.push({
+      id: "T1",
+      isResolved: false,
+      path: HIGH.file,
+      line: 11,
+      comments: [{ databaseId: 1, body: renderFinding(HIGH) }],
+    });
+    // 일부 미검토 라운드가 찍은 error — 열린 지적만 세어 success로 덮으면 안 된다
+    gh.statuses.push({
+      sha: SHA1,
+      context: "AI Review",
+      state: "error",
+      description: "일부 파일 미검토(1개) — x",
+    });
+    const gemini = fakeGemini({
+      recheck: [{ checks: [{ index: 0, status: "FIXED", reason: "SHA1에는 그 코드가 없다" }] }],
+      review: [{ summary: "s", checklist: [], findings: [], verdict: "APPROVE" }],
+    });
+    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "a\nb\n" } });
+    const r = await harness({ gh, gemini, repo }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "synchronize",
+    });
+    expect(r).toMatchObject({ mode: "full", fixed: 1, status: { state: "success" } });
+    expect(gemini.calls).toEqual(["recheck", "review"]);
+    expect(gh.threads[0].isResolved).toBe(true);
+    expect(gh.reviews.at(-1).body).toContain(REVIEWED_TAG(SHA1));
   });
 
   it("직전 라운드가 표식 없이 지적을 올렸으면 증분이 그 파일을 안 건드려도 재확인한다", async () => {
