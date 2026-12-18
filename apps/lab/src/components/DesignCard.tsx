@@ -138,12 +138,10 @@ export default function DesignCard(p: Props) {
     logoStateCls = "none";
   }
 
-  // 프리뷰 아래 접힌 아코디언 — 라벨 옵션은 매번 만지는 게 아니라 "결과물을 조정할 때"만 편다.
+  // 인쇄 화면의 "라벨 도안 바꾸기"(접힘) 안에 놓인다 — 매번 만지는 게 아니라 "결과물을 조정할 때"만 편다.
   // 인쇄 색상·글자 크기 조정·로고는 실험·개발자 기능이 켜졌을 때만 노출한다.
   return (
-    <details className="card acc">
-      <summary>{p.devMode ? "라벨 옵션 — 표시 정보 · 실험 기능" : "라벨 옵션 — 표시 정보"}</summary>
-
+    <>
       <p className="hint opt-label">부제목 줄 — 값이 있는 항목만 고를 수 있습니다</p>
       <div className="toggles">
         {SUB_POOL.map(([key, label]) => (
@@ -355,7 +353,7 @@ export default function DesignCard(p: Props) {
           </div>
         </details>
       )}
-    </details>
+    </>
   );
 }
 

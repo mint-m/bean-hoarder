@@ -103,7 +103,7 @@ export function headTooNarrow(across: number, printhead: number | undefined, dpi
 
 // ── 연결 (같은 페이지 안에서 재사용) ──────────────────────────
 // 연결·인쇄 상태는 모듈에 하나뿐이다(기기도 하나). 화면은 subscribe/getSnapshot으로 구독한다 —
-// 버튼이 QR 화면·라벨 화면에 따로 마운트돼도 같은 상태를 보고, 인쇄가 겹쳐 패킷이 섞이지 않게.
+// 인쇄 화면을 나갔다 들어와도 같은 연결 상태를 보고, 인쇄가 겹쳐 패킷이 섞이지 않게.
 let client: NiimbotAbstractClient | null = null;
 let clientTransport: Transport | null = null;
 let printing = false;

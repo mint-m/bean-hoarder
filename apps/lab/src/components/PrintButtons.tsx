@@ -1,4 +1,4 @@
-// Niimbot 직접 인쇄 버튼 — QR 화면과 라벨 화면이 함께 쓴다(인쇄까지 가는 길을 줄이려고 두 곳에 둔다).
+// Niimbot 직접 인쇄 버튼 — 인쇄 화면(PrintPanel)의 주 버튼.
 // 설정 없이 한 번 누르면 끝나게 둔다(흑백·용지·농도는 lib/niimbot이 정한다).
 import { type LabelDesign, SIZE_SPECS } from "@bnhd/label";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -21,9 +21,8 @@ interface Props {
   /** 인쇄할 라벨 디자인 — 마지막으로 저장된 사이즈·옵션 그대로 */
   design: LabelDesign;
   logoDataUrl: string | null;
-  /** 아직 인쇄할 수 없는 상태(예: 소분 용량 미입력) — 버튼을 끄고, blockedReason이 있으면 보여 준다 */
+  /** 아직 인쇄할 수 없는 상태(예: 소분 용량 미입력) — 버튼을 끈다. 이유는 화면이 그 칸 옆에서 말한다 */
   blocked?: boolean;
-  blockedReason?: string;
 }
 
 /**
@@ -31,7 +30,7 @@ interface Props {
  * 연결 전에는 USB/블루투스 중 하나를 고르는 버튼, 연결 뒤에는 그 연결로 인쇄하는 버튼과 "연결 끊기".
  * 연결·인쇄 상태는 lib/niimbot의 모듈 상태를 구독한다 — 기기가 끊기거나 다른 화면에서 인쇄 중이면 여기도 바로 반영된다.
  */
-export default function PrintButtons({ row, design, logoDataUrl, blocked, blockedReason }: Props) {
+export default function PrintButtons({ row, design, logoDataUrl, blocked }: Props) {
   const support = printSupport();
   const printer = useSyncExternalStore(subscribePrinter, getPrinterSnapshot);
   const [status, setStatus] = useState<{ msg: string; cls: string }>({ msg: "", cls: "" });
@@ -157,7 +156,7 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked, blocke
         )}
       </div>
       <div role="status" className={`status-line ${blocked ? "" : status.cls}`}>
-        {blocked ? (blockedReason ?? "") : status.msg}
+        {blocked ? "" : status.msg}
       </div>
     </>
   );

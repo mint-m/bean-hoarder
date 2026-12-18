@@ -1,5 +1,5 @@
 // 내 원두 덱(/deck) 진입점 — 구 public/deck.html 인라인 스크립트의 이식.
-// 로그인한 사용자의 원두를 월렛 카드처럼 쌓아 보여주고, 카드 메뉴로 보관·삭제를 처리한다.
+// 로그인한 사용자의 원두를 월렛 카드처럼 쌓아 보여주고, 카드 메뉴로 인쇄·수정(랩을 연다)·보관·삭제를 처리한다.
 import { buildHeadline, type HeadlineRow } from "@bnhd/schema/headline";
 import { type Account, loadSession, migrateLegacyPin } from "@bnhd/session";
 import { enableCardFocus } from "./lib/deck-focus";
@@ -59,7 +59,7 @@ function renderDeck(beans: HeadlineRow[]): void {
   disposeCardFocus = enableCardFocus(deck);
 }
 
-// ── 카드 탭 시 뜨는 메뉴: 상세보기 · 숨기기(보관) · 삭제 ──
+// ── 카드 메뉴(⋯): 라벨 인쇄 · 상세보기 · 정보 수정 · 숨기기(보관) · 삭제 ──
 const sheetBackdrop = el("sheet-backdrop");
 const sheetTitle = el("sheet-title");
 let sheetKey: string | null = null;
@@ -144,7 +144,8 @@ for (const btn of sheetBackdrop.querySelectorAll<HTMLButtonElement>(".sheet-btn"
     closeSheet();
     if (!key) return;
     if (act === "detail") location.href = `/${key}`;
-    // 덱에서 바로 고칠 수 있게 랩을 편집 상태로 연다 — 예전엔 랩의 목록을 열어 찾아 들어가는 길뿐이었다
+    // 인쇄와 수정은 랩의 일이다 — 프린터 연결·라벨 설정·입력 폼이 모두 랩에 있어 그 원두로 랩을 연다(#141)
+    if (act === "print") location.href = `/lab/?print=${encodeURIComponent(key)}`;
     if (act === "edit") location.href = `/lab/?edit=${encodeURIComponent(key)}`;
     if (act === "archive") toggleArchive(key);
     if (act === "delete") deleteBeanFromDeck(key);

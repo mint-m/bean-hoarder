@@ -1,0 +1,123 @@
+// CSV 백업·복원 — 설정 서랍의 한 칸. 가끔 쓰는 안전장치라 등록·인쇄 동선에 두지 않는다.
+//
+// 서랍은 바깥을 누르면 닫힌다. 결과(추가·덮어쓰기·건너뜀)와 진행 중 여부는 닫았다 열어도 남아 있어야
+// 하므로 서랍(SettingsMenu)이 들고 여기로 내려준다. 진행 중에는 두 버튼을 잠가 요청이 겹치지 않게 한다.
+import type { Account } from "@bnhd/session";
+import { useRef } from "react";
+import { api } from "../lib/api";
+import { download } from "../lib/format";
+import type { StatusLine } from "../types";
+
+interface Props {
+  account: Account;
+  status: StatusLine;
+  setStatus: (s: StatusLine) => void;
+  busy: boolean;
+  setBusy: (b: boolean) => void;
+  /** 복원으로 원두가 바뀌었다 — 랩이 들고 있는 원두(중복 확인·추천)를 다시 읽게 한다 */
+  onImported: () => void;
+  onSessionExpired: () => void;
+}
+
+export default function BackupSettings({
+  account,
+  status,
+  setStatus,
+  busy,
+  setBusy,
+  onImported,
+  onSessionExpired,
+}: Props) {
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  async function locked(task: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await task();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function exportCsv() {
+    // CSV는 JSON이 아니라 파일이라 api() 래퍼를 쓰지 않는 유일한 인증 호출 — 실패도 401도 직접 본다
+    try {
+      const res = await fetch("/api/export.csv", { headers: { Authorization: `Bearer ${account.token}` } });
+      if (res.status === 401) return onSessionExpired();
+      if (!res.ok) return setStatus({ msg: "내보내기 실패", cls: "error" });
+      download(`bean_sheet_${account.usercode}.csv`, await res.blob());
+      setStatus({ msg: "CSV 백업 저장 완료", cls: "ok" });
+    } catch (_e) {
+      setStatus({ msg: "내보내기 실패 — 인터넷 연결을 확인해 주세요.", cls: "error" });
+    }
+  }
+
+  async function importCsvFile(file: File) {
+    const text = await file.text();
+    if (
+      !confirm(
+        "백업 CSV의 내용으로 복원합니다.\n같은 KEY가 이미 있으면 백업 내용으로 덮어씁니다. 계속할까요?",
+      )
+    )
+      return;
+    await locked(() => restore(text));
+  }
+
+  async function restore(text: string) {
+    setStatus({ msg: "복원 중…", cls: "ok" });
+    const { status: http, body } = await api<{
+      added: number;
+      updated: number;
+      skipped: { key: string; reason: string }[];
+      skippedTotal: number;
+    }>("/api/import", account.token, {
+      method: "POST",
+      headers: { "Content-Type": "text/csv;charset=utf-8" },
+      body: text,
+    });
+    if (http === 401) return onSessionExpired();
+    if (!body?.ok) return setStatus({ msg: body?.error || "복원 실패", cls: "error" });
+    let msg = `복원 완료 — 추가 ${body.added} · 덮어쓰기 ${body.updated}`;
+    if (body.skippedTotal) {
+      msg += ` · 건너뜀 ${body.skippedTotal}`;
+      const reasons = (body.skipped || [])
+        .slice(0, 3)
+        .map((s) => `${s.key}: ${s.reason}`)
+        .join(" / ");
+      if (reasons) msg += ` (${reasons}${body.skippedTotal > 3 ? " …" : ""})`;
+    }
+    setStatus({ msg, cls: "ok" });
+    onImported();
+  }
+
+  return (
+    <div className="settings-block">
+      <span className="settings-label">CSV 백업</span>
+      <div className="btnrow">
+        <button type="button" disabled={busy} onClick={() => locked(exportCsv)}>
+          백업 다운로드
+        </button>
+        <button type="button" disabled={busy} onClick={() => fileRef.current?.click()}>
+          백업 복원
+        </button>
+      </div>
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".csv,text/csv"
+        aria-label="복원할 CSV 파일"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) importCsvFile(file);
+        }}
+      />
+      <div role="status" className={`status-line ${status.cls}`}>
+        {status.msg}
+      </div>
+      <p className="hint">복원은 내 KEY만 반영되고, 같은 KEY는 덮어씁니다.</p>
+    </div>
+  );
+}

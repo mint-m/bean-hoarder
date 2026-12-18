@@ -68,7 +68,7 @@ const GROUPS = [
     extra: [
       {
         path: "dist/lab/",
-        desc: "랩(등록·QR 발급 화면) — apps/lab 빌드 산출물. gitignore이며 npm run build가 만든다.",
+        desc: "랩(등록·라벨 인쇄 화면) — apps/lab 빌드 산출물. gitignore이며 npm run build가 만든다.",
       },
     ],
   },
