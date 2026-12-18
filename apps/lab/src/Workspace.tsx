@@ -57,6 +57,8 @@ export interface LogoState {
   source: "server" | "manual" | null;
 }
 
+const STALE_MSG = "복원 뒤 원두를 다시 읽지 못했습니다 — 새로고침한 뒤 인쇄·수정하세요.";
+
 // 한 번에 한 맥락만 보여준다 — 입력하다가 인쇄가 같이 눈에 들어오면 무엇을 하던 중인지 흐려진다.
 type Stage = "input" | "print";
 
@@ -136,6 +138,13 @@ export default function Workspace({
   // 마지막으로 저장했거나 불러온 폼 — 지금 폼과 다르면 페이지를 떠날 때 붙잡는다
   const savedFormRef = useRef(form);
   /** 마지막으로 저장했거나 불러온 뒤 폼을 고쳤는지 */
+  // 복원 뒤 원두를 다시 읽지 못했다 — 화면의 값이 서버와 같은지 모르므로, 다시 읽거나 저장·새로 열 때까지 인쇄를 막는다
+  const [stale, setStaleState] = useState(false);
+  const staleRef = useRef(false);
+  function setStale(v: boolean) {
+    staleRef.current = v;
+    setStaleState(v);
+  }
   function isDirty(): boolean {
     const saved = savedFormRef.current;
     return (Object.keys(saved) as FormKey[]).some((k) => formRef.current[k] !== saved[k]);
@@ -165,6 +174,12 @@ export default function Workspace({
       if (next === "print" && (m !== "edit" || !key)) {
         history.replaceState({ bhStage: "input" }, "");
         setStage("input");
+        return;
+      }
+      if (next === "print" && staleRef.current) {
+        history.replaceState({ bhStage: "input" }, "");
+        setStage("input");
+        setStatus({ msg: STALE_MSG, cls: "error" });
         return;
       }
       if (next === "print" && isDirty()) {
@@ -452,6 +467,7 @@ export default function Workspace({
   // 옛 값이 인쇄되거나, 수정 저장이 방금 복원한 값을 덮어쓰지 않는다. 고치던 중이면 덮어쓰지 않고 알리기만 한다.
   // 복원이 일으킨 다시 읽기의 **응답**으로만 맞춘다 — 응답 전의 목록은 복원 전 값이다.
   const syncAfterRestore = (list: BeanPublicRow[]) => {
+    setStale(false);
     const { mode: m, confirmedKey: key } = openBean.current;
     if (m !== "edit" || !key) return;
     const row = list.find((b) => b.KEY === key);
@@ -486,11 +502,11 @@ export default function Workspace({
       if (!restored || list === undefined || listVersion.current !== beansVersion) return;
       if (list) syncAfterRestore(list);
       else if (openBean.current.mode === "edit") {
-        // 복원은 됐는데 다시 읽지 못했다 — 지금 화면은 복원 전 값일 수 있다
-        setStatus({
-          msg: "복원 뒤 원두를 다시 읽지 못했습니다 — 새로고침한 뒤 인쇄·수정하세요.",
-          cls: "error",
-        });
+        // 복원은 됐는데 다시 읽지 못했다 — 지금 화면은 복원 전 값일 수 있다. 인쇄 화면이었다면 입력으로 물린다.
+        setStale(true);
+        history.replaceState({ bhStage: "input" }, "");
+        setStage("input");
+        setStatus({ msg: STALE_MSG, cls: "error" });
       }
     });
   }, [refreshLogos, refreshList, beansVersion]);
@@ -595,6 +611,7 @@ export default function Workspace({
       setMode("edit");
       setConfirmedKey(body.key);
       savedFormRef.current = form;
+      setStale(false); // 방금 저장한 값이 서버의 값이다
       setStatus({
         msg: wasEdit ? `수정 저장 완료 — ${body.key}` : `등록 완료 — KEY ${body.key} 확정`,
         cls: "ok",
@@ -610,6 +627,7 @@ export default function Workspace({
     const next = emptyForm();
     setForm(next);
     savedFormRef.current = next;
+    setStale(false);
     setAutofillText("");
     setAutofillStatus({ msg: "", cls: "" });
     setLogo({ dataUrl: null, source: null });
@@ -679,6 +697,7 @@ export default function Workspace({
     const { next, retyped } = rowToForm(b);
     setForm(next);
     savedFormRef.current = next;
+    setStale(false);
     setLogo((cur) => (cur.source === "manual" ? { dataUrl: null, source: null } : cur)); // 저장된 로고 우선
     setMode("edit");
     setConfirmedKey(key);
@@ -893,6 +912,7 @@ export default function Workspace({
   // KEY가 없으면 인쇄 화면은 성립하지 않는다 (뒤로가기로 흘러들어온 경우 입력으로 되돌린다)
   const view: Stage = stage === "print" && !confirmedKey ? "input" : stage;
   const editDirty = mode === "edit" && isDirty();
+  const printBlocked = editDirty || (mode === "edit" && stale);
 
   if (deepLink) {
     return (
@@ -960,14 +980,20 @@ export default function Workspace({
                   {mode === "edit" && confirmedKey && (
                     <button
                       type="button"
-                      disabled={editDirty}
-                      title={editDirty ? "수정 저장을 누르면 인쇄 화면으로 넘어갑니다" : undefined}
+                      disabled={printBlocked}
+                      title={
+                        printBlocked && !stale ? "수정 저장을 누르면 인쇄 화면으로 넘어갑니다" : undefined
+                      }
                       onClick={() => {
                         setStatus({ msg: "", cls: "" }); // "수정 중입니다" 같은 입력 화면의 말을 인쇄 화면에 끌고 가지 않는다
                         goStage("print");
                       }}
                     >
-                      {editDirty ? "라벨 인쇄 — 먼저 수정 저장" : "라벨 인쇄 →"}
+                      {stale
+                        ? "라벨 인쇄 — 새로고침 필요"
+                        : editDirty
+                          ? "라벨 인쇄 — 먼저 수정 저장"
+                          : "라벨 인쇄 →"}
                     </button>
                   )}
                   <button type="button" onClick={startNew}>

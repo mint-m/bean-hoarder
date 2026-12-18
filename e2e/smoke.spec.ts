@@ -398,6 +398,62 @@ test("랩: 고치던 중에 CSV를 복원하면 입력을 지키고 알리며, �
   await expect(page.getByRole("button", { name: "라벨 인쇄 — 먼저 수정 저장" })).toBeDisabled();
 });
 
+// 복원은 됐는데 다시 읽지 못하면 화면이 복원 전 값일 수 있다 — 인쇄 화면에서 물리고, 다시 읽을 때까지 인쇄를 막는다.
+test("랩: 복원 뒤 원두를 다시 읽지 못하면 인쇄를 막고 새로고침을 안내한다", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  await page.goto("/lab/?print=TEST26-001");
+  await expect(page.locator(".print-stage")).toBeVisible();
+
+  await page.getByRole("button", { name: "설정" }).click();
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "백업 다운로드" }).click();
+  const file = await (await downloading).path();
+  await page.route("**/api/beans", (r) => r.abort());
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press("Escape");
+
+  await expect(page.locator(".print-stage")).toHaveCount(0);
+  await expect(page.getByText(/복원 뒤 원두를 다시 읽지 못했습니다/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "라벨 인쇄 — 새로고침 필요" })).toBeDisabled();
+});
+
+// 새 원두를 쓰는 중이면 인쇄 화면은 원래 없다 — 뒤로가기가 그 기록에 닿아도 말없이 입력에 머문다.
+test("랩: 새 원두를 쓰다 뒤로가기로 인쇄 기록에 닿으면 조용히 입력에 머문다", async ({ page }) => {
+  await login(page);
+  await page.goto("/lab/?print=TEST26-001");
+  await page.getByRole("button", { name: "새 원두 등록" }).click();
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  await page.getByPlaceholder("SEY", { exact: true }).fill("NEWBEAN");
+
+  await page.goBack();
+  await expect(page.locator(".print-stage")).toHaveCount(0);
+  await expect(page.getByPlaceholder("SEY", { exact: true })).toHaveValue("NEWBEAN");
+  await expect(page.getByText(/저장하지 않은 수정이 있어/)).toHaveCount(0);
+});
+
+// 앞으로가기로 인쇄 화면에 갈 때도 버튼과 같이 입력 화면의 문구(오류 포함)를 끌고 가지 않는다.
+test("랩: 앞으로가기로 인쇄 화면에 가면 입력 화면의 문구가 따라오지 않는다", async ({ page }) => {
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await page.getByRole("button", { name: "라벨 인쇄 →" }).click();
+  await expect(page.locator(".print-stage")).toBeVisible();
+  await page.goBack();
+
+  await page.locator(".step-head").first().click();
+  const roastery = page.getByPlaceholder("SEY", { exact: true });
+  const before = await roastery.inputValue();
+  await roastery.fill("");
+  await page.getByRole("button", { name: /^수정 저장/ }).click();
+  await expect(page.getByText(/필수 항목을 입력하세요/)).toBeVisible();
+  await roastery.fill(before);
+
+  await page.goForward();
+  await expect(page.locator(".print-stage")).toBeVisible();
+  await expect(page.getByText(/필수 항목을 입력하세요/)).toHaveCount(0);
+});
+
 // 목록 조회가 잠깐 실패했으면 새로고침이 곧 재시도여야 한다 — 덱에서 받은 주소를 지우지 않는다.
 test("랩: 원두를 불러오지 못하면 덱에서 받은 주소를 남겨 새로고침으로 다시 연다", async ({ page }) => {
   await login(page);
