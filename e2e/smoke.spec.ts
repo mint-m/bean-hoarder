@@ -452,6 +452,14 @@ test("랩: 복원 뒤 다시 읽기가 실패했다가 다음 복원에서 성�
   await expect(page.getByText(/복원 뒤 원두를 다시 읽지 못했습니다/)).toBeVisible();
 
   await page.unroute("**/api/beans");
+  let release = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route("**/api/beans", async (r) => {
+    await gate;
+    await r.continue();
+  });
   await page.getByRole("button", { name: "설정" }).click();
   // 첫 복원의 "복원 완료"가 서랍에 남아 있다 — 문구가 아니라 두 번째 복원의 응답을 기다린다
   const imported = page.waitForResponse(
@@ -460,6 +468,9 @@ test("랩: 복원 뒤 다시 읽기가 실패했다가 다음 복원에서 성�
   await page.getByLabel("복원할 CSV 파일").setInputFiles(file); // 같은 백업 — 이 원두의 값은 바뀌지 않는다
   await imported;
   await page.keyboard.press("Escape");
+  // 실패가 남아 있어도 지금은 다시 확인하는 중이다 — 덱으로 보내지 않고 확인 중이라고 말한다
+  await expect(page.getByRole("button", { name: "라벨 인쇄 — 복원한 값 확인 중" })).toBeDisabled();
+  release();
 
   await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
   await expect(page.getByText(/복원 뒤 원두를 다시 읽지 못했습니다/)).toHaveCount(0);
@@ -715,6 +726,77 @@ test("랩: 백업 파일을 읽지 못하면 알리고 다시 고를 수 있다"
   });
   await expect(page.getByText(/파일을 읽지 못했습니다/)).toBeVisible();
   await expect(page.getByRole("button", { name: "백업 복원" })).toBeEnabled();
+});
+
+// 백업 내려받기 응답이 로그아웃 뒤에 와도, 이전 계정의 파일을 내려받지 않는다.
+test("랩: 로그아웃 전에 누른 백업 다운로드가 늦게 끝나도 파일을 내려받지 않는다", async ({ page }) => {
+  await login(page);
+  let release = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  let answered = () => {};
+  const done = new Promise<void>((r) => {
+    answered = r;
+  });
+  await page.route("**/api/export.csv", async (r) => {
+    await gate;
+    // 서버로 넘기면 로그아웃으로 폐기된 세션이라 401이 된다 — 로그아웃 전에 서버가 이미 답한 상황을 만든다
+    await r.fulfill({ status: 200, contentType: "text/csv", body: "KEY\n" });
+    answered();
+  });
+  const downloads: string[] = [];
+  page.on("download", (d) => downloads.push(d.suggestedFilename()));
+  await page.getByRole("button", { name: "설정" }).click();
+  const sent = page.waitForRequest((r) => r.url().includes("/api/export.csv"));
+  await page.getByRole("button", { name: "백업 다운로드" }).click();
+  await sent;
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "로그아웃" }).click();
+  await expect(page.getByRole("button", { name: "이 브라우저에 로그인" })).toBeVisible();
+
+  release();
+  await done;
+  await page.waitForTimeout(500); // 버려야 할 내려받기가 돌 틈
+  expect(downloads, "로그아웃 뒤에 이전 계정의 백업을 내려받았다").toEqual([]);
+});
+
+// 큰 파일을 읽는 동안 로그아웃하면, 읽기가 끝나도 묻거나 이전 계정 토큰으로 복원을 보내지 않는다.
+test("랩: 로그아웃 전에 고른 백업 파일 읽기가 늦게 끝나도 복원하지 않는다", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as { finishRead?: () => void };
+    File.prototype.text = () =>
+      new Promise<string>((res) => {
+        w.finishRead = () => res("KEY\n");
+      });
+  });
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => {
+    dialogs.push(d.message());
+    d.accept();
+  });
+  const imports: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/api/import")) imports.push(r.url());
+  });
+  await login(page);
+  await page.getByRole("button", { name: "설정" }).click();
+  await page.getByLabel("복원할 CSV 파일").setInputFiles({
+    name: "b.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from("KEY\n"),
+  });
+  await page.waitForFunction(
+    () => typeof (window as unknown as { finishRead?: () => void }).finishRead === "function",
+  );
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "로그아웃" }).click();
+  await expect(page.getByRole("button", { name: "이 브라우저에 로그인" })).toBeVisible();
+
+  await page.evaluate(() => (window as unknown as { finishRead: () => void }).finishRead());
+  await page.waitForTimeout(500); // 버려야 할 확인 창·요청이 돌 틈
+  expect(dialogs, "로그인 화면 위에 복원 확인 창이 떴다").toEqual([]);
+  expect(imports, "이전 계정 토큰으로 복원을 보냈다").toEqual([]);
 });
 
 // 로그아웃하고 다시 로그인한 뒤에 이전 세션의 복원이 401로 끝나도, 새 세션을 로그아웃시키지 않는다.
