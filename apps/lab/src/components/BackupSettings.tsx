@@ -16,6 +16,8 @@ interface Props {
   setBusy: (b: boolean) => void;
   /** 복원으로 원두가 바뀌었다 — 랩이 들고 있는 원두(중복 확인·추천)를 다시 읽게 한다 */
   onImported: () => void;
+  /** 복원 요청을 보냈다(true)·끝났다(false) — 도는 동안 랩이 열어 둔 원두의 인쇄·저장을 막는다 */
+  onRestoring: (active: boolean) => void;
   onSessionExpired: () => void;
   /** 이 서랍이 아직 같은 계정의 것인가 — 늦게 끝난 읽기·내려받기가 다음 계정 화면에서 묻거나 보내지 않게 */
   isAlive: () => boolean;
@@ -28,17 +30,22 @@ export default function BackupSettings({
   busy,
   setBusy,
   onImported,
+  onRestoring,
   onSessionExpired,
   isAlive,
 }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
+  // busy는 다음 렌더에야 바뀐다 — 같은 틱에 두 번 눌리거나 파일 선택과 내려받기가 겹쳐도 하나만 돌게 ref로 잠근다
+  const running = useRef(false);
 
   async function locked(task: () => Promise<void>) {
-    if (busy) return;
+    if (running.current || busy) return;
+    running.current = true;
     setBusy(true);
     try {
       await task();
     } finally {
+      running.current = false;
       setBusy(false);
     }
   }
@@ -83,6 +90,7 @@ export default function BackupSettings({
 
   async function restore(text: string) {
     setStatus({ msg: "복원 중…", cls: "ok" });
+    onRestoring(true);
     const { status: http, body } = await api<{
       added: number;
       updated: number;
@@ -92,9 +100,14 @@ export default function BackupSettings({
       method: "POST",
       headers: { "Content-Type": "text/csv;charset=utf-8" },
       body: text,
-    });
+    }).finally(() => onRestoring(false));
     if (http === 401) return onSessionExpired();
-    if (!body?.ok) return setStatus({ msg: body?.error || "복원 실패", cls: "error" });
+    if (!body?.ok) {
+      setStatus({ msg: body?.error || "복원 실패", cls: "error" });
+      // 복원은 50개 단위로 나눠 쓰므로 실패해도 앞 묶음은 이미 덮어썼을 수 있다 — 열어 둔 원두를 다시 읽게 한다
+      onImported();
+      return;
+    }
     let msg = `복원 완료 — 추가 ${body.added} · 덮어쓰기 ${body.updated}`;
     if (body.skippedTotal) {
       msg += ` · 건너뜀 ${body.skippedTotal}`;

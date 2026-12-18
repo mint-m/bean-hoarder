@@ -34,6 +34,7 @@ function applyTheme(dark: boolean) {
 export default function SettingsMenu({
   account,
   onImported,
+  onRestoring,
   onSessionExpired,
   open,
   setOpen,
@@ -45,6 +46,7 @@ export default function SettingsMenu({
   /** 로그인한 계정 — 없으면 CSV 백업 칸을 내지 않는다 */
   account: Account | null;
   onImported: () => void;
+  onRestoring: (active: boolean) => void;
   onSessionExpired: () => void;
   open: boolean;
   setOpen: (v: boolean) => void;
@@ -181,6 +183,8 @@ export default function SettingsMenu({
               setBusy={setBackupBusy}
               setStatus={setBackupStatus}
               onImported={() => alive.current && onImported()}
+              // 끝났다는 알림은 서랍이 닫히거나 계정이 바뀐 뒤에도 보낸다 — 놓치면 랩의 잠금이 풀리지 않는다
+              onRestoring={(v) => (!v || alive.current) && onRestoring(v)}
               onSessionExpired={() => alive.current && onSessionExpired()}
               isAlive={() => alive.current}
             />
