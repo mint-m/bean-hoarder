@@ -57,7 +57,9 @@ export interface LogoState {
   source: "server" | "manual" | null;
 }
 
-const STALE_MSG = "복원 뒤 원두를 다시 읽지 못했습니다 — 새로고침한 뒤 인쇄·수정하세요.";
+// 새로고침하면 열어 둔 원두가 아니라 빈 등록 화면이 뜬다 — 원두는 덱에서 다시 연다
+const STALE_MSG = "복원 뒤 원두를 다시 읽지 못했습니다 — 덱에서 이 원두를 다시 열어 인쇄·수정하세요.";
+const SYNCING_MSG = "복원한 값을 확인하는 중입니다 — 잠시 뒤 다시 눌러 주세요.";
 
 // 한 번에 한 맥락만 보여준다 — 입력하다가 인쇄가 같이 눈에 들어오면 무엇을 하던 중인지 흐려진다.
 type Stage = "input" | "print";
@@ -145,6 +147,14 @@ export default function Workspace({
     staleRef.current = v;
     setStaleState(v);
   }
+  // 복원은 끝났지만 다시 읽기 응답이 아직 없다 — 화면은 복원 전 값이므로 응답이 올 때까지 인쇄·저장을 막는다.
+  // stale과 달리 인쇄 화면에서 쫓아내지 않는다(곧 풀린다).
+  const [syncing, setSyncingState] = useState(false);
+  const syncingRef = useRef(false);
+  function setSyncing(v: boolean) {
+    syncingRef.current = v;
+    setSyncingState(v);
+  }
   function isDirty(): boolean {
     const saved = savedFormRef.current;
     return (Object.keys(saved) as FormKey[]).some((k) => formRef.current[k] !== saved[k]);
@@ -174,6 +184,12 @@ export default function Workspace({
       if (next === "print" && (m !== "edit" || !key)) {
         history.replaceState({ bhStage: "input" }, "");
         setStage("input");
+        return;
+      }
+      if (next === "print" && syncingRef.current) {
+        history.replaceState({ bhStage: "input" }, "");
+        setStage("input");
+        setStatus({ msg: SYNCING_MSG, cls: "error" });
         return;
       }
       if (next === "print" && staleRef.current) {
@@ -467,6 +483,9 @@ export default function Workspace({
   // 옛 값이 인쇄되거나, 수정 저장이 방금 복원한 값을 덮어쓰지 않는다. 고치던 중이면 덮어쓰지 않고 알리기만 한다.
   // 복원이 일으킨 다시 읽기의 **응답**으로만 맞춘다 — 응답 전의 목록은 복원 전 값이다.
   const syncAfterRestore = (list: BeanPublicRow[]) => {
+    // 지난번 다시 읽기 실패나 확인 중 안내로 남긴 말은 이번 성공으로 틀린 말이 된다 — 아래에서 할 말이 없어도 지운다
+    const wasStale = staleRef.current;
+    setStatus((cur) => (wasStale || cur.msg === SYNCING_MSG ? { msg: "", cls: "" } : cur));
     setStale(false);
     const { mode: m, confirmedKey: key } = openBean.current;
     if (m !== "edit" || !key) return;
@@ -497,8 +516,11 @@ export default function Workspace({
     const restored = listVersion.current !== beansVersion;
     listVersion.current = beansVersion;
     refreshLogos();
+    if (restored && openBean.current.mode === "edit") setSyncing(true);
     refreshList().then((list) => {
-      // 더 새 다시 읽기(연달은 복원, 수정 저장)에 밀린 응답은 버린다 — 그쪽이 더 새 값을 반영한다
+      // 더 새 복원이 있으면 잠금은 그 복원의 응답이 푼다
+      if (restored && listVersion.current === beansVersion) setSyncing(false);
+      // 더 새 다시 읽기(연달은 복원, 새로 시작)에 밀린 응답은 버린다 — 그쪽이 더 새 값을 반영한다
       if (!restored || list === undefined || listVersion.current !== beansVersion) return;
       if (list) syncAfterRestore(list);
       else if (openBean.current.mode === "edit") {
@@ -592,6 +614,11 @@ export default function Workspace({
         return;
       }
     }
+    // 복원한 값이 아직 화면에 오지 않았다 — 지금 저장하면 복원 전 폼으로 방금 복원한 값을 덮어쓴다
+    if (mode === "edit" && syncingRef.current) {
+      setStatus({ msg: SYNCING_MSG, cls: "error" });
+      return;
+    }
     // 복원 뒤 다시 읽지 못했다면 이 폼은 복원 전 값일 수 있다 — 저장은 방금 복원한 서버 값을 덮어쓴다
     if (
       mode === "edit" &&
@@ -640,6 +667,7 @@ export default function Workspace({
     setForm(next);
     savedFormRef.current = next;
     setStale(false);
+    setSyncing(false); // 복원 확인 잠금은 지금 닫는 원두의 것이다 — 새 원두의 인쇄·저장까지 막지 않는다
     setAutofillText("");
     setAutofillStatus({ msg: "", cls: "" });
     setLogo({ dataUrl: null, source: null });
@@ -731,7 +759,9 @@ export default function Workspace({
       msg: `${key} 를 수정 중입니다.${r.retyped ? " 플레이버 노트 표기를 영문으로 맞췄습니다 — 저장하면 반영됩니다." : ""}`,
       cls: "ok",
     });
-    goStage("input");
+    // 기록을 쌓지 않는다 — 덱에서 넘어온 요청이라 지금 기록이 이미 입력 칸이고, 뒤로가기 한 번에 덱으로 돌아가야 한다
+    setStage("input");
+    window.scrollTo({ top: 0 });
   }
 
   // ── 자동 채우기 ─────────────────────────────────────────────
@@ -924,7 +954,7 @@ export default function Workspace({
   // KEY가 없으면 인쇄 화면은 성립하지 않는다 (뒤로가기로 흘러들어온 경우 입력으로 되돌린다)
   const view: Stage = stage === "print" && !confirmedKey ? "input" : stage;
   const editDirty = mode === "edit" && isDirty();
-  const printBlocked = editDirty || (mode === "edit" && stale);
+  const printBlocked = editDirty || (mode === "edit" && (stale || syncing));
 
   if (deepLink) {
     return (
@@ -994,18 +1024,22 @@ export default function Workspace({
                       type="button"
                       disabled={printBlocked}
                       title={
-                        printBlocked && !stale ? "수정 저장을 누르면 인쇄 화면으로 넘어갑니다" : undefined
+                        editDirty && !stale && !syncing
+                          ? "수정 저장을 누르면 인쇄 화면으로 넘어갑니다"
+                          : undefined
                       }
                       onClick={() => {
                         setStatus({ msg: "", cls: "" }); // "수정 중입니다" 같은 입력 화면의 말을 인쇄 화면에 끌고 가지 않는다
                         goStage("print");
                       }}
                     >
-                      {stale
-                        ? "라벨 인쇄 — 새로고침 필요"
-                        : editDirty
-                          ? "라벨 인쇄 — 먼저 수정 저장"
-                          : "라벨 인쇄 →"}
+                      {syncing
+                        ? "라벨 인쇄 — 복원한 값 확인 중"
+                        : stale
+                          ? "라벨 인쇄 — 덱에서 다시 열기"
+                          : editDirty
+                            ? "라벨 인쇄 — 먼저 수정 저장"
+                            : "라벨 인쇄 →"}
                     </button>
                   )}
                   <button type="button" onClick={startNew}>
@@ -1039,6 +1073,7 @@ export default function Workspace({
           setPrintPackDate={setPrintPackDate}
           onBack={() => goStage("input")}
           onNew={startNew}
+          syncing={syncing}
           qrExport={
             <QrExport
               key={confirmedKey}
