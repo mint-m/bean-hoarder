@@ -1209,6 +1209,24 @@ describe("수정 제안 (suggestion)", () => {
     expect(del).toContain("```suggestion\n```");
   });
 
+  it("검증이 지적 줄을 수정안 범위 밖으로 옮기면 버튼을 주지 않고 수정안은 참고로 남긴다", () => {
+    const fx = { ...base, line: 20, fix: { start_line: 20, end_line: 21, replacement: "x" } };
+    const { kept } = applyVerification(
+      [fx, fx, fx],
+      [
+        { index: 0, verdict: "CONFIRMED", fixOk: true, line: 22, reason: "" }, // 범위 밖으로
+        { index: 1, verdict: "CONFIRMED", fixOk: true, line: 21, reason: "" }, // 범위 안에서 옮김
+        { index: 2, verdict: "CONFIRMED", fixOk: true, reason: "" }, // 줄 그대로
+      ],
+    );
+    expect(kept.map((f) => f.fixOk)).toEqual([false, true, true]);
+    expect(kept[0].line).toBe(22);
+    expect(kept[0].fix?.replacement).toBe("x");
+    const added = new Map([[base.file, new Set([20, 21, 22])]]); // 세 줄 다 이 PR이 추가했어도
+    expect(suggestionAnchor(kept[0], added)).toBeNull();
+    expect(suggestionAnchor(kept[1], added)).toEqual({ start: 20, end: 21 });
+  });
+
   it("검증이 틀렸다고 한 수정안은 참고용으로도 싣지 않는다", () => {
     const fx = { ...base, fix: { start_line: 11, end_line: 11, replacement: "broken(" } };
     const { kept } = applyVerification(
