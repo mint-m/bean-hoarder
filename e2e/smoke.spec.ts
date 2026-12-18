@@ -462,6 +462,14 @@ test("랩: 복원 뒤 다시 읽지 못하면 앞으로가기도 막고, 저장�
   await page.getByRole("button", { name: /^수정 저장/ }).click();
   await expect(page.locator(".print-stage")).toBeVisible({ timeout: 15_000 });
   expect(puts.filter((u) => u.endsWith("/api/bean/TEST26-001"))).toHaveLength(1);
+  expect(
+    asked.filter((m) => m.includes("방금 복원한 값을")),
+    "거절한 뒤에도 다시 물었다",
+  ).toHaveLength(2);
+
+  // 인쇄 화면에서 입력으로 돌아와도 잠금이 풀려 있다
+  await page.getByRole("button", { name: "← 입력으로" }).click();
+  await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
 });
 
 // 새 원두를 쓰는 중이면 인쇄 화면은 원래 없다 — 뒤로가기가 그 기록에 닿아도 말없이 입력에 머문다.
