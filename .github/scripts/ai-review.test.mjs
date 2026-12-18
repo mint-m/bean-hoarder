@@ -561,6 +561,7 @@ function fakeGitHub({ headSha = SHA1, diff = PR_DIFF, base } = {}) {
   const gh = {
     headSha,
     base, // "deploy"면 승격 PR(main→deploy)
+    headRef: null, // 승격 PR의 head 브랜치 — 기본 main
     prCommitCount: null, // PR 객체의 commits — 목록을 다 읽었는지 대조한다
     prCommits: [], // 승격 PR의 커밋 [{ sha, commit: { message } }]
     commitPulls: {}, // 커밋 sha → 그 커밋을 들여온 PR들
@@ -617,7 +618,7 @@ function fakeGitHub({ headSha = SHA1, diff = PR_DIFF, base } = {}) {
       return json({
         title: "fix: 인증",
         body: "설명",
-        head: { sha: gh.headSha, ref: gh.base ? "main" : "fix/x" },
+        head: { sha: gh.headSha, ref: gh.headRef || (gh.base ? "main" : "fix/x") },
         ...(gh.base ? { base: { ref: gh.base } } : {}),
         ...(gh.prCommitCount != null ? { commits: gh.prCommitCount } : {}),
       });
@@ -2219,16 +2220,9 @@ describe("승격 PR (main→deploy)", () => {
     const gh = fakeGitHub({ base: "deploy" });
     gh.prCommits = commits.map((sha) => ({ sha, commit: { message: `커밋 ${sha.slice(0, 3)}\n\n본문` } }));
     gh.prCommitCount = commits.length;
-    gh.commitPulls = {
-      // 승격 PR 자신도 그 커밋을 담은 PR로 나온다 — 검토 이력으로 치면 안 된다
-      ...Object.fromEntries(
-        commits.map((sha) => [
-          sha,
-          [{ number: 7, merged_at: null, base: { ref: "deploy" }, head: { sha: SHA1 } }],
-        ]),
-      ),
-      ...pulls,
-    };
+    // 승격 PR 자신도 그 커밋을 담은 PR로 나온다 — 검토 이력으로 치면 안 된다(맨 앞에 둬 거르는지 본다)
+    const self = { number: 7, merged_at: null, base: { ref: "deploy" }, head: { sha: SHA1 } };
+    gh.commitPulls = Object.fromEntries(commits.map((sha) => [sha, [self, ...(pulls[sha] || [])]]));
     for (const [sha, state] of Object.entries(headStatus))
       gh.statuses.push({ sha, context: "AI Review", state, description: "-" });
     gh.commitDiffs = { [CA]: DIFF_A, [CB]: DIFF_B, [CC]: DIFF_C, ...diffs };
@@ -2317,7 +2311,7 @@ describe("승격 PR (main→deploy)", () => {
     expect(last.description).toMatch(/^승격 미검토 커밋\(1개\)/);
     expect(gh.reviews.at(-1).body).not.toContain(REVIEWED_TAG(SHA1)); // 다음 실행이 다시 본다
     const comment = gh.issueComments[0];
-    expect(comment.split("막은 커밋")[1]).toContain(CB.slice(0, 7));
+    expect(comment.split("#### 미검토라서 막은 커밋")[1]).toContain(CB.slice(0, 7));
   });
 
   it("커밋 diff를 받지 못하면 그 커밋은 막고 error — 못 본 커밋을 통과시키지 않는다", async () => {
@@ -2327,7 +2321,7 @@ describe("승격 PR (main→deploy)", () => {
 
     expect(gemini.calls).toEqual([]);
     expect(r.status.state).toBe("error");
-    expect(gh.issueComments[0].split("막은 커밋")[1]).toContain(CC.slice(0, 7));
+    expect(gh.issueComments[0].split("#### 미검토라서 막은 커밋")[1]).toContain(CC.slice(0, 7));
   });
 
   it("커밋 목록을 다 읽지 못하면 error — 빠진 커밋을 검토된 것으로 치지 않는다", async () => {
@@ -2364,5 +2358,138 @@ describe("승격 PR (main→deploy)", () => {
     const r = await h.go({ EVENT_NAME: "issue_comment", REVIEW_COMMAND: "status" });
     expect(r.status.state).toBe("error");
     expect(r.status.description).toMatch(/^승격 미검토 커밋\(1개\)/);
+  });
+
+  it("승격 PR의 지적은 줄 suggestion 없이 파일 스레드로 달고 차단 지적이면 failure", async () => {
+    const gh = promotion({ commits: [CC] });
+    const finding = {
+      file: "apps/web/src/c.js",
+      line: 2,
+      severity: "high",
+      category: "correctness",
+      description: "directC가 검증 없이 불린다",
+      suggestion: null,
+      fix: { start_line: 2, end_line: 2, replacement: "safeC()" },
+    };
+    const gemini = fakeGemini({
+      review: [{ summary: "s", checklist: [], findings: [finding], verdict: "REQUEST_CHANGES" }],
+      verify: [{ checks: [{ index: 0, verdict: "CONFIRMED", reason: "2행", fixOk: true }] }],
+    });
+    const r = await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+
+    expect(r).toMatchObject({ mode: "promotion", status: { state: "failure" } });
+    expect(gh.posted).toEqual([]); // 인라인(suggestion 버튼) 없음
+    expect(gh.threads.map((t) => [t.path, t.line])).toEqual([["apps/web/src/c.js", null]]);
+    expect(gh.threads[0].comments[0].body).not.toContain("```suggestion");
+    expect(gh.statuses.filter((s) => s.sha === SHA1).at(-1).state).toBe("failure");
+    expect(gh.issueComments[0]).toContain("❌ 미수렴");
+  });
+
+  it("같은 커밋에 여러 PR이 나오면 승격 PR 자신을 빼고 병합 커밋이 그 커밋인 PR을 고른다", async () => {
+    const other = { ...mergedPr(9, HEAD_B), merge_commit_sha: "9".repeat(40) }; // 그 커밋을 담았던 다른 PR
+    const owner = { ...mergedPr(11, HEAD_A), merge_commit_sha: CA };
+    const gh = promotion({
+      commits: [CA],
+      pulls: { [CA]: [other, owner] },
+      headStatus: { [HEAD_A]: "success", [HEAD_B]: "failure" },
+    });
+    const gemini = fakeGemini({});
+    const r = await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+
+    expect(r).toMatchObject({ status: { state: "success" }, reviewedPrs: [11] });
+    expect(gemini.calls).toEqual([]);
+  });
+
+  it("승격을 나눈 임시 브랜치(promote/part-1 → deploy)도 main에 병합된 PR 이력을 쓴다", async () => {
+    const gh = promotion({
+      commits: [CA],
+      pulls: { [CA]: [mergedPr(11, HEAD_A)] },
+      headStatus: { [HEAD_A]: "success" },
+    });
+    gh.headRef = "promote/part-1";
+    const gemini = fakeGemini({});
+    const r = await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+
+    expect(r).toMatchObject({ status: { state: "success" }, reviewedPrs: [11] });
+    expect(gemini.calls).toEqual([]);
+  });
+
+  it("빈 커밋 diff는 가짜 청크를 만들지 않고 모델도 부르지 않는다", async () => {
+    const gh = promotion({ commits: [CC], diffs: { [CC]: "" } });
+    const gemini = fakeGemini({});
+    const r = await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+
+    expect(gemini.calls).toEqual([]);
+    expect(r.status.state).toBe("success");
+    expect(gh.issueComments[0].split("#### 새로 본 커밋")[1]).toContain(CC.slice(0, 7));
+  });
+
+  it("공백이 든 경로의 큰 커밋도 막는다 — 파일 이름을 못 읽어도 success가 되지 않는다", async () => {
+    const file = "docs/my big.md";
+    const big = `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n+${"y".repeat(260_000)}\n`;
+    const gh = promotion({ commits: [CB, CC], diffs: { [CB]: big } });
+    const gemini = fakeGemini({
+      review: [{ summary: "s", checklist: [], findings: [], verdict: "APPROVE" }],
+    });
+    const r = await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+
+    expect(gemini.calls).toEqual(["review"]);
+    expect(gemini.prompts[0]).not.toContain("yyyy");
+    expect(r.status.state).toBe("error");
+    expect(gh.issueComments[0].split("#### 미검토라서 막은 커밋")[1]).toContain(CB.slice(0, 7));
+  });
+
+  it("못 본 커밋만 남아도 열린 차단 지적의 failure를 error로 내리지 않는다", async () => {
+    const big = commitDiff("apps/web/src/big.js", "y".repeat(260_000));
+    const gh = promotion({ commits: [CB], diffs: { [CB]: big } });
+    gh.threads.push({
+      id: "T1",
+      isResolved: false,
+      path: "apps/web/src/c.js",
+      line: null,
+      comments: [{ databaseId: 1, body: renderFinding({ ...HIGH, file: "apps/web/src/c.js" }) }],
+    });
+    const gemini = fakeGemini({});
+    const r = await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+
+    expect(gemini.calls).toEqual([]);
+    expect(r.status.state).toBe("failure");
+    expect(r.status.description).toMatch(/^승격 미검토 커밋\(1개\)/);
+  });
+
+  it("모두 검토된 승격 PR은 Gemini 키가 없어도, git fetch 없이 success", async () => {
+    const gh = promotion({
+      commits: [CA],
+      pulls: { [CA]: [mergedPr(11, HEAD_A)] },
+      headStatus: { [HEAD_A]: "success" },
+    });
+    const fetched = [];
+    const lazyRepo = {
+      ...repo,
+      fetch: (ref) => {
+        fetched.push(ref);
+        return repo.fetch(ref);
+      },
+    };
+    const gemini = fakeGemini({});
+    const r = await harness({ gh, gemini, repo: lazyRepo }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "opened",
+      GEMINI_API_KEY: "",
+    });
+
+    expect(r).toMatchObject({ mode: "promotion", status: { state: "success" } });
+    expect(fetched).toEqual([]);
+  });
+
+  it("다시 볼 커밋이 있는데 Gemini 키가 없으면 error", async () => {
+    const gh = promotion({ commits: [CC] });
+    const r = await harness({ gh, gemini: fakeGemini({}), repo }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "opened",
+      GEMINI_API_KEY: "",
+    });
+    expect(r.mode).toBe("error");
+    expect(gh.statuses.filter((s) => s.sha === SHA1).at(-1)).toMatchObject({ state: "error" });
   });
 });

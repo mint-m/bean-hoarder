@@ -155,7 +155,7 @@ export const isNoiseFile = (path) => NOISE_FILE_RE.test(path);
 export function packDiff(diff, maxChars) {
   const chunks = diff
     .split(/^diff --git /m)
-    .filter(Boolean)
+    .filter((chunk) => chunk.trim()) // 빈 diff·선두 공백이 "diff --git " 가짜 청크가 되지 않게
     .map((chunk) => `diff --git ${chunk}`);
   let text = "";
   const skipped = [];
@@ -562,7 +562,7 @@ const commitLine = (c, tail) =>
   `- \`${c.sha.slice(0, 7)}\` ${firstLine(c.message) || "(메시지 없음)"} — ${tail}`;
 
 /** 승격 PR의 요약 코멘트 — 무엇을 믿고 건너뛰었고, 무엇을 새로 봤고, 무엇을 못 봐서 막았는가 */
-export function renderPromotionComment({ headSha, status, reviewedPrs, fresh, blocked }) {
+export function renderPromotionComment({ headSha, status, reviewedPrs, fresh, blocked, skippedFiles = [] }) {
   const label = { failure: "❌ 미수렴", error: "⚠️ 미검토" }[status.state] || "✅ 수렴";
   const skipped = reviewedPrs.reduce((n, p) => n + p.commits.length, 0);
   const out = [
@@ -578,7 +578,8 @@ export function renderPromotionComment({ headSha, status, reviewedPrs, fresh, bl
     `\n#### 미검토라서 막은 커밋 — ${blocked.length}개`,
     ...(blocked.length ? blocked.map((c) => commitLine(c, `${c.why} · ${c.reason}`)) : ["- 없음"]),
   ];
-  if (blocked.length)
+  if (skippedFiles.length) out.push(`- 리뷰 중 한도로 빠진 파일: ${[...new Set(skippedFiles)].join(", ")}`);
+  if (blocked.length || skippedFiles.length)
     out.push(
       "\n> 막은 커밋이 있으면 status는 success가 되지 않습니다 — 그 커밋을 나눠 PR로 리뷰받거나 `/gemini review`로 다시 요청하세요.",
     );

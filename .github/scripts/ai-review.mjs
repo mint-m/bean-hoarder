@@ -356,91 +356,87 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
       return { mode, status };
     }
 
+    // 승격 PR은 각 PR에서 이미 리뷰한 커밋을 다시 보내지 않는다 — 증분·전체 구분 없이 커밋 이력부터 본다
+    const promotion = mode !== "discuss" && pr.base?.ref === (env.AI_REVIEW_PROMOTION_BASE || "deploy");
     const apiKey = env.GEMINI_API_KEY;
-    if (!apiKey) {
-      // 조용히 끝내지 않는다 — 예전엔 키 없는 Dependabot 실행이 "성공"으로 보여 리뷰한 줄 알았다
-      const why = "GEMINI 키 없음 — Dependabot PR이면 Dependabot secrets에 GEMINI_API_KEY_CI를 넣을 것";
-      log(`ℹ️ ${why}`);
-      if (mode !== "discuss") await setStatus("error", why);
+    // 조용히 끝내지 않는다 — 예전엔 키 없는 Dependabot 실행이 "성공"으로 보여 리뷰한 줄 알았다
+    const noKey = "GEMINI 키 없음 — Dependabot PR이면 Dependabot secrets에 GEMINI_API_KEY_CI를 넣을 것";
+    if (!apiKey && !promotion) {
+      log(`ℹ️ ${noKey}`);
+      if (mode !== "discuss") await setStatus("error", noKey);
       return { mode: "skipped" };
     }
 
-    const gemini = makeGemini({ env, fetch, apiKey, sleep, log, warn });
-    await gemini.init();
-
-    // 파일은 head 커밋에서 읽는다. merge ref에서 읽으면 base가 그 파일을 바꾼 경우 줄 번호가
-    // 인라인 코멘트의 좌표(head)와 어긋난다. sha로 못 받으면 PR ref로 — 그 사이 push로 다른 커밋이
-    // 오면 쓰지 않는다.
-    const tree = repo.fetch(headSha) || repo.fetch(`refs/pull/${prNumber}/head`) === headSha ? headSha : null;
-    if (!tree) warn("⚠️ head 커밋을 가져오지 못해 파일 전문·호출부 없이 진행합니다.");
     /**
-     * 파일 전문 묶음 — 넘치는 파일만 건너뛴다(앞의 큰 파일 하나가 뒤의 작은 파일까지 막지 않게).
-     * loaded는 실제로 실은 파일 수(삭제됐다는 사실도 센다) — 크기 한도 안내만 있는 묶음은 "코드 없음"이다.
+     * 모델과 PR 트리를 준비한다. 승격 PR은 다시 볼 커밋이 있을 때만 부른다 — 모두 검토된 승격 PR은 모델
+     * 목록 조회도 git fetch도 하지 않고, 키가 없어도 멈추지 않는다.
      */
-    const loadBodies = (paths, limit = MAX_FILE_CONTEXT_CHARS, { notes = true } = {}) => {
-      if (!tree) return { text: "", loaded: 0, loadedPaths: new Set(), oversize: new Set() };
-      const blocks = [];
-      let used = 0;
-      const loadedPaths = new Set();
-      const oversize = new Set(); // 혼자서도 한도를 넘는 파일
-      for (const p of paths) {
-        if (isNoiseFile(p)) continue;
-        const text = repo.show(tree, p);
-        const block = text
-          ? `### ${p}\n\`\`\`\n${numbered(text)}\n\`\`\``
-          : `### ${p}\n(이 커밋에 없음 — 삭제·이동됨)`;
-        // 넘치는 파일은 빼되 뺐다고 적는다 — 말없이 빠지면 모델이 "그 코드는 없다"고 읽는다
-        // 안내는 예산에 세지 않는다 — 세면 큰 파일 뒤의 한도에 꼭 맞는 파일이 안내 몇십 자에 밀려난다
-        if (used + block.length > limit) {
-          if (notes)
-            blocks.push(`### ${p}\n(크기 한도로 전문을 싣지 못함 — 이 파일에 대해서는 단정하지 말 것)`);
-          if (block.length > limit) oversize.add(p);
-          continue;
+    const prepare = async () => {
+      if (!apiKey) throw new Error(noKey);
+      const gemini = makeGemini({ env, fetch, apiKey, sleep, log, warn });
+      await gemini.init();
+
+      // 파일은 head 커밋에서 읽는다. merge ref에서 읽으면 base가 그 파일을 바꾼 경우 줄 번호가
+      // 인라인 코멘트의 좌표(head)와 어긋난다. sha로 못 받으면 PR ref로 — 그 사이 push로 다른 커밋이
+      // 오면 쓰지 않는다.
+      const tree =
+        repo.fetch(headSha) || repo.fetch(`refs/pull/${prNumber}/head`) === headSha ? headSha : null;
+      if (!tree) warn("⚠️ head 커밋을 가져오지 못해 파일 전문·호출부 없이 진행합니다.");
+      /**
+       * 파일 전문 묶음 — 넘치는 파일만 건너뛴다(앞의 큰 파일 하나가 뒤의 작은 파일까지 막지 않게).
+       * loaded는 실제로 실은 파일 수(삭제됐다는 사실도 센다) — 크기 한도 안내만 있는 묶음은 "코드 없음"이다.
+       */
+      const loadBodies = (paths, limit = MAX_FILE_CONTEXT_CHARS, { notes = true } = {}) => {
+        if (!tree) return { text: "", loaded: 0, loadedPaths: new Set(), oversize: new Set() };
+        const blocks = [];
+        let used = 0;
+        const loadedPaths = new Set();
+        const oversize = new Set(); // 혼자서도 한도를 넘는 파일
+        for (const p of paths) {
+          if (isNoiseFile(p)) continue;
+          const text = repo.show(tree, p);
+          const block = text
+            ? `### ${p}\n\`\`\`\n${numbered(text)}\n\`\`\``
+            : `### ${p}\n(이 커밋에 없음 — 삭제·이동됨)`;
+          // 넘치는 파일은 빼되 뺐다고 적는다 — 말없이 빠지면 모델이 "그 코드는 없다"고 읽는다
+          // 안내는 예산에 세지 않는다 — 세면 큰 파일 뒤의 한도에 꼭 맞는 파일이 안내 몇십 자에 밀려난다
+          if (used + block.length > limit) {
+            if (notes)
+              blocks.push(`### ${p}\n(크기 한도로 전문을 싣지 못함 — 이 파일에 대해서는 단정하지 말 것)`);
+            if (block.length > limit) oversize.add(p);
+            continue;
+          }
+          blocks.push(block);
+          used += block.length;
+          loadedPaths.add(p);
         }
-        blocks.push(block);
-        used += block.length;
-        loadedPaths.add(p);
-      }
-      return { text: blocks.join("\n\n"), loaded: loadedPaths.size, loadedPaths, oversize };
-    };
-    const fileBodies = (paths, limit) => loadBodies(paths, limit).text;
-    // 한도에 다 안 들어가는 파일 묶음은 여러 번에 나눠 싣는다 — 한 번에 몰면 뒤 파일이 말없이 빠져, 고친
-    // 지적이 재확인에서 영영 빠지거나 검증 없이 올라간다. 혼자서 한도를 넘는 파일만 끝내 못 싣는다.
-    const bodyBatches = (paths) => {
-      const batches = [];
-      let rest = [...new Set(paths.filter(Boolean))];
-      while (rest.length) {
-        // 묶음에는 다른 묶음 파일의 "못 실음" 안내를 넣지 않는다 — 실은 파일의 지적만 묻는다
-        const b = loadBodies(rest, MAX_FILE_CONTEXT_CHARS, { notes: false });
-        if (!b.loaded) break;
-        batches.push(b);
-        rest = rest.filter((p) => !b.loadedPaths.has(p) && !b.oversize.has(p));
-      }
-      return batches;
+        return { text: blocks.join("\n\n"), loaded: loadedPaths.size, loadedPaths, oversize };
+      };
+      const fileBodies = (paths, limit) => loadBodies(paths, limit).text;
+      // 한도에 다 안 들어가는 파일 묶음은 여러 번에 나눠 싣는다 — 한 번에 몰면 뒤 파일이 말없이 빠져, 고친
+      // 지적이 재확인에서 영영 빠지거나 검증 없이 올라간다. 혼자서 한도를 넘는 파일만 끝내 못 싣는다.
+      const bodyBatches = (paths) => {
+        const batches = [];
+        let rest = [...new Set(paths.filter(Boolean))];
+        while (rest.length) {
+          // 묶음에는 다른 묶음 파일의 "못 실음" 안내를 넣지 않는다 — 실은 파일의 지적만 묻는다
+          const b = loadBodies(rest, MAX_FILE_CONTEXT_CHARS, { notes: false });
+          if (!b.loaded) break;
+          batches.push(b);
+          rest = rest.filter((p) => !b.loadedPaths.has(p) && !b.oversize.has(p));
+        }
+        return batches;
+      };
+
+      return { tree, fileBodies, loadBodies, bodyBatches, gemini };
     };
 
-    const shared = {
-      env,
-      pr,
-      prNumber,
-      headSha,
-      rules,
-      now,
-      log,
-      warn,
-      repo,
-      tree,
-      fileBodies,
-      loadBodies,
-      bodyBatches,
-    };
+    const base = { env, pr, prNumber, headSha, rules, now, log, warn, repo };
     const io = { gh, ghJson, post, loadThreads, closeThread, setStatus, refreshStatus, statusAt, failOn };
-    if (mode === "discuss") return await discuss({ ...shared, ...io, gemini });
-    // 승격 PR은 각 PR에서 이미 리뷰한 커밋을 다시 보내지 않는다 — 증분·전체 구분 없이 커밋 이력부터 본다
-    if (pr.base?.ref === (env.AI_REVIEW_PROMOTION_BASE || "deploy")) {
-      return await promotionRound({ ...shared, ...io, gemini, reviews, history });
-    }
-    return await reviewRound({ ...shared, ...io, gemini, mode, reviews, history });
+    if (promotion) return await promotionRound({ ...base, ...io, prepare, reviews, history });
+    const ready = await prepare();
+    if (mode === "discuss") return await discuss({ ...base, ...io, ...ready });
+    return await reviewRound({ ...base, ...io, ...ready, mode, reviews, history });
   } catch (err) {
     const msg = (err?.message || String(err)).replace(/\r?\n/g, " ");
     // 리뷰 실패만 status error로 드러낸다 — PR에 보이고 에이전트도 읽는다. 대화·재계산(status)의 실패는
@@ -887,7 +883,8 @@ async function reviewRound(c) {
     [...threads, ...[...placed.inline, ...placed.file].map((f) => ({ severity: f.severity, closed: false }))],
     failOn,
   );
-  if (unreviewed) {
+  // 승격 PR은 못 본 커밋을 finish(promo.decorate)가 센다 — 여기서 덮으면 열린 차단 지적의 failure가 error로 내려간다
+  if (unreviewed && !promo) {
     projectedBase.state = "error";
     projectedBase.description = "diff가 커서 리뷰하지 못함 — PR을 나누거나 /gemini review";
   }
@@ -977,7 +974,7 @@ async function reviewRound(c) {
 
   // 실제로 올라간 것으로 다시 센다 — 파일 스레드가 거절됐다면 그만큼 빠진다
   threads = await c.loadThreads();
-  const status = unreviewed ? projected : finish(computeStatus(threads, failOn));
+  const status = unreviewed && !promo ? projected : finish(computeStatus(threads, failOn));
   await c.setStatus(status.state, status.description);
   log(
     `✅ 라운드 ${history.rounds + 1} 완료 — status ${status.state}: ${status.description} · ${usageLine(gemini.usage)}`,
@@ -998,7 +995,7 @@ async function reviewRound(c) {
  * 결과(검토가 끝난 PR·새로 본 커밋·막은 커밋)는 status 설명과 요약 코멘트 한 건에 남긴다.
  */
 async function promotionRound(c) {
-  const { env, pr, prNumber, headSha, log, warn, gh, post, gemini } = c;
+  const { env, pr, prNumber, headSha, log, warn, gh, post } = c;
   await c.setStatus("pending", "승격 PR — 커밋마다 리뷰 이력 확인 중");
 
   // pulls/commits는 250개까지만 준다 — 다 못 읽었으면 빠진 커밋을 검토된 것으로 칠 수 없다
@@ -1013,7 +1010,9 @@ async function promotionRound(c) {
   }
   const commits = raw.map((x) => ({ sha: x.sha, message: x.commit?.message || "" }));
 
-  const mainRef = pr.head?.ref;
+  // 검토 이력은 기본 브랜치에 병합된 PR에서 찾는다 — head 브랜치로 잡으면 승격을 나눈 임시 브랜치
+  // (promote/part-1 → deploy)에서 main에 병합된 PR 이력이 전부 무시된다
+  const mainRef = env.AI_REVIEW_PROMOTION_SOURCE || pr.base?.repo?.default_branch || "main";
   const prOf = new Map();
   const statusOf = new Map();
   for (const { sha } of commits) {
@@ -1028,61 +1027,75 @@ async function promotionRound(c) {
     `🚀 승격 PR — 커밋 ${commits.length}개 · 검토된 PR ${reviewedPrs.length}개 · 다시 볼 커밋 ${unreviewed.length}개`,
   );
 
-  // 다시 볼 커밋의 diff를 하나씩 받는다 — 커밋 하나의 diff는 PR 전체보다 훨씬 작다
-  const failed = [];
+  // 다시 볼 커밋의 diff를 하나씩 받는다 — 커밋 하나의 diff는 PR 전체보다 훨씬 작다.
+  // 한도는 커밋 단위로 잰다: 커밋 diff를 통째로 싣거나 통째로 막는다. 파일 이름으로 되짚지 않으니
+  // 공백·비ASCII 경로처럼 diff 헤더를 못 읽는 파일도 "못 본 커밋"에서 빠지지 않는다.
+  const blockedList = [];
   const parts = [];
+  let used = 0;
   for (const u of unreviewed) {
     const res = await gh(`/commits/${u.sha}`, { headers: { Accept: "application/vnd.github.v3.diff" } });
     if (!res.ok) {
       warn(`⚠️ 커밋 ${u.sha.slice(0, 7)} diff 조회 실패(${res.status}) — 그 커밋은 막습니다`);
-      failed.push({ ...u, reason: `diff 조회 실패(${res.status})` });
+      blockedList.push({ ...u, reason: `diff 조회 실패(${res.status})` });
       continue;
     }
-    const diff = await res.text();
-    parts.push({ ...u, diff: diff.endsWith("\n") ? diff : `${diff}\n`, files: diffFiles(diff) });
+    const raw = await res.text();
+    // 빈 커밋(--allow-empty·순변경 없는 merge)은 실을 것이 없다 — 줄바꿈만 붙여 가짜 청크를 만들지 않는다
+    const diff = raw && !raw.endsWith("\n") ? `${raw}\n` : raw;
+    const size = packDiff(diff, Number.POSITIVE_INFINITY).text.length; // lockfile·생성 문서는 세지 않는다
+    if (used + size > MAX_DIFF_CHARS) {
+      warn(`⚠️ 커밋 ${u.sha.slice(0, 7)} diff가 한도(${MAX_DIFF_CHARS}자)를 넘어 그 커밋은 막습니다`);
+      blockedList.push({ ...u, reason: "diff가 한도를 넘어 싣지 못함" });
+      continue;
+    }
+    used += size;
+    parts.push({ ...u, diff });
   }
-  // 한도로 빠진 파일을 건드린 커밋도 못 본 것이다 — 같은 파일의 다른 조각이 실렸어도 그 커밋 전체를 막는다
-  const blockedFor = (skipped) => [
-    ...failed,
-    ...parts
-      .filter((p) => [...p.files].some((f) => skipped.includes(f)))
-      .map((p) => ({ ...p, reason: "diff가 한도를 넘어 싣지 못함" })),
-  ];
-  const decorate = (s, skipped) => {
-    const blocked = blockedFor(skipped).length;
-    return promotionStatus(s, {
+  const blockedFor = () => blockedList;
+  // 방어선: 그래도 리뷰 라운드에서 빠진 파일이 나오면 그만큼 못 본 것으로 센다 — success가 되지 않게
+  const decorate = (s, skipped = []) =>
+    promotionStatus(s, {
       prs: reviewedPrs.length,
-      fresh: parts.length - (blocked - failed.length),
-      blocked,
+      fresh: parts.length,
+      blocked: blockedList.length + new Set(skipped).size,
     });
-  };
 
   let result;
-  if (parts.length) {
+  const reviewDiff = parts.map((p) => p.diff).join("");
+  if (packDiff(reviewDiff, Number.POSITIVE_INFINITY).text.trim()) {
     const note = [
-      `승격 PR(${mainRef}→${pr.base.ref})입니다. 각 PR에서 AI 리뷰를 통과한 커밋은 뺐고, 아래 diff는 검토 이력이 없는 커밋 ${parts.length}개의 변경을 커밋 순서대로 이어 붙인 것입니다(같은 파일이 여러 번 나올 수 있습니다):`,
+      `승격 PR(${pr.head?.ref || mainRef}→${pr.base.ref})입니다. 각 PR에서 AI 리뷰를 통과한 커밋은 뺐고, 아래 diff는 검토 이력이 없는 커밋 ${parts.length}개의 변경을 커밋 순서대로 이어 붙인 것입니다(같은 파일이 여러 번 나올 수 있습니다):`,
       ...parts.map((p) => `- ${p.sha.slice(0, 7)} ${p.message.split("\n")[0]} — ${p.why}`),
     ].join("\n");
     result = await reviewRound({
       ...c,
+      ...(await c.prepare()),
       mode: "full",
-      promo: { diff: parts.map((p) => p.diff).join(""), note, blockedFor, decorate },
+      promo: { diff: reviewDiff, note, blockedFor, decorate },
     });
   } else {
-    // 모델을 부르지 않는다 — 남은 지적(이전 승격 라운드의 것)만 센다
+    // 모델을 부르지 않는다(실을 변경이 없다) — 남은 지적(이전 승격 라운드의 것)만 센다
     if (env.TRIGGER_COMMENT_ID) {
       await post(`/issues/comments/${env.TRIGGER_COMMENT_ID}/reactions`, { content: "eyes" }).catch(() => {});
     }
-    const status = decorate(computeStatus(await c.loadThreads(), c.failOn), []);
+    const status = decorate(computeStatus(await c.loadThreads(), c.failOn));
     await c.setStatus(status.state, status.description);
-    result = { status, skipped: [], usage: gemini.usage };
+    result = { status, skipped: [] };
   }
 
-  const blocked = blockedFor(result.skipped || []);
-  const fresh = parts.filter((p) => !blocked.some((b) => b.sha === p.sha));
+  const blocked = blockedList;
+  const fresh = parts;
   await upsertPromotionComment(
     c,
-    renderPromotionComment({ headSha, status: result.status, reviewedPrs, fresh, blocked }),
+    renderPromotionComment({
+      headSha,
+      status: result.status,
+      reviewedPrs,
+      fresh,
+      blocked,
+      skippedFiles: result.skipped || [],
+    }),
   );
   log(`✅ 승격 PR — status ${result.status.state}: ${result.status.description}`);
   return {
