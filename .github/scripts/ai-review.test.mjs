@@ -1471,6 +1471,61 @@ describe("견고성", () => {
     expect(gh.statuses.at(-1).state).toBe("error");
   });
 
+  // 일부 파일만 실린 라운드 — 실린 파일만 보고 표식을 찍으면 다음 push부터 증분이라, 빠진 파일은
+  // PR이 끝날 때까지 아무도 안 본다(v1.5.0 승격 PR 리뷰가 지적)
+  const partialDiff = `${PR_DIFF}diff --git a/big.ts b/big.ts\n--- a/big.ts\n+++ b/big.ts\n@@ -1 +1 @@\n+${"y".repeat(260_000)}\n`;
+  const partialRound = async (findings) => {
+    const gh = fakeGitHub({ diff: partialDiff });
+    const gemini = fakeGemini({
+      review: [
+        { summary: "s", checklist: [], findings, verdict: findings.length ? "REQUEST_CHANGES" : "APPROVE" },
+      ],
+      verify: [{ checks: findings.map((_, index) => ({ index, verdict: "CONFIRMED", reason: "11행" })) }],
+    });
+    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "a\nb\n" } });
+    const r = await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+    return { gh, gemini, r };
+  };
+
+  it("일부 파일이 한도로 빠지면 실린 파일의 리뷰는 올리되 검토 표식 없이 error로 둔다", async () => {
+    const { gh, gemini, r } = await partialRound([]);
+    expect(gemini.calls).toEqual(["review"]);
+    expect(gemini.prompts[0]).toContain("auth.ts");
+    expect(r.status.state).toBe("error");
+    expect(r.status.description).toContain("일부 파일 미검토");
+    expect(gh.reviews).toHaveLength(1);
+    expect(gh.reviews[0].body).not.toContain("ai-reviewed:");
+    expect(gh.reviews[0].body).toContain("big.ts");
+    expect(gh.reviews[0].body).toContain("⚠️ 미검토");
+    expect(gh.reviews[0].body).not.toContain("✅ 수렴");
+    expect(gh.statuses.at(-1)).toMatchObject({ state: "error", sha: SHA1 });
+    // 다음 push는 이 커밋을 직전 검토 커밋으로 보지 않는다 — 증분으로 빠진 파일을 건너뛰지 않게
+    expect(roundHistory(gh.reviews.map((x) => ({ ...x, user: { login: "github-actions[bot]" } })))).toEqual({
+      lastReviewedSha: null,
+      rounds: 0,
+    });
+  });
+
+  it("일부 파일이 빠져도 차단 지적이 있으면 failure를 유지한다 — 그 지적을 resolve해도 success가 되지 않는다", async () => {
+    const { gh, r } = await partialRound([HIGH]);
+    expect(r.posted).toBe(1);
+    expect(r.status.state).toBe("failure");
+    expect(r.status.description).toContain("일부 파일 미검토");
+    expect(gh.reviews[0].body).not.toContain("ai-reviewed:");
+    expect(gh.statuses.at(-1).state).toBe("failure");
+
+    // 사람이 그 지적을 resolve하고 /gemini status — 같은 커밋의 빠진 파일은 여전히 안 봤다
+    gh.threads[0].isResolved = true;
+    const again = await harness({ gh, gemini: fakeGemini({}), repo: fakeRepo({}) }).go({
+      EVENT_NAME: "issue_comment",
+      REVIEW_COMMAND: "status",
+      GEMINI_API_KEY: "",
+    });
+    expect(again.status.state).toBe("error");
+    expect(gh.statuses.at(-1)).toMatchObject({ state: "error", sha: SHA1 });
+    expect(gh.statuses.at(-1).description).toContain("일부 파일 미검토");
+  });
+
   it("인라인이 422로 거절되면 줄 지적을 파일 스레드로 내리고, 그것도 실패하면 PR 코멘트로 남긴다", async () => {
     const gh = fakeGitHub();
     gh.rejectInline = true;

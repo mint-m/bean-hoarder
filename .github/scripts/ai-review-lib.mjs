@@ -457,6 +457,25 @@ export function computeStatus(threads, failOn = "medium") {
   };
 }
 
+/** 일부 파일을 못 본 라운드의 status 설명 머리 — 재계산이 이것을 보고 success로 덮지 않는다(140자에 잘리지 않게 맨 앞) */
+const PARTIAL_RE = /^일부 파일 미검토\((\d+)개\)/;
+
+/**
+ * diff 한도로 일부 파일이 빠진 라운드의 status. 실린 파일에 차단 지적이 있으면 failure를 유지하고,
+ * 없으면 success 대신 error — 빠진 파일은 아무도 안 봤으니 수렴이 아니다.
+ */
+export function partialStatus(status, skippedCount) {
+  const head = `일부 파일 미검토(${skippedCount}개)`;
+  if (status.state === "failure") return { state: "failure", description: `${head} · ${status.description}` };
+  return { state: "error", description: `${head} — PR을 나누거나 /gemini review · ${status.description}` };
+}
+
+/** 커밋에 남은 status 설명이 일부 파일을 못 본 라운드의 것이면 빠진 파일 수, 아니면 null */
+export function partialCount(description) {
+  const m = String(description || "").match(PARTIAL_RE);
+  return m ? Number(m[1]) : null;
+}
+
 // ── 수정 제안 ────────────────────────────────────────────────────
 
 /**
