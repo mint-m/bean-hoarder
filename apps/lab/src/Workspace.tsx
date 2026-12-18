@@ -18,6 +18,7 @@ import { effectiveLabelDesign, insertByPriority, loadDesign, saveDesign } from "
 import { findDuplicate } from "./lib/duplicate";
 import { capitalizeNoteSegments, dotToIso, isoOffset, isoToDot, withUnit } from "./lib/format";
 import { geminiExtract } from "./lib/gemini";
+import type { WriteGate } from "./lib/restoring";
 import { collectMyNotes, DEFAULT_PRINT_WEIGHT } from "./lib/suggest";
 import { type BeanPublicRow, emptyForm, type FormKey, type FormState, type StatusLine } from "./types";
 
@@ -60,6 +61,7 @@ export interface LogoState {
 // 새로고침하면 열어 둔 원두가 아니라 빈 등록 화면이 뜬다 — 원두는 덱에서 다시 연다
 const STALE_MSG = "복원 뒤 원두를 다시 읽지 못했습니다 — 덱에서 이 원두를 다시 열어 인쇄·수정하세요.";
 const SYNCING_MSG = "복원한 값을 확인하는 중입니다 — 잠시 뒤 다시 눌러 주세요.";
+const RESTORING_MSG = "CSV 복원이 도는 중입니다 — 복원이 끝나면 다시 눌러 주세요.";
 const missingMsg = (key: string | null) =>
   `${key} 가 원두 목록에 없습니다 — 지워졌을 수 있어 인쇄·저장을 막았습니다. 덱에서 다시 열거나 처음부터 시작하세요.`;
 type StaleReason = null | "reread" | "missing";
@@ -85,6 +87,7 @@ export default function Workspace({
   devMode = false,
   beansVersion,
   importing = false,
+  writeGate,
   onSessionExpired,
   onOpenSettings,
   onAiRemaining,
@@ -96,6 +99,8 @@ export default function Workspace({
   beansVersion: number;
   /** 설정 서랍의 CSV 복원 요청이 서버에서 원두를 덮어쓰는 중이다 — 끝날 때까지 열어 둔 원두의 인쇄·저장을 막는다 */
   importing?: boolean;
+  /** 같은 계정의 저장과 복원을 서로 배제한다 — 복원이 도는 동안에는 저장을 보내지 않는다 */
+  writeGate: WriteGate;
   onSessionExpired: () => void;
   onOpenSettings: () => void;
   /** 서버가 알려 준 오늘 남은 AI 대행 횟수 — 설정 서랍의 "오늘 N번 남음"이 같은 숫자를 보게 App에 올린다(#103) */
@@ -699,7 +704,12 @@ export default function Workspace({
     const wasEdit = mode === "edit";
     const sent = form; // 보낸 값 — 응답을 기다리는 동안 고친 칸은 저장되지 않았다
     const seq = openSeq.current;
-    const restoreVer = beansVersionRef.current;
+    // 저장과 복원은 서로 배제한다 — 서버에서 겹치면 어느 쪽이 나중에 썼는지 몰라 화면을 서버 값에 맞출 수 없다
+    const usercode = account.usercode;
+    if (!writeGate.tryBegin("save", usercode)) {
+      setStatus({ msg: RESTORING_MSG, cls: "error" });
+      return;
+    }
     setStatus({ msg: wasEdit ? "수정 저장 중…" : "등록 중…", cls: "ok" });
     setSaving(true);
     const { body } = await (wasEdit
@@ -713,7 +723,10 @@ export default function Workspace({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         })
-    ).finally(() => setSaving(false));
+    ).finally(() => {
+      setSaving(false);
+      writeGate.end("save", usercode);
+    });
     if (body?.ok && body.key) {
       const done = wasEdit ? `수정 저장 완료 — ${body.key}` : `등록 완료 — KEY ${body.key} 확정`;
       // 기다리는 동안 처음부터 시작했거나 다른 원두를 열었다 — 그 화면을 이 응답으로 바꾸지 않는다
@@ -724,21 +737,7 @@ export default function Workspace({
       }
       setMode("edit");
       setConfirmedKey(body.key);
-      openBean.current = { mode: "edit", confirmedKey: body.key }; // 아래 잠금·맞추기가 렌더 전에도 이 원두를 보게
       savedFormRef.current = sent;
-      // 기다리는 동안 복원이 시작됐거나 끝났다 — 서버에서 저장과 복원 중 어느 쪽이 나중에 썼는지 모른다.
-      // 저장한 값을 서버 값으로 단정하지 않고, 복원처럼 다시 읽어 맞춘다(그때까지 인쇄·저장은 잠긴다)
-      // 새 등록은 방금 발급한 KEY라 복원이 덮어쓸 원두가 아니다 — 그대로 인쇄로 넘긴다
-      if (
-        wasEdit &&
-        (restoreVer !== beansVersionRef.current || importingRef.current || restoreSyncPending.current)
-      ) {
-        restoreSyncPending.current = true;
-        setSyncing(true);
-        refreshList();
-        setStatus({ msg: `${done} — 복원과 겹쳐 서버 값을 다시 확인합니다.`, cls: "ok" });
-        return;
-      }
       refreshList();
       setStale(false); // 방금 저장한 값이 서버의 값이다
       // 기다리는 동안 고친 칸이 있으면 그 값은 서버에 없다 — 인쇄 화면으로 넘기지 않고 다시 저장하게 둔다
@@ -762,6 +761,7 @@ export default function Workspace({
     savedFormRef.current = next;
     setStale(false);
     setSyncing(false); // 복원 확인 잠금은 지금 닫는 원두의 것이다 — 새 원두의 인쇄·저장까지 막지 않는다
+    restoreSyncPending.current = false; // 닫는 원두의 맞추기도 버린다 — 새 원두에 복원 맞추기를 걸지 않게
     setAutofillText("");
     setAutofillStatus({ msg: "", cls: "" });
     setLogo({ dataUrl: null, source: null });

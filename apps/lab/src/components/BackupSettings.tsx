@@ -6,6 +6,7 @@ import type { Account } from "@bnhd/session";
 import { useRef } from "react";
 import { api } from "../lib/api";
 import { download } from "../lib/format";
+import type { WriteGate } from "../lib/restoring";
 import type { StatusLine } from "../types";
 
 interface Props {
@@ -18,6 +19,8 @@ interface Props {
   onImported: () => void;
   /** 복원 요청을 보냈다(true)·끝났다(false) — 도는 동안 랩이 열어 둔 원두의 인쇄·저장을 막는다 */
   onRestoring: (active: boolean) => void;
+  /** 같은 계정의 저장과 복원을 서로 배제한다 — 저장 중이면 복원을 보내지 않는다 */
+  writeGate: WriteGate;
   onSessionExpired: () => void;
   /** 이 서랍이 아직 같은 계정의 것인가 — 늦게 끝난 읽기·내려받기가 다음 계정 화면에서 묻거나 보내지 않게 */
   isAlive: () => boolean;
@@ -31,6 +34,7 @@ export default function BackupSettings({
   setBusy,
   onImported,
   onRestoring,
+  writeGate,
   onSessionExpired,
   isAlive,
 }: Props) {
@@ -89,6 +93,12 @@ export default function BackupSettings({
   }
 
   async function restore(text: string) {
+    const usercode = account.usercode;
+    // 저장과 복원이 서버에서 겹치면 어느 쪽이 나중에 썼는지 몰라 화면을 맞출 수 없다 — 저장이 끝난 뒤에 복원한다
+    if (!writeGate.tryBegin("restore", usercode)) {
+      setStatus({ msg: "원두를 저장하는 중입니다 — 저장이 끝나면 다시 복원해 주세요.", cls: "error" });
+      return;
+    }
     setStatus({ msg: "복원 중…", cls: "ok" });
     onRestoring(true);
     // 끝 알림은 onImported와 같은 틱에 보낸다 — 사이가 벌어지면 "요청 끝"과 "다시 읽기 시작" 사이에 잠금이 빈다
@@ -123,6 +133,7 @@ export default function BackupSettings({
       onImported();
     } finally {
       onRestoring(false);
+      writeGate.end("restore", usercode);
     }
   }
 

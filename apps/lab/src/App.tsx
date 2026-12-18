@@ -1,12 +1,12 @@
 import { type Account, clearSession, migrateLegacyPin } from "@bnhd/session";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import AdminView from "./AdminView";
 import AuthView from "./AuthView";
 import SettingsMenu, { type AiQuota } from "./components/SettingsMenu";
 import { clearAdminToken } from "./lib/admin-token";
 import { api } from "./lib/api";
 import { loadDevMode, saveDevMode } from "./lib/design";
-import { bumpRestoring, isRestoring, type Restoring } from "./lib/restoring";
+import { bumpRestoring, createWriteGate, isRestoring, type Restoring } from "./lib/restoring";
 import Workspace from "./Workspace";
 
 const EXPIRED_NOTICE = "로그인이 만료되었습니다. 다시 로그인해 주세요.";
@@ -35,6 +35,9 @@ export default function App() {
   const [aiRemaining, setAiRemaining] = useState<{ value: number; at: number } | null>(null);
   const [beansVersion, setBeansVersion] = useState(0); // CSV 복원이 원두를 바꿀 때마다 오른다
   const [restoring, setRestoring] = useState<Restoring>({}); // 계정별로 도는 CSV 복원 요청 수
+  const [writeGate] = useState(createWriteGate); // 같은 계정의 저장과 복원을 서로 배제한다
+  // 지금 로그인한 계정 — 늦게 끝난 복원이 다시 읽기를 일으킬지 정한다(같은 계정이면 다시 로그인했어도 읽는다)
+  const signedInUser = useRef<string | null>(null);
   const [adminRoute, setAdminRoute] = useState(wantsAdmin);
   const [devMode, setDevModeRaw] = useState(loadDevMode);
   const setDevMode = useCallback((next: boolean) => {
@@ -42,6 +45,7 @@ export default function App() {
     setDevModeRaw(next);
   }, []);
   const signedIn = !!account?.usercode && !!account?.token;
+  signedInUser.current = signedIn && account ? account.usercode : null;
   // 관리 화면은 주소가 #admin이고 서버가 관리자라고 답했을 때만이다. 비관리자에겐 #admin이 아무 뜻도 없다.
   const view: "work" | "admin" = adminRoute && me?.is_admin ? "admin" : "work";
 
@@ -201,7 +205,11 @@ export default function App() {
           <SettingsMenu
             key={account.usercode} // 계정이 바뀌면 이전 계정의 백업 결과 문구를 남기지 않는다
             account={signedIn ? account : null}
-            onImported={() => setBeansVersion((n) => n + 1)}
+            onImported={() => {
+              // 그 복원을 보낸 계정이 지금도 로그인해 있으면 다시 읽는다 — 다른 계정이면 그 원두와 상관없다
+              if (signedInUser.current === account.usercode) setBeansVersion((n) => n + 1);
+            }}
+            writeGate={writeGate}
             onRestoring={(active) => setRestoring((prev) => bumpRestoring(prev, account.usercode, active))}
             onSessionExpired={handleSessionExpired}
             open={settingsOpen}
@@ -221,6 +229,7 @@ export default function App() {
           devMode={devMode}
           beansVersion={beansVersion}
           importing={isRestoring(restoring, account.usercode)}
+          writeGate={writeGate}
           onSessionExpired={handleSessionExpired}
           onOpenSettings={() => setSettingsOpen(true)}
           onAiRemaining={handleAiRemaining}

@@ -731,10 +731,8 @@ test("랩: 저장 응답을 기다리는 동안에는 인쇄 화면에 들어가
   await expect(page.locator(".print-stage")).toBeVisible({ timeout: 15_000 });
 });
 
-// 저장과 복원이 겹치면 서버에서 어느 쪽이 나중에 썼는지 모른다 — 저장 값을 단정하지 않고 다시 읽어 맞춘다.
-test("랩: 저장 응답을 기다리는 동안 CSV를 복원하면 저장 뒤 인쇄로 넘기지 않고 다시 읽어 맞춘다", async ({
-  page,
-}) => {
+// 저장과 복원이 서버에서 겹치면 어느 쪽이 나중에 썼는지 몰라 화면을 맞출 수 없다 — 둘은 서로 배제한다.
+test("랩: 저장 응답을 기다리는 동안에는 CSV 복원을 보내지 않는다", async ({ page }) => {
   page.on("dialog", (d) => d.accept());
   await login(page);
   await page.goto("/lab/?edit=TEST26-001");
@@ -742,20 +740,69 @@ test("랩: 저장 응답을 기다리는 동안 CSV를 복원하면 저장 뒤 �
 
   const file = await backupFile(page);
   await page.keyboard.press("Escape");
+  const imports: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/import")) imports.push(r.url());
+  });
   const { puts, release } = await holdSave(page);
   await page.getByRole("button", { name: /^수정 저장/ }).click();
   await expect.poll(() => puts.length).toBe(1);
   await page.getByRole("button", { name: "설정" }).click();
   await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
-  await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/원두를 저장하는 중입니다 — 저장이 끝나면 다시 복원해 주세요/)).toBeVisible();
+  expect(imports, "저장 중에는 복원 요청을 보내지 않는다").toEqual([]);
   await page.keyboard.press("Escape");
 
-  const reread = page.waitForRequest((r) => r.method() === "GET" && r.url().endsWith("/api/beans"));
   release();
-  await expect(page.getByText(/복원과 겹쳐 서버 값을 다시 확인합니다/)).toBeVisible({ timeout: 15_000 });
-  await reread;
-  await expect(page.locator(".print-stage")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled({ timeout: 15_000 });
+  await expect(page.locator(".print-stage")).toBeVisible({ timeout: 15_000 });
+  // 저장이 끝나면 복원할 수 있다
+  await page.getByRole("button", { name: "설정" }).click();
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+});
+
+test("랩: CSV 복원이 도는 동안에는 새 원두 등록을 보내지 않는다", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  const file = await backupFile(page);
+  let release = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route("**/api/import", async (r) => {
+    await gate;
+    await r.continue();
+  });
+  const posts: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().endsWith("/api/beans")) posts.push(r.url());
+  });
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(page.getByText("복원 중…")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  await page.getByPlaceholder("SEY", { exact: true }).fill("E2E GATE");
+  await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("KENYA");
+  await page.getByRole("button", { name: /확인하고 다음/ }).click();
+  await page.getByPlaceholder("Washed", { exact: true }).fill("Washed");
+  await page.getByPlaceholder("SL9", { exact: true }).fill("SL28");
+  await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  await expect(page.getByText(/CSV 복원이 도는 중입니다 — 복원이 끝나면 다시 눌러 주세요/)).toBeVisible();
+  expect(posts, "복원 중에는 등록 요청을 보내지 않는다").toEqual([]);
+
+  release();
+  await expect(page.getByRole("button", { name: "설정" })).toBeVisible();
+  await expect
+    .poll(
+      async () => {
+        await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+        return posts.length;
+      },
+      { timeout: 15_000 },
+    )
+    .toBeGreaterThan(0);
+  await expect(page.locator(".print-stage")).toContainText("등록 완료", { timeout: 15_000 });
 });
 
 // 응답이 늦게 와도 그사이 처음부터 시작한 화면을 앞 원두의 인쇄 화면으로 바꾸지 않는다.

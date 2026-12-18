@@ -4,6 +4,7 @@
 // "지금 뭘 해야 하는지"를 흐린다. 그래서 우측 상단의 작은 버튼 뒤로 숨긴다 — 필요한 사람만 연다.
 import type { Account } from "@bnhd/session";
 import { useEffect, useRef, useState } from "react";
+import type { WriteGate } from "../lib/restoring";
 import type { StatusLine } from "../types";
 import BackupSettings from "./BackupSettings";
 
@@ -35,6 +36,7 @@ export default function SettingsMenu({
   account,
   onImported,
   onRestoring,
+  writeGate,
   onSessionExpired,
   open,
   setOpen,
@@ -47,6 +49,7 @@ export default function SettingsMenu({
   account: Account | null;
   onImported: () => void;
   onRestoring: (active: boolean) => void;
+  writeGate: WriteGate;
   onSessionExpired: () => void;
   open: boolean;
   setOpen: (v: boolean) => void;
@@ -182,7 +185,9 @@ export default function SettingsMenu({
               busy={backupBusy}
               setBusy={setBackupBusy}
               setStatus={setBackupStatus}
-              onImported={() => alive.current && onImported()}
+              // 서랍이 사라진 뒤에도 보낸다 — 같은 계정으로 다시 로그인했으면 다시 읽어야 한다(App이 계정으로 거른다)
+              onImported={onImported}
+              writeGate={writeGate}
               // 시작·끝 알림은 짝으로 보낸다 — 끝 알림은 서랍이 닫히거나 계정이 바뀐 뒤에도 보내야 그 계정의 수가 맞는다
               onRestoring={onRestoring}
               onSessionExpired={() => alive.current && onSessionExpired()}
