@@ -31,11 +31,14 @@ export function createWriteGate() {
     return c;
   };
   return {
+    /** 반대쪽이 돌고 있어 지금 시작할 수 없는가 — 확인 창을 띄우기 전에 먼저 본다(창이 떠 있는 동안 끝나지 않는다) */
+    blocked(kind: WriteKind, usercode: string): boolean {
+      return of(usercode)[kind === "save" ? "restore" : "save"] > 0;
+    },
     /** 반대쪽이 돌고 있으면 false — 시작하지 말 것. true면 끝날 때 end를 꼭 부른다 */
     tryBegin(kind: WriteKind, usercode: string): boolean {
-      const c = of(usercode);
-      if (c[kind === "save" ? "restore" : "save"] > 0) return false;
-      c[kind] += 1;
+      if (this.blocked(kind, usercode)) return false;
+      of(usercode)[kind] += 1;
       return true;
     },
     end(kind: WriteKind, usercode: string): void {

@@ -30,6 +30,8 @@ test("짝 없는 끝 알림이 와도 음수로 내려가지 않는다", () => {
 test("같은 계정의 저장과 복원은 서로 배제하고, 다른 계정은 막지 않는다", () => {
   const g = createWriteGate();
   expect(g.tryBegin("save", "TEST")).toBe(true);
+  expect(g.blocked("restore", "TEST")).toBe(true);
+  expect(g.blocked("save", "TEST")).toBe(false);
   expect(g.tryBegin("restore", "TEST")).toBe(false);
   expect(g.tryBegin("restore", "AAAA")).toBe(true);
   g.end("save", "TEST");

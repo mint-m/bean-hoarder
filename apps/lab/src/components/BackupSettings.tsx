@@ -9,6 +9,8 @@ import { download } from "../lib/format";
 import type { WriteGate } from "../lib/restoring";
 import type { StatusLine } from "../types";
 
+const SAVING_MSG = "원두를 저장하는 중입니다 — 저장이 끝나면 다시 복원해 주세요.";
+
 interface Props {
   account: Account;
   status: StatusLine;
@@ -82,6 +84,11 @@ export default function BackupSettings({
       }
       // 읽는 동안 로그아웃·계정 전환이 있었다 — 다음 화면 위에 묻거나 이전 계정 토큰으로 보내지 않는다
       if (!isAlive()) return;
+      // 저장 중이면 묻기 전에 알린다 — 확인 창이 떠 있는 동안에는 저장이 끝나지 않아 "확인"이 늘 거절된다
+      if (writeGate.blocked("restore", account.usercode)) {
+        setStatus({ msg: SAVING_MSG, cls: "error" });
+        return;
+      }
       if (
         !confirm(
           "백업 CSV의 내용으로 복원합니다.\n같은 KEY가 이미 있으면 백업 내용으로 덮어씁니다. 계속할까요?",
@@ -96,7 +103,7 @@ export default function BackupSettings({
     const usercode = account.usercode;
     // 저장과 복원이 서버에서 겹치면 어느 쪽이 나중에 썼는지 몰라 화면을 맞출 수 없다 — 저장이 끝난 뒤에 복원한다
     if (!writeGate.tryBegin("restore", usercode)) {
-      setStatus({ msg: "원두를 저장하는 중입니다 — 저장이 끝나면 다시 복원해 주세요.", cls: "error" });
+      setStatus({ msg: SAVING_MSG, cls: "error" });
       return;
     }
     setStatus({ msg: "복원 중…", cls: "ok" });

@@ -587,9 +587,11 @@ export default function Workspace({
     const restored = listVersion.current !== beansVersion;
     listVersion.current = beansVersion;
     refreshLogos();
-    if (restored) {
+    // 맞출 것은 열어 둔 저장된 원두뿐이다 — 새 원두 입력 중에 걸어 두면, 다시 읽기 응답 전에 등록한 새 원두에
+    // 복원 맞추기가 걸린다
+    if (restored && openBean.current.mode === "edit") {
       restoreSyncPending.current = true;
-      if (openBean.current.mode === "edit") setSyncing(true);
+      setSyncing(true);
     }
     // 연달은 복원·저장이 부른 다시 읽기에 밀리면 그쪽의 (더 새) 응답이 맞춘다
     refreshList();
@@ -660,6 +662,12 @@ export default function Workspace({
     // 그래서 원두를 가르는 필드가 하나라도 다르면 다른 원두로 본다 — 같은 봉지를 두 번 등록하는
     // 경우는 같은 출처에서 같은 값이 채워지므로 전부 일치해 여전히 걸린다.
     // (출처 URL이 같은 경우는 인테이크가 가져오기 전에 먼저 걸러 낸다 — findByUrl)
+    // 복원이 도는 중이면 중복 확인 창을 띄우기 전에 알린다 — 창이 떠 있는 동안에는 복원이 끝나지 않아 "확인"이
+    // 늘 거절된다(수정 저장은 아래 restoreLocked가 창보다 먼저 막는다)
+    if (mode === "new" && writeGate.blocked("save", account.usercode)) {
+      setStatus({ msg: RESTORING_MSG, cls: "error" });
+      return;
+    }
     if (mode === "new") {
       const dup = findDuplicate(beans || [], row);
       if (
@@ -738,6 +746,7 @@ export default function Workspace({
       setMode("edit");
       setConfirmedKey(body.key);
       savedFormRef.current = sent;
+      restoreSyncPending.current = false; // 방금 저장한 값이 서버의 값이다 — 앞선 복원 맞추기를 여기에 걸지 않는다
       refreshList();
       setStale(false); // 방금 저장한 값이 서버의 값이다
       // 기다리는 동안 고친 칸이 있으면 그 값은 서버에 없다 — 인쇄 화면으로 넘기지 않고 다시 저장하게 둔다

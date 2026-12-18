@@ -791,18 +791,100 @@ test("랩: CSV 복원이 도는 동안에는 새 원두 등록을 보내지 않�
   await expect(page.getByText(/CSV 복원이 도는 중입니다 — 복원이 끝나면 다시 눌러 주세요/)).toBeVisible();
   expect(posts, "복원 중에는 등록 요청을 보내지 않는다").toEqual([]);
 
+  // 복원이 끝나면(잠금이 풀린 뒤 일어나는 다시 읽기로 확인) 한 번만 눌러 등록한다
+  const reread = page.waitForRequest((r) => r.method() === "GET" && r.url().endsWith("/api/beans"));
   release();
-  await expect(page.getByRole("button", { name: "설정" })).toBeVisible();
-  await expect
-    .poll(
-      async () => {
-        await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
-        return posts.length;
-      },
-      { timeout: 15_000 },
-    )
-    .toBeGreaterThan(0);
+  await reread;
+  await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  await expect.poll(() => posts.length).toBeGreaterThan(0);
   await expect(page.locator(".print-stage")).toContainText("등록 완료", { timeout: 15_000 });
+});
+
+// 새 원두 입력 중에 끝난 복원은 맞출 원두가 없다 — 그 다시 읽기 응답 전에 등록한 새 원두에 복원 맞추기를 걸지 않는다.
+test("랩: 새 원두 입력 중 복원이 끝나고 다시 읽기 전에 등록해도 새 원두를 복원 맞추기로 잠그지 않는다", async ({
+  page,
+}) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  const file = await backupFile(page);
+  let gets = 0;
+  let release = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route("**/api/beans", async (r) => {
+    if (r.request().method() !== "GET") return r.continue();
+    gets += 1;
+    if (gets === 1) {
+      await gate; // 복원 뒤 다시 읽기 — 등록이 끝날 때까지 잡아 둔다
+      return r.continue();
+    }
+    return r.fulfill({ status: 500, json: { ok: false, error: "목록 오류" } }); // 등록 뒤 다시 읽기는 실패
+  });
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => gets).toBe(1);
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  await page.getByPlaceholder("SEY", { exact: true }).fill("E2E LATE");
+  await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("KENYA");
+  await page.getByRole("button", { name: /확인하고 다음/ }).click();
+  await page.getByPlaceholder("Washed", { exact: true }).fill("Washed");
+  await page.getByPlaceholder("SL9", { exact: true }).fill("SL28");
+  await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  const stage = page.locator(".print-stage");
+  await expect(stage).toContainText("등록 완료", { timeout: 15_000 });
+  await expect.poll(() => gets).toBe(2);
+  await page.waitForTimeout(300); // 실패한 다시 읽기가 반영될 틈
+  await expect(stage).toBeVisible();
+  await expect(page.getByText(/복원 뒤 원두를 다시 읽지 못했습니다/)).toHaveCount(0);
+  release();
+});
+
+// 로그아웃하면 설정 서랍이 사라진다 — 그 전에 보낸 복원이 같은 계정으로 다시 로그인한 뒤에 끝나면,
+// 새 화면은 복원 전 목록을 들고 있으니 다시 읽어야 한다.
+test("랩: 로그아웃 전에 보낸 복원이 같은 계정으로 다시 로그인한 뒤 끝나면 원두를 다시 읽는다", async ({
+  page,
+}) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  const file = await backupFile(page);
+  let release = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  let served = () => {};
+  const atServer = new Promise<void>((r) => {
+    served = r;
+  });
+  await page.route("**/api/import", async (r) => {
+    // 서버는 로그아웃 전에 복원을 끝냈고, 응답만 늦게 도착한다(로그아웃 뒤에 보내면 폐기된 세션이라 401)
+    const res = await r.fetch();
+    served();
+    await gate;
+    await r.fulfill({ response: res });
+  });
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await atServer;
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "로그아웃" }).click();
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  const firstRead = page.waitForResponse(
+    (r) => r.request().method() === "GET" && r.url().endsWith("/api/beans"),
+  );
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await firstRead;
+
+  const reads: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "GET" && r.url().endsWith("/api/beans")) reads.push(r.url());
+  });
+  release();
+  await expect
+    .poll(() => reads.length, { message: "늦게 끝난 복원 뒤에 다시 읽지 않았다" })
+    .toBeGreaterThan(0);
 });
 
 // 응답이 늦게 와도 그사이 처음부터 시작한 화면을 앞 원두의 인쇄 화면으로 바꾸지 않는다.
