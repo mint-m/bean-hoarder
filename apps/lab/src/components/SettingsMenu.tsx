@@ -183,8 +183,8 @@ export default function SettingsMenu({
               setBusy={setBackupBusy}
               setStatus={setBackupStatus}
               onImported={() => alive.current && onImported()}
-              // 끝났다는 알림은 서랍이 닫히거나 계정이 바뀐 뒤에도 보낸다 — 놓치면 랩의 잠금이 풀리지 않는다
-              onRestoring={(v) => (!v || alive.current) && onRestoring(v)}
+              // 시작·끝 알림은 짝으로 보낸다 — 끝 알림은 서랍이 닫히거나 계정이 바뀐 뒤에도 보내야 그 계정의 수가 맞는다
+              onRestoring={onRestoring}
               onSessionExpired={() => alive.current && onSessionExpired()}
               isAlive={() => alive.current}
             />

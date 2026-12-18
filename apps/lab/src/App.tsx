@@ -6,6 +6,7 @@ import SettingsMenu, { type AiQuota } from "./components/SettingsMenu";
 import { clearAdminToken } from "./lib/admin-token";
 import { api } from "./lib/api";
 import { loadDevMode, saveDevMode } from "./lib/design";
+import { bumpRestoring, isRestoring, type Restoring } from "./lib/restoring";
 import Workspace from "./Workspace";
 
 const EXPIRED_NOTICE = "로그인이 만료되었습니다. 다시 로그인해 주세요.";
@@ -33,7 +34,7 @@ export default function App() {
   // 버려지고, 뒤늦게 도착한 /api/me의 옛 값이 새 값을 덮는다 — CI에서 실제로 그렇게 깨졌다.
   const [aiRemaining, setAiRemaining] = useState<{ value: number; at: number } | null>(null);
   const [beansVersion, setBeansVersion] = useState(0); // CSV 복원이 원두를 바꿀 때마다 오른다
-  const [importing, setImporting] = useState(false); // CSV 복원 요청이 도는 중
+  const [restoring, setRestoring] = useState<Restoring>({}); // 계정별로 도는 CSV 복원 요청 수
   const [adminRoute, setAdminRoute] = useState(wantsAdmin);
   const [devMode, setDevModeRaw] = useState(loadDevMode);
   const setDevMode = useCallback((next: boolean) => {
@@ -201,7 +202,7 @@ export default function App() {
             key={account.usercode} // 계정이 바뀌면 이전 계정의 백업 결과 문구를 남기지 않는다
             account={signedIn ? account : null}
             onImported={() => setBeansVersion((n) => n + 1)}
-            onRestoring={setImporting}
+            onRestoring={(active) => setRestoring((prev) => bumpRestoring(prev, account.usercode, active))}
             onSessionExpired={handleSessionExpired}
             open={settingsOpen}
             setOpen={setSettingsOpen}
@@ -219,7 +220,7 @@ export default function App() {
           account={account}
           devMode={devMode}
           beansVersion={beansVersion}
-          importing={importing}
+          importing={isRestoring(restoring, account.usercode)}
           onSessionExpired={handleSessionExpired}
           onOpenSettings={() => setSettingsOpen(true)}
           onAiRemaining={handleAiRemaining}

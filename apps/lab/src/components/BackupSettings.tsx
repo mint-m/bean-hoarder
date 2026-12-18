@@ -91,34 +91,39 @@ export default function BackupSettings({
   async function restore(text: string) {
     setStatus({ msg: "복원 중…", cls: "ok" });
     onRestoring(true);
-    const { status: http, body } = await api<{
-      added: number;
-      updated: number;
-      skipped: { key: string; reason: string }[];
-      skippedTotal: number;
-    }>("/api/import", account.token, {
-      method: "POST",
-      headers: { "Content-Type": "text/csv;charset=utf-8" },
-      body: text,
-    }).finally(() => onRestoring(false));
-    if (http === 401) return onSessionExpired();
-    if (!body?.ok) {
-      setStatus({ msg: body?.error || "복원 실패", cls: "error" });
-      // 복원은 50개 단위로 나눠 쓰므로 실패해도 앞 묶음은 이미 덮어썼을 수 있다 — 열어 둔 원두를 다시 읽게 한다
+    // 끝 알림은 onImported와 같은 틱에 보낸다 — 사이가 벌어지면 "요청 끝"과 "다시 읽기 시작" 사이에 잠금이 빈다
+    try {
+      const { status: http, body } = await api<{
+        added: number;
+        updated: number;
+        skipped: { key: string; reason: string }[];
+        skippedTotal: number;
+      }>("/api/import", account.token, {
+        method: "POST",
+        headers: { "Content-Type": "text/csv;charset=utf-8" },
+        body: text,
+      });
+      if (http === 401) return onSessionExpired();
+      if (!body?.ok) {
+        setStatus({ msg: body?.error || "복원 실패", cls: "error" });
+        // 복원은 50개 단위로 나눠 쓰므로 실패해도 앞 묶음은 이미 덮어썼을 수 있다 — 열어 둔 원두를 다시 읽게 한다
+        onImported();
+        return;
+      }
+      let msg = `복원 완료 — 추가 ${body.added} · 덮어쓰기 ${body.updated}`;
+      if (body.skippedTotal) {
+        msg += ` · 건너뜀 ${body.skippedTotal}`;
+        const reasons = (body.skipped || [])
+          .slice(0, 3)
+          .map((s) => `${s.key}: ${s.reason}`)
+          .join(" / ");
+        if (reasons) msg += ` (${reasons}${body.skippedTotal > 3 ? " …" : ""})`;
+      }
+      setStatus({ msg, cls: "ok" });
       onImported();
-      return;
+    } finally {
+      onRestoring(false);
     }
-    let msg = `복원 완료 — 추가 ${body.added} · 덮어쓰기 ${body.updated}`;
-    if (body.skippedTotal) {
-      msg += ` · 건너뜀 ${body.skippedTotal}`;
-      const reasons = (body.skipped || [])
-        .slice(0, 3)
-        .map((s) => `${s.key}: ${s.reason}`)
-        .join(" / ");
-      if (reasons) msg += ` (${reasons}${body.skippedTotal > 3 ? " …" : ""})`;
-    }
-    setStatus({ msg, cls: "ok" });
-    onImported();
   }
 
   return (
