@@ -576,8 +576,10 @@ export function renderPromotionComment({ headSha, status, reviewedPrs, fresh, bl
     `\n#### 새로 본 커밋 — ${fresh.length}개`,
     ...(fresh.length ? fresh.map((c) => commitLine(c, c.why)) : ["- 없음"]),
     `\n#### 미검토라서 막은 커밋 — ${blocked.length}개`,
-    ...(blocked.length ? blocked.map((c) => commitLine(c, `${c.why} · ${c.reason}`)) : ["- 없음"]),
+    ...blocked.map((c) => commitLine(c, `${c.why} · ${c.reason}`)),
   ];
+  // "없음"은 막은 커밋도 빠진 파일도 없을 때만 — 빠진 파일 목록과 한 섹션에서 엇갈리지 않게
+  if (!blocked.length && !skippedFiles.length) out.push("- 없음");
   if (skippedFiles.length) out.push(`- 리뷰 중 한도로 빠진 파일: ${[...new Set(skippedFiles)].join(", ")}`);
   if (blocked.length || skippedFiles.length)
     out.push(

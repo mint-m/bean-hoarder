@@ -34,6 +34,7 @@ import {
   rankModels,
   regradeFindingBody,
   renderFinding,
+  renderPromotionComment,
   roundHistory,
   suggestionAnchor,
   thinkingVariants,
@@ -2336,6 +2337,17 @@ describe("승격 PR (main→deploy)", () => {
 
     expect(r.mode).toBe("error");
     expect(gh.statuses.filter((s) => s.sha === SHA1).at(-1).state).toBe("error");
+  });
+
+  it("요약 코멘트는 빠진 파일만 있을 때 막은 커밋 섹션에 '없음'을 함께 적지 않는다", () => {
+    const args = { headSha: SHA1, status: { state: "error", description: "d" }, reviewedPrs: [], fresh: [] };
+    const blockedSection = (body) => body.split("#### 미검토라서 막은 커밋")[1];
+    const onlySkipped = blockedSection(
+      renderPromotionComment({ ...args, blocked: [], skippedFiles: ["a.js"] }),
+    );
+    expect(onlySkipped).toContain("a.js");
+    expect(onlySkipped).not.toContain("- 없음");
+    expect(blockedSection(renderPromotionComment({ ...args, blocked: [] }))).toContain("- 없음");
   });
 
   it("다음 실행은 요약 코멘트를 새로 달지 않고 고쳐 쓴다", async () => {
