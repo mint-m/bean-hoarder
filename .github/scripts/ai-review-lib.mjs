@@ -322,11 +322,14 @@ export const numbered = (text) =>
  *    다시 읽는 낭비 때문에 push 트리거를 아예 꺼 버렸고, 그래서 고친 뒤 아무도 다시 보지 않았다.
  *  - discuss: 지적 스레드에 답글이 달렸다 → 그 스레드 하나만 놓고 수긍·하향·유지를 정한다.
  */
-export function decideMode({ eventName, action, command, lastReviewedSha, headSha }) {
+export function decideMode({ eventName, action, command, lastReviewedSha, headSha, unrecorded = false }) {
   if (eventName === "pull_request_review_comment") return "discuss";
   if (eventName === "issue_comment") return command === "status" ? "status" : "full";
   if (action === "synchronize" && lastReviewedSha && lastReviewedSha !== headSha) return "incremental";
-  if (action === "synchronize" && lastReviewedSha === headSha) return "status"; // 같은 커밋 재실행
+  // 같은 커밋 재실행 — 단, 그 표식 뒤에 표식 없는 라운드가 있었으면(일부 미검토) status만 다시 세지 않고
+  // 다시 본다. 표식 커밋으로 force-push해 돌아오면 그 라운드의 지적이 재확인 없이 남고, 일부 미검토 error가
+  // 열린 지적만 센 success로 덮인다(hasUnrecordedRound)
+  if (action === "synchronize" && lastReviewedSha === headSha) return unrecorded ? "full" : "status";
   return "full";
 }
 
@@ -342,6 +345,22 @@ export function roundHistory(reviews) {
     last = m[1]; // reviews API는 오래된 것부터 준다
   }
   return { lastReviewedSha: last, rounds };
+}
+
+/**
+ * 가장 최근 검토 표식 뒤에 표식 없는 봇 라운드가 있었는가 — 일부 파일을 못 본 라운드처럼 지적은 올리고
+ * 표식은 남기지 않은 경우다. 다음 증분은 그 앞의 표식부터 diff하므로, 그 라운드가 지적한 파일을 표식 시점으로
+ * 되돌리거나 지우면 증분에 안 잡혀 지적이 재확인되지 못한다.
+ */
+export function hasUnrecordedRound(reviews) {
+  let unrecorded = false;
+  for (const r of reviews) {
+    if (!isBotLogin(r.user?.login)) continue;
+    const body = String(r.body || "");
+    if (REVIEWED_TAG_RE.test(body)) unrecorded = false;
+    else if (body.startsWith(BOT_SIGNATURE)) unrecorded = true;
+  }
+  return unrecorded;
 }
 
 const BADGE_RE = /\*\*(?:🔴|🟠|🟡|🔵|⚪|⚫) (CRITICAL|HIGH|MEDIUM|LOW|NIT)\*\*/;
@@ -455,6 +474,25 @@ export function computeStatus(threads, failOn = "medium") {
     state: "success",
     description: open.length ? `열린 지적 ${open.length}건 (차단 수준 아님)` : "열린 지적 없음",
   };
+}
+
+/** 일부 파일을 못 본 라운드의 status 설명 머리 — 재계산이 이것을 보고 success로 덮지 않는다(140자에 잘리지 않게 맨 앞) */
+const PARTIAL_RE = /^일부 파일 미검토\((\d+)개\)/;
+
+/**
+ * diff 한도로 일부 파일이 빠진 라운드의 status. 실린 파일에 차단 지적이 있으면 failure를 유지하고,
+ * 없으면 success 대신 error — 빠진 파일은 아무도 안 봤으니 수렴이 아니다.
+ */
+export function partialStatus(status, skippedCount) {
+  const head = `일부 파일 미검토(${skippedCount}개)`;
+  if (status.state === "failure") return { state: "failure", description: `${head} · ${status.description}` };
+  return { state: "error", description: `${head} — PR을 나누거나 /gemini review · ${status.description}` };
+}
+
+/** 커밋에 남은 status 설명이 일부 파일을 못 본 라운드의 것이면 빠진 파일 수, 아니면 null */
+export function partialCount(description) {
+  const m = String(description || "").match(PARTIAL_RE);
+  return m ? Number(m[1]) : null;
 }
 
 // ── 수정 제안 ────────────────────────────────────────────────────
