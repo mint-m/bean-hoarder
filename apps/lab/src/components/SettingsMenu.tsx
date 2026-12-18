@@ -61,6 +61,15 @@ export default function SettingsMenu({
   // 서랍을 닫아 BackupSettings가 사라져도 진행 중임을 기억해야 다시 열고 한 번 더 누르지 못한다
   const [backupBusy, setBackupBusy] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  // 계정이 바뀌면 이 서랍은 새로 만들어진다(App의 key). 그 전에 시작한 백업·복원이 늦게 끝나도
+  // 새 계정을 로그아웃시키거나(401) 새 계정의 원두를 다시 읽게 하지 않도록, 사라진 서랍의 응답은 버린다.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   const keyRef = useRef<HTMLInputElement>(null);
 
   // 열자마자 키 칸에 커서를 둔다 — 이 서랍을 여는 이유는 대개 키를 넣기 위해서다
@@ -171,8 +180,8 @@ export default function SettingsMenu({
               busy={backupBusy}
               setBusy={setBackupBusy}
               setStatus={setBackupStatus}
-              onImported={onImported}
-              onSessionExpired={onSessionExpired}
+              onImported={() => alive.current && onImported()}
+              onSessionExpired={() => alive.current && onSessionExpired()}
             />
           )}
 

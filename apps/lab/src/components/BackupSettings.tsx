@@ -54,14 +54,24 @@ export default function BackupSettings({
   }
 
   async function importCsvFile(file: File) {
-    const text = await file.text();
-    if (
-      !confirm(
-        "백업 CSV의 내용으로 복원합니다.\n같은 KEY가 이미 있으면 백업 내용으로 덮어씁니다. 계속할까요?",
+    // 읽기도 잠근다 — 큰 파일을 읽는 동안 백업 다운로드나 다른 파일 선택이 겹치지 않게.
+    // 모바일 클라우드 파일은 권한이 만료돼 읽기가 실패할 수 있다 — 조용히 끝내지 않고 알린다.
+    await locked(async () => {
+      let text: string;
+      try {
+        text = await file.text();
+      } catch (_e) {
+        setStatus({ msg: "파일을 읽지 못했습니다 — 기기에 내려받은 뒤 다시 골라 주세요.", cls: "error" });
+        return;
+      }
+      if (
+        !confirm(
+          "백업 CSV의 내용으로 복원합니다.\n같은 KEY가 이미 있으면 백업 내용으로 덮어씁니다. 계속할까요?",
+        )
       )
-    )
-      return;
-    await locked(() => restore(text));
+        return;
+      await restore(text);
+    });
   }
 
   async function restore(text: string) {

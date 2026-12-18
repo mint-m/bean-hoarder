@@ -43,6 +43,8 @@ interface Props {
   setPrintPackDate: (v: string) => void;
   onBack: () => void;
   onNew: () => void;
+  /** 복원한 값을 다시 읽는 중 — 미리보기가 복원 전 값이라 인쇄·내려받기를 잠시 막는다 */
+  syncing?: boolean;
   /** 표시 정보 등 도안 세부 옵션(DesignCard) — "라벨 도안 바꾸기" 안에 놓인다 */
   children?: ReactNode;
   /** QR만 내보내기(QrExport) */
@@ -52,6 +54,7 @@ interface Props {
 export default function PrintPanel(p: Props) {
   const detailUrl = `${p.site}/${p.confirmedKey}`;
   const hasWeight = !!p.printWeight.trim();
+  const blocked = !hasWeight || !!p.syncing;
   // 미리보기가 인쇄와 같은 글꼴로 보이게 — 실리면 브라우저가 알아서 다시 그린다.
   useEffect(() => {
     void loadLabelFonts();
@@ -138,12 +141,14 @@ export default function PrintPanel(p: Props) {
 
       {!hasWeight && <p className="hint label-net-need">라벨을 출력하려면 소분 용량(g)을 입력하세요.</p>}
 
-      <PrintButtons row={p.row} design={p.design} logoDataUrl={p.logoDataUrl} blocked={!hasWeight} />
+      {p.syncing && <p className="hint">복원한 값을 확인하는 중입니다 — 확인되면 인쇄할 수 있습니다.</p>}
+
+      <PrintButtons row={p.row} design={p.design} logoDataUrl={p.logoDataUrl} blocked={blocked} />
 
       <div className="btnrow">
         <button
           type="button"
-          disabled={!hasWeight}
+          disabled={blocked}
           onClick={async () =>
             download(`${p.confirmedKey}_${p.design.size}.png`, await renderPngBlob(await svgWithFonts(), 203))
           }
@@ -152,7 +157,7 @@ export default function PrintPanel(p: Props) {
         </button>
         <button
           type="button"
-          disabled={!hasWeight}
+          disabled={blocked}
           onClick={async () =>
             download(
               `${p.confirmedKey}_${p.design.size}_고해상도.png`,
@@ -164,7 +169,7 @@ export default function PrintPanel(p: Props) {
         </button>
         <button
           type="button"
-          disabled={!hasWeight}
+          disabled={blocked}
           onClick={async () =>
             download(
               `${p.confirmedKey}_${p.design.size}.svg`,
