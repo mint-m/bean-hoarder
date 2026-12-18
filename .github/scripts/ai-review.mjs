@@ -71,6 +71,7 @@ import {
   REVIEW_SCHEMA,
   rankModels,
   recheckPrompt,
+  refPaths,
   regradeFindingBody,
   renderBody,
   renderDiscussReply,
@@ -110,6 +111,13 @@ const ATTEMPTS_BY_RANK = [6, 4, 2, 1];
 const RETRY_BACKOFF_MS = [5_000, 15_000, 30_000, 60_000, 90_000];
 /** 구글이 알려 준 대기가 이보다 길면 기다리지 않는다 — 하루 한도는 기다려도 안 풀린다 */
 const MAX_HINTED_WAIT_MS = 120_000;
+/**
+ * Gemini 요청 하나와 실행 전체의 시간 한도 — 응답 없이 멈춘 연결을 fetch가 끝없이 기다리면 잡 타임아웃(30분)이
+ * 프로세스를 죽여 catch가 돌지 않고, 커밋 status가 pending에 영구히 묶인다. 실행 한도는 잡 타임아웃보다 짧게 둬
+ * 실패를 status error로 남길 시간을 번다(AI_REVIEW_BUDGET_MS로 바꿀 수 있다 — 테스트용).
+ */
+const REQUEST_TIMEOUT_MS = 8 * 60_000;
+const RUN_BUDGET_MS = 25 * 60_000;
 
 /** 실제 git — PR 트리를 체크아웃하지 않고 객체만 가져와 읽는다 */
 export const gitRepo = {
@@ -442,7 +450,10 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
         return batches;
       };
 
-      return { tree, fileBodies, loadBodies, bodyBatches, gemini };
+      /** 이 커밋에 있는 파일인가 — 지적 설명이 가리킨 경로(refPaths)가 진짜 파일일 때만 싣는다 */
+      const has = (p) => Boolean(tree && !isNoiseFile(p) && repo.show(tree, p));
+
+      return { tree, fileBodies, loadBodies, bodyBatches, has, gemini };
     };
 
     const base = { env, pr, prNumber, headSha, rules, now, log, warn, repo };
@@ -473,6 +484,7 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
   const thinkingIdx = new Map(); // 모델별 — 한 모델의 400이 다른 모델의 형식을 바꾸지 않게
   let models = [];
   let intended = null;
+  const deadline = Date.now() + (Number(env.AI_REVIEW_BUDGET_MS) || RUN_BUDGET_MS);
 
   const g = {
     usage,
@@ -512,6 +524,9 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
         let attempt = 0;
         for (;;) {
           attempt += 1;
+          const left = deadline - Date.now();
+          // 실행 한도를 넘겼다 — 더 묻지 않고 실패로 돌려준다(부르는 쪽이 라운드를 error로 끝낸다)
+          if (left <= 0) return { model: null, json: null, error: "실행 시간 한도를 넘김" };
           const vi = thinkingIdx.get(model) || 0;
           log(`🤖 ${label} — ${model}${attempt > 1 ? ` (${attempt}/${budget})` : ""}`);
           // 네트워크가 끊기면 fetch가 던진다 — 5xx처럼 재시도·다음 후보로 가야지, 이미 끝낸 리뷰까지
@@ -532,6 +547,7 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
                   ...variants[vi],
                 },
               }),
+              signal: AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, left)),
             });
             if (res.ok) data = await res.json();
             else errText = await res.text();
@@ -595,7 +611,7 @@ function makeGemini({ env, fetch, apiKey, sleep, log, warn }) {
 
 /** 대화 — 작성자가 지적 스레드에 답했다. 코드를 다시 보고 수긍·하향·유지 중 하나로 답한다. */
 async function discuss(c) {
-  const { env, prNumber, headSha, rules, log, warn, gh, post, gemini, loadBodies } = c;
+  const { env, prNumber, headSha, rules, log, warn, gh, post, gemini, loadBodies, has } = c;
   const commentId = Number(env.COMMENT_ID);
   const target = discussTarget(await c.loadThreads(), commentId);
   if (target.skip) {
@@ -604,8 +620,10 @@ async function discuss(c) {
   }
   const t = target.thread;
   // 코드 없이 판정하면 작성자 주장의 어조만 보고 수긍·하향하게 된다 — 그럴 바엔 사람에게 둔다
-  const { text: bodies, loaded } = loadBodies([t.path], MAX_FULL_CONTEXT_CHARS);
-  if (!loaded) {
+  // 설명이 가리킨 바깥 파일도 싣는다 — 작성자는 흔히 그 파일을 고쳤다고 답한다
+  const refs = refPaths(t.text, t.path).filter(has);
+  const { text: bodies, loadedPaths } = loadBodies([t.path, ...refs], MAX_FULL_CONTEXT_CHARS);
+  if (!loadedPaths.has(t.path)) {
     warn("⚠️ 지적한 파일을 읽지 못해 대화를 건너뜁니다 — 코드 없이 판정하지 않습니다.");
     return { mode: "discuss", skipped: "no-code" };
   }
@@ -702,13 +720,20 @@ async function reviewRound(c) {
   const lineMap = promo ? new Map() : diffLineMap(prDiff);
 
   let threads = await c.loadThreads();
+  /** 지적 설명이 가리킨 바깥 파일(호출부·같은 테이블 소비자 등) — 실제 파일만 */
+  const refsCache = new Map();
+  const refsOf = (t) => {
+    if (!refsCache.has(t)) refsCache.set(t, refPaths(t.text, t.path).filter(c.has));
+    return refsCache.get(t);
+  };
   let effectiveMode = mode;
   let reviewDiff = prDiff;
   let range = "";
   if (mode === "incremental") {
     // 범위에 열린 지적의 파일도 넣는다 — 지적받은 파일을 되돌리거나 지우면 PR 파일에서 빠져, 범위를
     // PR 파일로만 잡으면 그 지적은 재확인되지 못하고 영원히 열려 있다
-    const openPaths = threads.filter((t) => !t.closed).map((t) => t.path);
+    // 설명이 가리킨 바깥 파일도 넣는다 — 그 파일만 고친 push가 증분에 잡혀야 재확인된다
+    const openPaths = threads.filter((t) => !t.closed).flatMap((t) => [t.path, ...refsOf(t)]);
     const scope = [...new Set([...prFiles, ...openPaths])];
     const prev = tree && repo.fetch(history.lastReviewedSha);
     // 범위가 비면 경로 없이 diff하지 않는다 — 그러면 merge로 들어온 무관한 파일이 전부 딸려 온다
@@ -745,7 +770,12 @@ async function reviewRound(c) {
   const testPaths = [...(recheckAll ? prFiles : deltaFiles)].filter(isTestPath);
   const isGap = (t) => /^test[-_]gap$/.test(t.category);
   const candidates = threads.filter(
-    (t) => !t.closed && (recheckAll || deltaFiles.has(t.path) || (isGap(t) && testPaths.length > 0)),
+    (t) =>
+      !t.closed &&
+      (recheckAll ||
+        deltaFiles.has(t.path) ||
+        refsOf(t).some((p) => deltaFiles.has(p)) ||
+        (isGap(t) && testPaths.length > 0)),
   );
   // 코드를 못 가져왔으면 재확인할 수 없다 — 그대로 검토 표식을 남기면 다음 증분이 그 파일을 안 건드리는 한
   // 고쳐진 지적이 다시는 재확인되지 않는다
@@ -801,11 +831,26 @@ async function reviewRound(c) {
   }
   const gapDone = new Set(jobs.flatMap((j) => j.targets));
   const gapSet = new Set(gapTargets);
+  // 설명이 바깥 파일을 가리키는 지적은 그 파일과 함께 묻는다 — 바깥에서 깨지는 결함은 바깥 파일을 고쳐서
+  // 닫히는데, 지적 파일만 실으면 고쳐졌는지 볼 수 없어 영영 열려 있다(#170). 한꺼번에 못 실으면 지적별로,
+  // 그때는 못 실은 파일에 "단정하지 말 것" 안내를 붙인다.
+  const refTargets = candidates.filter((t) => !gapDone.has(t) && !gapSet.has(t) && refsOf(t).length);
+  if (refTargets.length) {
+    const paths = [...new Set(refTargets.flatMap((t) => [t.path, ...refsOf(t)]))];
+    const all = loadBodies(paths, MAX_FULL_CONTEXT_CHARS, { notes: false });
+    if (paths.every((p) => all.loadedPaths.has(p))) jobs.push({ batch: all, targets: refTargets });
+    else
+      for (const t of refTargets) {
+        const b = loadBodies([t.path, ...refsOf(t)], MAX_FULL_CONTEXT_CHARS);
+        if (b.loadedPaths.has(t.path) && b.loaded > 1) jobs.push({ batch: b, targets: [t] });
+      }
+  }
+  const refDone = new Set(jobs.flatMap((j) => j.targets));
   // 테스트와 함께 싣지 못한 test-gap 지적은 테스트 없이 묻지 않는다 — 전체 리뷰·미기록 라운드라도. 증분에서
   // 지적 파일 자체가 바뀌었을 때만 그 파일로 본다(코드가 사라져 지적이 무의미해졌을 수 있다)
   const plain = candidates.filter(
     (t) =>
-      !gapDone.has(t) &&
+      !refDone.has(t) &&
       (gapSet.has(t)
         ? effectiveMode === "incremental" && deltaFiles.has(t.path)
         : recheckAll || deltaFiles.has(t.path)),
@@ -945,7 +990,9 @@ async function reviewRound(c) {
 
   // ── 검증 ──────────────────────────────────────────────────
   let refutedCount = 0;
-  const verifyBatches = findings.length ? c.bodyBatches(findings.map((f) => f.file)) : [];
+  // 지적마다 설명이 가리킨 바깥 파일을 바로 뒤에 둔다 — 묶음을 나눠도 대개 같은 묶음에 실린다
+  const verifyPaths = findings.flatMap((f) => [f.file, ...refPaths(f.description, f.file).filter(c.has)]);
+  const verifyBatches = findings.length ? c.bodyBatches(verifyPaths) : [];
   if (findings.length && !verifyBatches.length) {
     log("🔬 지적한 파일을 하나도 싣지 못해 검증을 건너뜁니다 — 코드 없이 폐기하지 않습니다.");
   }
