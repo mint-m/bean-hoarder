@@ -149,6 +149,10 @@ export default function Workspace({
     window.scrollTo({ top: 0 });
   }, []);
 
+  // 지금 열어 둔 원두 — 한 번만 거는 핸들러(뒤로가기)와 늦게 도착하는 응답(복원 뒤 다시 읽기)이 최신 값을 읽게
+  const openBean = useRef({ mode, confirmedKey });
+  openBean.current = { mode, confirmedKey };
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: 한 번만 건다 — isDirty는 ref만 읽어 첫 렌더의 것으로 충분하다
   useEffect(() => {
     history.replaceState({ bhStage: "input" }, "");
@@ -156,6 +160,13 @@ export default function Workspace({
       const next = ((e.state as { bhStage?: Stage } | null)?.bhStage ?? "input") as Stage;
       // 뒤로·앞으로가기도 "라벨 인쇄" 버튼과 같은 규칙 — 저장하지 않은 수정은 인쇄 화면에 들이지 않는다.
       // 이 기록 칸을 입력으로 바꿔 두어 같은 탐색이 되풀이돼도 인쇄로 새지 않게 한다.
+      // 새 원두를 쓰는 중이면(KEY 없음) 인쇄 화면은 원래 성립하지 않으니 말없이 입력에 머문다.
+      const { mode: m, confirmedKey: key } = openBean.current;
+      if (next === "print" && (m !== "edit" || !key)) {
+        history.replaceState({ bhStage: "input" }, "");
+        setStage("input");
+        return;
+      }
       if (next === "print" && isDirty()) {
         history.replaceState({ bhStage: "input" }, "");
         setStage("input");
@@ -165,6 +176,7 @@ export default function Workspace({
         });
         return;
       }
+      if (next === "print") setStatus({ msg: "", cls: "" }); // 입력 화면의 말을 인쇄 화면에 끌고 가지 않는다(버튼과 같다)
       setStage(next);
       window.scrollTo({ top: 0 });
     };
@@ -412,8 +424,13 @@ export default function Workspace({
   }, [call]);
 
   // ── 원두 목록 ───────────────────────────────────────────────
-  const refreshList = useCallback(async (): Promise<BeanPublicRow[] | null> => {
+  // 다시 읽기는 저장·복원·처음 열기가 겹쳐 부른다 — 마지막 요청의 응답만 반영해 늦게 온 옛 목록이 새 목록을 덮지 않게.
+  const listReq = useRef(0);
+  /** 원두 목록을 다시 읽는다. 실패면 null, 더 새 요청에 밀렸으면 undefined(아무것도 반영하지 않았다) */
+  const refreshList = useCallback(async (): Promise<BeanPublicRow[] | null | undefined> => {
+    const seq = ++listReq.current;
     const { body } = await call<{ beans: BeanPublicRow[] }>("/api/beans");
+    if (seq !== listReq.current) return undefined;
     if (!body?.ok || !body.beans) {
       setBeans(null);
       setListFailed(true);
@@ -434,8 +451,6 @@ export default function Workspace({
   // CSV 복원은 설정 서랍에서 어느 화면에서든 할 수 있다 — 지금 열어 둔 원두가 복원으로 바뀌었으면 폼도 따라가야
   // 옛 값이 인쇄되거나, 수정 저장이 방금 복원한 값을 덮어쓰지 않는다. 고치던 중이면 덮어쓰지 않고 알리기만 한다.
   // 복원이 일으킨 다시 읽기의 **응답**으로만 맞춘다 — 응답 전의 목록은 복원 전 값이다.
-  const openBean = useRef({ mode, confirmedKey });
-  openBean.current = { mode, confirmedKey };
   const syncAfterRestore = (list: BeanPublicRow[]) => {
     const { mode: m, confirmedKey: key } = openBean.current;
     if (m !== "edit" || !key) return;
@@ -447,7 +462,8 @@ export default function Workspace({
     const dirty = isDirty();
     // 기준은 언제나 서버에 저장된 값이다 — 고치던 칸을 복원 전 값으로 되돌려도 "수정 있음"으로 남는다
     savedFormRef.current = next;
-    if (dirty) {
+    // 고치던 값이 마침 복원한 값과 같다면 덮어쓸 것이 없다 — 아래로 내려가 그대로 맞춘다
+    if (dirty && isDirty()) {
       setStatus({
         msg: `복원으로 ${key} 의 저장된 값이 바뀌었습니다 — 지금 수정 저장하면 복원한 값을 덮어씁니다.`,
         cls: "error",
@@ -466,8 +482,16 @@ export default function Workspace({
     listVersion.current = beansVersion;
     refreshLogos();
     refreshList().then((list) => {
-      // 연달아 복원했으면 마지막 복원의 응답만 반영한다
-      if (restored && list && listVersion.current === beansVersion) syncAfterRestore(list);
+      // 더 새 다시 읽기(연달은 복원, 수정 저장)에 밀린 응답은 버린다 — 그쪽이 더 새 값을 반영한다
+      if (!restored || list === undefined || listVersion.current !== beansVersion) return;
+      if (list) syncAfterRestore(list);
+      else if (openBean.current.mode === "edit") {
+        // 복원은 됐는데 다시 읽지 못했다 — 지금 화면은 복원 전 값일 수 있다
+        setStatus({
+          msg: "복원 뒤 원두를 다시 읽지 못했습니다 — 새로고침한 뒤 인쇄·수정하세요.",
+          cls: "error",
+        });
+      }
     });
   }, [refreshLogos, refreshList, beansVersion]);
 

@@ -353,6 +353,51 @@ test("랩: 인쇄 화면을 열어 둔 채 CSV를 복원하면 그 원두를 다
   await expect(page.locator(".print-stage")).toContainText(`복원한 값으로 ${key} 를 다시 불러왔습니다`);
 });
 
+// 고치던 중에 복원이 그 원두를 바꾸면 덮어쓰지 않고 알린다. 저장 기준은 복원한 값이 되므로, 고치던 칸을
+// 원래대로 되돌려도 여전히 "저장 안 한 수정"이다 — 옛 값으로 인쇄되지 않는다.
+test("랩: 고치던 중에 CSV를 복원하면 입력을 지키고 알리며, 인쇄는 저장 뒤에만 열린다", async ({
+  page,
+}, info) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  const stamp = Date.now().toString(36);
+  const [before, after] = [`Dirty Before ${stamp}`, `Dirty After ${stamp}`];
+  const token = await page.evaluate(() => localStorage.getItem("bh_session"));
+  const res = await page.request.post("/api/beans", {
+    headers: { Authorization: `Bearer ${token}` },
+    data: {
+      ROASTERY: "DIRTY ROASTERY",
+      ORIGIN: "KENYA",
+      COFFEE_NAME: before,
+      VARIETY: "SL28",
+      PROCESS: "Washed",
+      ROAST_DATE: "26.06.01",
+    },
+  });
+  const { key } = (await res.json()) as { key: string };
+
+  await page.goto(`/lab/?edit=${key}`);
+  await page.locator(".step-head").first().click();
+  const roastery = page.getByPlaceholder("SEY", { exact: true });
+  await roastery.fill("DIRTY ROASTERYX");
+
+  await page.getByRole("button", { name: "설정" }).click();
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "백업 다운로드" }).click();
+  const csv = await readFile(await (await downloading).path(), "utf8");
+  const edited = info.outputPath("restore-dirty.csv");
+  await writeFile(edited, csv.replace(before, after));
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(edited);
+  await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press("Escape");
+
+  await expect(page.getByText(`복원으로 ${key} 의 저장된 값이 바뀌었습니다`)).toBeVisible();
+  await expect(roastery).toHaveValue("DIRTY ROASTERYX"); // 고치던 입력은 그대로
+
+  await roastery.fill("DIRTY ROASTERY"); // 원래대로 되돌려도 코스 이름이 복원 값과 달라 여전히 저장이 먼저다
+  await expect(page.getByRole("button", { name: "라벨 인쇄 — 먼저 수정 저장" })).toBeDisabled();
+});
+
 // 목록 조회가 잠깐 실패했으면 새로고침이 곧 재시도여야 한다 — 덱에서 받은 주소를 지우지 않는다.
 test("랩: 원두를 불러오지 못하면 덱에서 받은 주소를 남겨 새로고침으로 다시 연다", async ({ page }) => {
   await login(page);
