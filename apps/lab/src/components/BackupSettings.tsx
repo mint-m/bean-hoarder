@@ -6,7 +6,10 @@ import type { Account } from "@bnhd/session";
 import { useRef } from "react";
 import { api } from "../lib/api";
 import { download } from "../lib/format";
+import type { WriteGate } from "../lib/restoring";
 import type { StatusLine } from "../types";
+
+const SAVING_MSG = "원두를 저장하는 중입니다 — 저장이 끝나면 다시 복원해 주세요.";
 
 interface Props {
   account: Account;
@@ -16,6 +19,10 @@ interface Props {
   setBusy: (b: boolean) => void;
   /** 복원으로 원두가 바뀌었다 — 랩이 들고 있는 원두(중복 확인·추천)를 다시 읽게 한다 */
   onImported: () => void;
+  /** 복원 요청을 보냈다(true)·끝났다(false) — 도는 동안 랩이 열어 둔 원두의 인쇄·저장을 막는다 */
+  onRestoring: (active: boolean) => void;
+  /** 같은 계정의 저장과 복원을 서로 배제한다 — 저장 중이면 복원을 보내지 않는다 */
+  writeGate: WriteGate;
   onSessionExpired: () => void;
   /** 이 서랍이 아직 같은 계정의 것인가 — 늦게 끝난 읽기·내려받기가 다음 계정 화면에서 묻거나 보내지 않게 */
   isAlive: () => boolean;
@@ -28,17 +35,23 @@ export default function BackupSettings({
   busy,
   setBusy,
   onImported,
+  onRestoring,
+  writeGate,
   onSessionExpired,
   isAlive,
 }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
+  // busy는 다음 렌더에야 바뀐다 — 같은 틱에 두 번 눌리거나 파일 선택과 내려받기가 겹쳐도 하나만 돌게 ref로 잠근다
+  const running = useRef(false);
 
   async function locked(task: () => Promise<void>) {
-    if (busy) return;
+    if (running.current || busy) return;
+    running.current = true;
     setBusy(true);
     try {
       await task();
     } finally {
+      running.current = false;
       setBusy(false);
     }
   }
@@ -71,6 +84,11 @@ export default function BackupSettings({
       }
       // 읽는 동안 로그아웃·계정 전환이 있었다 — 다음 화면 위에 묻거나 이전 계정 토큰으로 보내지 않는다
       if (!isAlive()) return;
+      // 저장 중이면 묻기 전에 알린다 — 확인 창이 떠 있는 동안에는 저장이 끝나지 않아 "확인"이 늘 거절된다
+      if (writeGate.blocked("restore", account.usercode)) {
+        setStatus({ msg: SAVING_MSG, cls: "error" });
+        return;
+      }
       if (
         !confirm(
           "백업 CSV의 내용으로 복원합니다.\n같은 KEY가 이미 있으면 백업 내용으로 덮어씁니다. 계속할까요?",
@@ -82,30 +100,48 @@ export default function BackupSettings({
   }
 
   async function restore(text: string) {
-    setStatus({ msg: "복원 중…", cls: "ok" });
-    const { status: http, body } = await api<{
-      added: number;
-      updated: number;
-      skipped: { key: string; reason: string }[];
-      skippedTotal: number;
-    }>("/api/import", account.token, {
-      method: "POST",
-      headers: { "Content-Type": "text/csv;charset=utf-8" },
-      body: text,
-    });
-    if (http === 401) return onSessionExpired();
-    if (!body?.ok) return setStatus({ msg: body?.error || "복원 실패", cls: "error" });
-    let msg = `복원 완료 — 추가 ${body.added} · 덮어쓰기 ${body.updated}`;
-    if (body.skippedTotal) {
-      msg += ` · 건너뜀 ${body.skippedTotal}`;
-      const reasons = (body.skipped || [])
-        .slice(0, 3)
-        .map((s) => `${s.key}: ${s.reason}`)
-        .join(" / ");
-      if (reasons) msg += ` (${reasons}${body.skippedTotal > 3 ? " …" : ""})`;
+    const usercode = account.usercode;
+    // 저장과 복원이 서버에서 겹치면 어느 쪽이 나중에 썼는지 몰라 화면을 맞출 수 없다 — 저장이 끝난 뒤에 복원한다
+    if (!writeGate.tryBegin("restore", usercode)) {
+      setStatus({ msg: SAVING_MSG, cls: "error" });
+      return;
     }
-    setStatus({ msg, cls: "ok" });
-    onImported();
+    setStatus({ msg: "복원 중…", cls: "ok" });
+    onRestoring(true);
+    // 끝 알림은 onImported와 같은 틱에 보낸다 — 사이가 벌어지면 "요청 끝"과 "다시 읽기 시작" 사이에 잠금이 빈다
+    try {
+      const { status: http, body } = await api<{
+        added: number;
+        updated: number;
+        skipped: { key: string; reason: string }[];
+        skippedTotal: number;
+      }>("/api/import", account.token, {
+        method: "POST",
+        headers: { "Content-Type": "text/csv;charset=utf-8" },
+        body: text,
+      });
+      if (http === 401) return onSessionExpired();
+      if (!body?.ok) {
+        setStatus({ msg: body?.error || "복원 실패", cls: "error" });
+        // 복원은 50개 단위로 나눠 쓰므로 실패해도 앞 묶음은 이미 덮어썼을 수 있다 — 열어 둔 원두를 다시 읽게 한다
+        onImported();
+        return;
+      }
+      let msg = `복원 완료 — 추가 ${body.added} · 덮어쓰기 ${body.updated}`;
+      if (body.skippedTotal) {
+        msg += ` · 건너뜀 ${body.skippedTotal}`;
+        const reasons = (body.skipped || [])
+          .slice(0, 3)
+          .map((s) => `${s.key}: ${s.reason}`)
+          .join(" / ");
+        if (reasons) msg += ` (${reasons}${body.skippedTotal > 3 ? " …" : ""})`;
+      }
+      setStatus({ msg, cls: "ok" });
+      onImported();
+    } finally {
+      onRestoring(false);
+      writeGate.end("restore", usercode);
+    }
   }
 
   return (

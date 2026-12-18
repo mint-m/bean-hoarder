@@ -18,6 +18,7 @@ import { effectiveLabelDesign, insertByPriority, loadDesign, saveDesign } from "
 import { findDuplicate } from "./lib/duplicate";
 import { capitalizeNoteSegments, dotToIso, isoOffset, isoToDot, withUnit } from "./lib/format";
 import { geminiExtract } from "./lib/gemini";
+import type { WriteGate } from "./lib/restoring";
 import { collectMyNotes, DEFAULT_PRINT_WEIGHT } from "./lib/suggest";
 import { type BeanPublicRow, emptyForm, type FormKey, type FormState, type StatusLine } from "./types";
 
@@ -60,6 +61,10 @@ export interface LogoState {
 // 새로고침하면 열어 둔 원두가 아니라 빈 등록 화면이 뜬다 — 원두는 덱에서 다시 연다
 const STALE_MSG = "복원 뒤 원두를 다시 읽지 못했습니다 — 덱에서 이 원두를 다시 열어 인쇄·수정하세요.";
 const SYNCING_MSG = "복원한 값을 확인하는 중입니다 — 잠시 뒤 다시 눌러 주세요.";
+const RESTORING_MSG = "CSV 복원이 도는 중입니다 — 복원이 끝나면 다시 눌러 주세요.";
+const missingMsg = (key: string | null) =>
+  `${key} 가 원두 목록에 없습니다 — 지워졌을 수 있어 인쇄·저장을 막았습니다. 덱에서 다시 열거나 처음부터 시작하세요.`;
+type StaleReason = null | "reread" | "missing";
 
 // 한 번에 한 맥락만 보여준다 — 입력하다가 인쇄가 같이 눈에 들어오면 무엇을 하던 중인지 흐려진다.
 type Stage = "input" | "print";
@@ -81,6 +86,8 @@ export default function Workspace({
   account,
   devMode = false,
   beansVersion,
+  importing = false,
+  writeGate,
   onSessionExpired,
   onOpenSettings,
   onAiRemaining,
@@ -90,6 +97,10 @@ export default function Workspace({
   devMode?: boolean;
   /** 설정 서랍의 CSV 복원이 원두를 바꿀 때마다 오른다 — 들고 있는 원두를 다시 읽는 계기 */
   beansVersion: number;
+  /** 설정 서랍의 CSV 복원 요청이 서버에서 원두를 덮어쓰는 중이다 — 끝날 때까지 열어 둔 원두의 인쇄·저장을 막는다 */
+  importing?: boolean;
+  /** 같은 계정의 저장과 복원을 서로 배제한다 — 복원이 도는 동안에는 저장을 보내지 않는다 */
+  writeGate: WriteGate;
   onSessionExpired: () => void;
   onOpenSettings: () => void;
   /** 서버가 알려 준 오늘 남은 AI 대행 횟수 — 설정 서랍의 "오늘 N번 남음"이 같은 숫자를 보게 App에 올린다(#103) */
@@ -136,17 +147,25 @@ export default function Workspace({
   const [stage, setStage] = useState<Stage>("input");
   // 덱에서 넘어온 원두 — 원두 목록이 도착해 열 때까지 빈 등록 화면 대신 기다리는 중임을 보인다
   const [deepLink, setDeepLink] = useState(readDeepLink);
+  const deepLinkRef = useRef(deepLink);
+  deepLinkRef.current = deepLink;
   const [listFailed, setListFailed] = useState(false);
   // 마지막으로 저장했거나 불러온 폼 — 지금 폼과 다르면 페이지를 떠날 때 붙잡는다
   const savedFormRef = useRef(form);
   /** 마지막으로 저장했거나 불러온 뒤 폼을 고쳤는지 */
-  // 복원 뒤 원두를 다시 읽지 못했다 — 화면의 값이 서버와 같은지 모르므로, 다시 읽거나 저장·새로 열 때까지 인쇄를 막는다
-  const [stale, setStaleState] = useState(false);
-  const staleRef = useRef(false);
-  function setStale(v: boolean) {
-    staleRef.current = v;
-    setStaleState(v);
+  // 복원 뒤 화면의 값을 믿을 수 없다 — 다시 읽거나 저장·새로 열 때까지 인쇄를 막는다.
+  // reread: 다시 읽지 못해 서버와 같은지 모른다 · missing: 다시 읽은 목록에 열어 둔 원두가 없다(지워졌을 수 있다)
+  const [staleReason, setStaleReason] = useState<StaleReason>(null);
+  const staleRef = useRef<StaleReason>(null);
+  function setStale(v: boolean | StaleReason) {
+    const r = v === true ? "reread" : v === false ? null : v;
+    staleRef.current = r;
+    setStaleReason(r);
   }
+  const stale = staleReason !== null;
+  /** 막은 이유에 맞는 안내 — 목록에 없는 원두에 "다시 읽지 못했다"고 하지 않는다 */
+  const staleMsg = () =>
+    staleRef.current === "missing" ? missingMsg(openBean.current.confirmedKey) : STALE_MSG;
   // 복원은 끝났지만 다시 읽기 응답이 아직 없다 — 화면은 복원 전 값이므로 응답이 올 때까지 인쇄·저장을 막는다.
   // stale과 달리 인쇄 화면에서 쫓아내지 않는다(곧 풀린다).
   const [syncing, setSyncingState] = useState(false);
@@ -155,6 +174,32 @@ export default function Workspace({
     syncingRef.current = v;
     setSyncingState(v);
   }
+  const listVersion = useRef(beansVersion); // 마지막으로 다시 읽기를 시작한 계기
+  const importingRef = useRef(importing);
+  importingRef.current = importing;
+  const beansVersionRef = useRef(beansVersion);
+  beansVersionRef.current = beansVersion;
+  /**
+   * 열어 둔 원두가 복원 때문에 서버와 어긋났을 수 있는 구간인가 — 복원 요청이 도는 중(importing),
+   * 복원은 끝났지만 다시 읽기를 아직 시작하지 않은 렌더 사이(listVersion), 다시 읽기 응답을 기다리는 중(syncing).
+   * 셋 중 하나라도 걸리면 화면은 복원 전 값일 수 있다. 한 번만 거는 핸들러도 읽게 ref로 본다.
+   */
+  function restoreLocked(): boolean {
+    if (openBean.current.mode !== "edit") return false;
+    return syncingRef.current || importingRef.current || listVersion.current !== beansVersionRef.current;
+  }
+  // 진행 중인 저장 — 같은 저장을 두 번 보내지 않고, 응답 전에는 인쇄 화면에 들이지 않는다(서버 값이 아직 정해지지 않았다)
+  const [saving, setSavingState] = useState(false);
+  const savingRef = useRef(false);
+  function setSaving(v: boolean) {
+    savingRef.current = v;
+    setSavingState(v);
+  }
+  // 복원 뒤 맞추기를 기다리는 중 — 누가 부른 다시 읽기든 **가장 새 응답**이 맞춘다. 저장 등이 부른 다시 읽기가
+  // 복원의 다시 읽기를 밀어내도 맞추기가 빠지지 않게(밀린 응답은 아무것도 반영하지 않는다)
+  const restoreSyncPending = useRef(false);
+  const applyRestoreList = useRef<(list: BeanPublicRow[] | null) => void>(() => {});
+  const openSeq = useRef(0); // 처음부터·다른 원두 열기마다 오른다 — 늦게 온 저장 응답이 지금 화면의 것인지 가린다
   function isDirty(): boolean {
     const saved = savedFormRef.current;
     return (Object.keys(saved) as FormKey[]).some((k) => formRef.current[k] !== saved[k]);
@@ -186,16 +231,21 @@ export default function Workspace({
         setStage("input");
         return;
       }
-      if (next === "print" && syncingRef.current) {
+      if (next === "print" && restoreLocked()) {
         history.replaceState({ bhStage: "input" }, "");
         setStage("input");
         setStatus({ msg: SYNCING_MSG, cls: "error" });
         return;
       }
+      if (next === "print" && savingRef.current) {
+        history.replaceState({ bhStage: "input" }, "");
+        setStage("input");
+        return;
+      }
       if (next === "print" && staleRef.current) {
         history.replaceState({ bhStage: "input" }, "");
         setStage("input");
-        setStatus({ msg: STALE_MSG, cls: "error" });
+        setStatus({ msg: staleMsg(), cls: "error" });
         return;
       }
       if (next === "print" && isDirty()) {
@@ -462,21 +512,26 @@ export default function Workspace({
     const seq = ++listReq.current;
     const { body } = await call<{ beans: BeanPublicRow[] }>("/api/beans");
     if (seq !== listReq.current) return undefined;
-    if (!body?.ok || !body.beans) {
+    const list = body?.ok && body.beans ? body.beans : null;
+    if (!list) {
       setBeans(null);
       setListFailed(true);
-      return null;
+    } else {
+      setListFailed(false);
+      setBeans(list);
+      const re = new RegExp(`^${account.usercode}${YY}-(\\d{3})$`);
+      let max = 0;
+      for (const b of list) {
+        const m = re.exec(b.KEY);
+        if (m) max = Math.max(max, Number.parseInt(m[1] as string, 10));
+      }
+      setPreviewSeq(max + 1);
     }
-    setListFailed(false);
-    setBeans(body.beans);
-    const re = new RegExp(`^${account.usercode}${YY}-(\\d{3})$`);
-    let max = 0;
-    for (const b of body.beans) {
-      const m = re.exec(b.KEY);
-      if (m) max = Math.max(max, Number.parseInt(m[1] as string, 10));
+    if (restoreSyncPending.current) {
+      restoreSyncPending.current = false;
+      applyRestoreList.current(list);
     }
-    setPreviewSeq(max + 1);
-    return body.beans;
+    return list;
   }, [call, account.usercode]);
 
   // CSV 복원은 설정 서랍에서 어느 화면에서든 할 수 있다 — 지금 열어 둔 원두가 복원으로 바뀌었으면 폼도 따라가야
@@ -490,7 +545,14 @@ export default function Workspace({
     const { mode: m, confirmedKey: key } = openBean.current;
     if (m !== "edit" || !key) return;
     const row = list.find((b) => b.KEY === key);
-    if (!row) return;
+    if (!row) {
+      // 복원한 목록에 이 원두가 없다 — 다른 화면에서 지웠을 수 있다. 없는 KEY의 QR을 인쇄하지 않게 막고 입력으로 물린다.
+      setStale("missing");
+      history.replaceState({ bhStage: "input" }, "");
+      setStage("input");
+      setStatus({ msg: missingMsg(key), cls: "error" });
+      return;
+    }
     const { next } = rowToForm(row);
     const saved = savedFormRef.current;
     if ((Object.keys(next) as FormKey[]).every((k) => next[k] === saved[k])) return; // 이 원두는 복원으로 바뀌지 않았다
@@ -510,27 +572,31 @@ export default function Workspace({
     pruneSelections(next);
     setStatus({ msg: `복원한 값으로 ${key} 를 다시 불러왔습니다.`, cls: "ok" });
   };
-  const listVersion = useRef(beansVersion); // 마지막으로 다시 읽기를 시작한 계기
-  // biome-ignore lint/correctness/useExhaustiveDependencies: beansVersion은 값이 아니라 "다시 읽어라"는 계기다 (syncAfterRestore는 ref만 읽는다)
+  // 복원 뒤 다시 읽은 응답으로 열어 둔 원두를 맞추고 잠금을 푼다 — refreshList가 가장 새 응답에서 부른다
+  applyRestoreList.current = (list) => {
+    setSyncing(false);
+    if (list) syncAfterRestore(list);
+    else if (openBean.current.mode === "edit") {
+      // 복원은 됐는데 다시 읽지 못했다 — 지금 화면은 복원 전 값일 수 있다. 인쇄 화면이었다면 입력으로 물린다.
+      setStale(true);
+      history.replaceState({ bhStage: "input" }, "");
+      setStage("input");
+      setStatus({ msg: STALE_MSG, cls: "error" });
+    }
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: beansVersion이 바뀔 때만 돈다 (setSyncing은 ref·setter만 쓴다)
   useEffect(() => {
     const restored = listVersion.current !== beansVersion;
     listVersion.current = beansVersion;
     refreshLogos();
-    if (restored && openBean.current.mode === "edit") setSyncing(true);
-    refreshList().then((list) => {
-      // 더 새 복원이 있으면 잠금은 그 복원의 응답이 푼다
-      if (restored && listVersion.current === beansVersion) setSyncing(false);
-      // 더 새 다시 읽기(연달은 복원, 새로 시작)에 밀린 응답은 버린다 — 그쪽이 더 새 값을 반영한다
-      if (!restored || list === undefined || listVersion.current !== beansVersion) return;
-      if (list) syncAfterRestore(list);
-      else if (openBean.current.mode === "edit") {
-        // 복원은 됐는데 다시 읽지 못했다 — 지금 화면은 복원 전 값일 수 있다. 인쇄 화면이었다면 입력으로 물린다.
-        setStale(true);
-        history.replaceState({ bhStage: "input" }, "");
-        setStage("input");
-        setStatus({ msg: STALE_MSG, cls: "error" });
-      }
-    });
+    // 맞출 것은 열어 둔(또는 덱 링크로 곧 열릴) 저장된 원두뿐이다 — 새 원두 입력 중에 걸어 두면, 다시 읽기
+    // 응답 전에 등록한 새 원두에 복원 맞추기가 걸린다. 덱 링크는 이 렌더의 복원 전 목록으로 먼저 열릴 수 있다.
+    if (restored && (openBean.current.mode === "edit" || deepLinkRef.current)) {
+      restoreSyncPending.current = true;
+      setSyncing(true);
+    }
+    // 연달은 복원·저장이 부른 다시 읽기에 밀리면 그쪽의 (더 새) 응답이 맞춘다
+    refreshList();
   }, [refreshLogos, refreshList, beansVersion]);
 
   // 덱의 카드 메뉴로 넘어온 경우 — 목록이 도착하면 그 원두를 편집(`?edit`)이나 인쇄(`?print`) 화면으로 연다.
@@ -573,6 +639,7 @@ export default function Workspace({
 
   // ── 저장 / 초기화 / 편집 / 삭제 ─────────────────────────────
   async function save() {
+    if (savingRef.current) return; // 이미 보낸 저장의 응답을 기다리는 중이다 — 검사·확인 창도 다시 띄우지 않는다
     const missing: string[] = [];
     let firstMissing: FormKey | null = null;
     const need = (filled: string, key: FormKey, label: string) => {
@@ -597,6 +664,12 @@ export default function Workspace({
     // 그래서 원두를 가르는 필드가 하나라도 다르면 다른 원두로 본다 — 같은 봉지를 두 번 등록하는
     // 경우는 같은 출처에서 같은 값이 채워지므로 전부 일치해 여전히 걸린다.
     // (출처 URL이 같은 경우는 인테이크가 가져오기 전에 먼저 걸러 낸다 — findByUrl)
+    // 복원이 도는 중이면 중복 확인 창을 띄우기 전에 알린다 — 창이 떠 있는 동안에는 복원이 끝나지 않아 "확인"이
+    // 늘 거절된다(수정 저장은 아래 restoreLocked가 창보다 먼저 막는다)
+    if (mode === "new" && writeGate.blocked("save", account.usercode)) {
+      setStatus({ msg: RESTORING_MSG, cls: "error" });
+      return;
+    }
     if (mode === "new") {
       const dup = findDuplicate(beans || [], row);
       if (
@@ -615,8 +688,13 @@ export default function Workspace({
       }
     }
     // 복원한 값이 아직 화면에 오지 않았다 — 지금 저장하면 복원 전 폼으로 방금 복원한 값을 덮어쓴다
-    if (mode === "edit" && syncingRef.current) {
+    if (mode === "edit" && restoreLocked()) {
       setStatus({ msg: SYNCING_MSG, cls: "error" });
+      return;
+    }
+    // 목록에 없는 원두는 저장할 곳이 없다 — 지워진 KEY로 보내지 않는다
+    if (mode === "edit" && staleRef.current === "missing") {
+      setStatus({ msg: staleMsg(), cls: "error" });
       return;
     }
     // 복원 뒤 다시 읽지 못했다면 이 폼은 복원 전 값일 수 있다 — 저장은 방금 복원한 서버 값을 덮어쓴다
@@ -634,40 +712,69 @@ export default function Workspace({
     const payload: Record<string, string> = { ...row, YEAR: YY };
     delete payload.KEY;
     const wasEdit = mode === "edit";
+    const sent = form; // 보낸 값 — 응답을 기다리는 동안 고친 칸은 저장되지 않았다
+    const seq = openSeq.current;
+    // 저장과 복원은 서로 배제한다 — 서버에서 겹치면 어느 쪽이 나중에 썼는지 몰라 화면을 서버 값에 맞출 수 없다
+    const usercode = account.usercode;
+    if (!writeGate.tryBegin("save", usercode)) {
+      setStatus({ msg: RESTORING_MSG, cls: "error" });
+      return;
+    }
     setStatus({ msg: wasEdit ? "수정 저장 중…" : "등록 중…", cls: "ok" });
-    const { body } = wasEdit
-      ? await call<{ key: string }>(`/api/bean/${confirmedKey}`, {
+    setSaving(true);
+    const { body } = await (wasEdit
+      ? call<{ key: string }>(`/api/bean/${confirmedKey}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         })
-      : await call<{ key: string }>("/api/beans", {
+      : call<{ key: string }>("/api/beans", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
-        });
+        })
+    ).finally(() => {
+      setSaving(false);
+      writeGate.end("save", usercode);
+    });
     if (body?.ok && body.key) {
+      const done = wasEdit ? `수정 저장 완료 — ${body.key}` : `등록 완료 — KEY ${body.key} 확정`;
+      // 기다리는 동안 처음부터 시작했거나 다른 원두를 열었다 — 그 화면을 이 응답으로 바꾸지 않는다
+      if (openSeq.current !== seq) {
+        refreshList();
+        setStatus({ msg: `앞서 보낸 저장이 끝났습니다 — ${body.key}`, cls: "ok" });
+        return;
+      }
       setMode("edit");
       setConfirmedKey(body.key);
-      savedFormRef.current = form;
-      setStale(false); // 방금 저장한 값이 서버의 값이다
-      setStatus({
-        msg: wasEdit ? `수정 저장 완료 — ${body.key}` : `등록 완료 — KEY ${body.key} 확정`,
-        cls: "ok",
-      });
+      savedFormRef.current = sent;
+      // 방금 저장한 값이 서버의 값이다 — 앞선 복원 맞추기를 여기에 걸지 않는다(대기와 잠금은 늘 짝으로 푼다)
+      setSyncing(false);
+      restoreSyncPending.current = false;
       refreshList();
+      setStale(false); // 방금 저장한 값이 서버의 값이다
+      // 기다리는 동안 고친 칸이 있으면 그 값은 서버에 없다 — 인쇄 화면으로 넘기지 않고 다시 저장하게 둔다
+      if (isDirty()) {
+        setStatus({ msg: `${done} — 저장하는 동안 고친 내용은 아직 저장되지 않았습니다.`, cls: "error" });
+        return;
+      }
+      setStatus({ msg: done, cls: "ok" });
       goStage("print"); // 등록 다음에 할 일은 인쇄다 — 바로 그 화면으로 넘긴다
+    } else if (openSeq.current !== seq) {
+      setStatus({ msg: `앞서 보낸 저장이 실패했습니다 — ${body?.error || "저장 실패"}`, cls: "error" });
     } else {
       setStatus({ msg: body?.error || "저장 실패", cls: "error" });
     }
   }
 
   function startNew() {
+    openSeq.current++;
     const next = emptyForm();
     setForm(next);
     savedFormRef.current = next;
     setStale(false);
     setSyncing(false); // 복원 확인 잠금은 지금 닫는 원두의 것이다 — 새 원두의 인쇄·저장까지 막지 않는다
+    restoreSyncPending.current = false; // 닫는 원두의 맞추기도 버린다 — 새 원두에 복원 맞추기를 걸지 않게
     setAutofillText("");
     setAutofillStatus({ msg: "", cls: "" });
     setLogo({ dataUrl: null, source: null });
@@ -735,6 +842,7 @@ export default function Workspace({
     if (!b) return null;
     const g = (k: string) => String(b[k] || "");
     const { next, retyped } = rowToForm(b);
+    openSeq.current++;
     setForm(next);
     savedFormRef.current = next;
     setStale(false);
@@ -954,7 +1062,9 @@ export default function Workspace({
   // KEY가 없으면 인쇄 화면은 성립하지 않는다 (뒤로가기로 흘러들어온 경우 입력으로 되돌린다)
   const view: Stage = stage === "print" && !confirmedKey ? "input" : stage;
   const editDirty = mode === "edit" && isDirty();
-  const printBlocked = editDirty || (mode === "edit" && (stale || syncing));
+  // 복원 요청 중·다시 읽기 전·응답 대기 중 — restoreLocked와 같은 구간을 렌더에서 본다
+  const restoreBusy = mode === "edit" && (syncing || importing || listVersion.current !== beansVersion);
+  const printBlocked = editDirty || saving || (mode === "edit" && stale) || restoreBusy;
 
   if (deepLink) {
     return (
@@ -1024,7 +1134,7 @@ export default function Workspace({
                       type="button"
                       disabled={printBlocked}
                       title={
-                        editDirty && !stale && !syncing
+                        editDirty && !stale && !restoreBusy
                           ? "수정 저장을 누르면 인쇄 화면으로 넘어갑니다"
                           : undefined
                       }
@@ -1033,13 +1143,17 @@ export default function Workspace({
                         goStage("print");
                       }}
                     >
-                      {syncing
-                        ? "라벨 인쇄 — 복원한 값 확인 중"
-                        : stale
-                          ? "라벨 인쇄 — 덱에서 다시 열기"
-                          : editDirty
-                            ? "라벨 인쇄 — 먼저 수정 저장"
-                            : "라벨 인쇄 →"}
+                      {saving
+                        ? "라벨 인쇄 — 저장 중"
+                        : restoreBusy
+                          ? "라벨 인쇄 — 복원한 값 확인 중"
+                          : staleReason === "missing"
+                            ? "라벨 인쇄 — 목록에 없는 원두"
+                            : stale
+                              ? "라벨 인쇄 — 덱에서 다시 열기"
+                              : editDirty
+                                ? "라벨 인쇄 — 먼저 수정 저장"
+                                : "라벨 인쇄 →"}
                     </button>
                   )}
                   <button type="button" onClick={startNew}>
@@ -1073,7 +1187,7 @@ export default function Workspace({
           setPrintPackDate={setPrintPackDate}
           onBack={() => goStage("input")}
           onNew={startNew}
-          syncing={syncing}
+          syncing={restoreBusy}
           qrExport={
             <QrExport
               key={confirmedKey}

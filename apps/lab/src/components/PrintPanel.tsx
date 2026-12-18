@@ -91,11 +91,10 @@ export default function PrintPanel(p: Props) {
       <h2>
         라벨 인쇄 <span className="h2-aux">확정 KEY {p.confirmedKey}</span>
       </h2>
-      {p.status.msg && (
-        <div role="status" className={`status-line ${p.status.cls}`}>
-          {p.status.msg}
-        </div>
-      )}
+      {/* 라이브 리전은 늘 둔다 — 메시지와 함께 새로 끼우면 화면 낭독기가 첫 알림을 놓친다(빈 줄은 CSS가 접는다) */}
+      <div role="status" className={`status-line ${p.status.cls}`}>
+        {p.status.msg}
+      </div>
 
       <div className="label-split">
         <div className="label-split-col">
