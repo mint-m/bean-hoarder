@@ -147,6 +147,8 @@ export default function Workspace({
   const [stage, setStage] = useState<Stage>("input");
   // 덱에서 넘어온 원두 — 원두 목록이 도착해 열 때까지 빈 등록 화면 대신 기다리는 중임을 보인다
   const [deepLink, setDeepLink] = useState(readDeepLink);
+  const deepLinkRef = useRef(deepLink);
+  deepLinkRef.current = deepLink;
   const [listFailed, setListFailed] = useState(false);
   // 마지막으로 저장했거나 불러온 폼 — 지금 폼과 다르면 페이지를 떠날 때 붙잡는다
   const savedFormRef = useRef(form);
@@ -587,9 +589,9 @@ export default function Workspace({
     const restored = listVersion.current !== beansVersion;
     listVersion.current = beansVersion;
     refreshLogos();
-    // 맞출 것은 열어 둔 저장된 원두뿐이다 — 새 원두 입력 중에 걸어 두면, 다시 읽기 응답 전에 등록한 새 원두에
-    // 복원 맞추기가 걸린다
-    if (restored && openBean.current.mode === "edit") {
+    // 맞출 것은 열어 둔(또는 덱 링크로 곧 열릴) 저장된 원두뿐이다 — 새 원두 입력 중에 걸어 두면, 다시 읽기
+    // 응답 전에 등록한 새 원두에 복원 맞추기가 걸린다. 덱 링크는 이 렌더의 복원 전 목록으로 먼저 열릴 수 있다.
+    if (restored && (openBean.current.mode === "edit" || deepLinkRef.current)) {
       restoreSyncPending.current = true;
       setSyncing(true);
     }
@@ -746,7 +748,9 @@ export default function Workspace({
       setMode("edit");
       setConfirmedKey(body.key);
       savedFormRef.current = sent;
-      restoreSyncPending.current = false; // 방금 저장한 값이 서버의 값이다 — 앞선 복원 맞추기를 여기에 걸지 않는다
+      // 방금 저장한 값이 서버의 값이다 — 앞선 복원 맞추기를 여기에 걸지 않는다(대기와 잠금은 늘 짝으로 푼다)
+      setSyncing(false);
+      restoreSyncPending.current = false;
       refreshList();
       setStale(false); // 방금 저장한 값이 서버의 값이다
       // 기다리는 동안 고친 칸이 있으면 그 값은 서버에 없다 — 인쇄 화면으로 넘기지 않고 다시 저장하게 둔다

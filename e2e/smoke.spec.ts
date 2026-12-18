@@ -732,8 +732,12 @@ test("랩: 저장 응답을 기다리는 동안에는 인쇄 화면에 들어가
 });
 
 // 저장과 복원이 서버에서 겹치면 어느 쪽이 나중에 썼는지 몰라 화면을 맞출 수 없다 — 둘은 서로 배제한다.
-test("랩: 저장 응답을 기다리는 동안에는 CSV 복원을 보내지 않는다", async ({ page }) => {
-  page.on("dialog", (d) => d.accept());
+test("랩: 저장 응답을 기다리는 동안에는 CSV 복원을 묻지도 보내지도 않는다", async ({ page }) => {
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => {
+    dialogs.push(d.message());
+    d.accept();
+  });
   await login(page);
   await page.goto("/lab/?edit=TEST26-001");
   await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
@@ -747,10 +751,13 @@ test("랩: 저장 응답을 기다리는 동안에는 CSV 복원을 보내지 �
   const { puts, release } = await holdSave(page);
   await page.getByRole("button", { name: /^수정 저장/ }).click();
   await expect.poll(() => puts.length).toBe(1);
+  dialogs.length = 0;
   await page.getByRole("button", { name: "설정" }).click();
   await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
   await expect(page.getByText(/원두를 저장하는 중입니다 — 저장이 끝나면 다시 복원해 주세요/)).toBeVisible();
   expect(imports, "저장 중에는 복원 요청을 보내지 않는다").toEqual([]);
+  // 확인 창이 떠 있는 동안에는 저장이 끝나지 않는다 — 묻고 나서 거절하지 않는다
+  expect(dialogs, "저장 중에는 복원 확인 창을 띄우지 않는다").toEqual([]);
   await page.keyboard.press("Escape");
 
   release();
@@ -761,9 +768,27 @@ test("랩: 저장 응답을 기다리는 동안에는 CSV 복원을 보내지 �
   await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
 });
 
-test("랩: CSV 복원이 도는 동안에는 새 원두 등록을 보내지 않는다", async ({ page }) => {
-  page.on("dialog", (d) => d.accept());
+test("랩: CSV 복원이 도는 동안에는 새 원두 등록을 묻지도 보내지도 않는다", async ({ page }) => {
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => {
+    dialogs.push(d.message());
+    d.accept();
+  });
   await login(page);
+  const fillGateBean = async () => {
+    await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+    await page.getByPlaceholder("SEY", { exact: true }).fill("E2E GATE");
+    await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("KENYA");
+    await page.getByRole("button", { name: /확인하고 다음/ }).click();
+    await page.getByPlaceholder("Washed", { exact: true }).fill("Washed");
+    await page.getByPlaceholder("SL9", { exact: true }).fill("SL28");
+  };
+  // 같은 원두를 먼저 등록해 둔다 — 아래의 등록은 중복 확인 창이 뜰 자리다
+  await fillGateBean();
+  await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  await expect(page.locator(".print-stage")).toContainText("등록 완료", { timeout: 15_000 });
+  await page.getByRole("button", { name: "새 원두 등록" }).click();
+
   const file = await backupFile(page);
   let release = () => {};
   const gate = new Promise<void>((r) => {
@@ -781,15 +806,13 @@ test("랩: CSV 복원이 도는 동안에는 새 원두 등록을 보내지 않�
   await expect(page.getByText("복원 중…")).toBeVisible();
   await page.keyboard.press("Escape");
 
-  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
-  await page.getByPlaceholder("SEY", { exact: true }).fill("E2E GATE");
-  await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("KENYA");
-  await page.getByRole("button", { name: /확인하고 다음/ }).click();
-  await page.getByPlaceholder("Washed", { exact: true }).fill("Washed");
-  await page.getByPlaceholder("SL9", { exact: true }).fill("SL28");
+  await fillGateBean();
+  dialogs.length = 0;
   await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
   await expect(page.getByText(/CSV 복원이 도는 중입니다 — 복원이 끝나면 다시 눌러 주세요/)).toBeVisible();
   expect(posts, "복원 중에는 등록 요청을 보내지 않는다").toEqual([]);
+  // 확인 창이 떠 있는 동안에는 복원이 끝나지 않는다 — 중복을 묻고 나서 거절하지 않는다
+  expect(dialogs, "복원 중에는 중복 확인 창을 띄우지 않는다").toEqual([]);
 
   // 복원이 끝나면(잠금이 풀린 뒤 일어나는 다시 읽기로 확인) 한 번만 눌러 등록한다
   const reread = page.waitForRequest((r) => r.method() === "GET" && r.url().endsWith("/api/beans"));
@@ -797,6 +820,10 @@ test("랩: CSV 복원이 도는 동안에는 새 원두 등록을 보내지 않�
   await reread;
   await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
   await expect.poll(() => posts.length).toBeGreaterThan(0);
+  expect(
+    dialogs.some((m) => m.includes("이미 같은 원두")),
+    "복원이 끝나면 중복을 묻는다",
+  ).toBe(true);
   await expect(page.locator(".print-stage")).toContainText("등록 완료", { timeout: 15_000 });
 });
 

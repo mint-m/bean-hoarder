@@ -30,14 +30,15 @@ export function createWriteGate() {
     }
     return c;
   };
+  // 조회만 한다 — 묻기만 한 계정의 빈 칸을 만들지 않는다. this에 기대지 않아 꺼내 써도 된다
+  const blocked = (kind: WriteKind, usercode: string): boolean =>
+    (counts.get(usercode)?.[kind === "save" ? "restore" : "save"] ?? 0) > 0;
   return {
     /** 반대쪽이 돌고 있어 지금 시작할 수 없는가 — 확인 창을 띄우기 전에 먼저 본다(창이 떠 있는 동안 끝나지 않는다) */
-    blocked(kind: WriteKind, usercode: string): boolean {
-      return of(usercode)[kind === "save" ? "restore" : "save"] > 0;
-    },
+    blocked,
     /** 반대쪽이 돌고 있으면 false — 시작하지 말 것. true면 끝날 때 end를 꼭 부른다 */
     tryBegin(kind: WriteKind, usercode: string): boolean {
-      if (this.blocked(kind, usercode)) return false;
+      if (blocked(kind, usercode)) return false;
       of(usercode)[kind] += 1;
       return true;
     },
