@@ -1,6 +1,16 @@
 // 스모크 e2e — 서비스의 핵심 동선이 실제 브라우저에서 끝까지 동작하는지 확인한다.
 // DB는 e2e 전용 persist 디렉터리(.wrangler-e2e)라 라이브·로컬 개발 데이터와 격리된다.
-import { expect, test } from "@playwright/test";
+import { readFile, writeFile } from "node:fs/promises";
+import { expect, type Page, test } from "@playwright/test";
+
+/** 시드의 TEST 계정으로 랩에 로그인한다 */
+async function login(page: Page): Promise<void> {
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
+}
 
 test("공개 조회: QR 상세 카드가 렌더링된다", async ({ page }) => {
   await page.goto("/TEST26-001");
@@ -43,7 +53,28 @@ test("데모: API를 전부 끊어도 덱과 카드가 그대로 뜬다", async 
   await expect(page.locator("body")).toContainText(key as string);
 });
 
-test("랩: 로그인 → 순차 검증 입력 → 등록 → QR 발급 → 덱에서 카드 확인", async ({ page }) => {
+// 랜딩 간결화(#134): 데모 링크와 소개 문구(.tagline)는 지우고, 조회 입력과 덱·랩 링크만 남긴다.
+// 데모 카드(DEMO26-001) 조회와 빈 칸 조회(/demo 이동)는 그대로 동작한다.
+test("랜딩: 데모 링크와 소개 문구가 없고, DEMO26-001·빈 칸 조회는 그대로 동작한다", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator("#landing")).toBeVisible();
+  await expect(page.locator(".tagline")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "데모 둘러보기" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "내 원두 덱" })).toBeVisible();
+  await expect(page.getByRole("link", { name: /랩/ })).toBeVisible();
+
+  await page.locator("#code-input").fill("DEMO26-001");
+  await page.getByRole("button", { name: "조회" }).click();
+  await expect(page).toHaveURL(/\/DEMO26-001$/);
+  await expect(page.locator("#bean")).toBeVisible();
+  await expect(page.locator("body")).toContainText("DEMO26-001");
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "조회" }).click();
+  await expect(page).toHaveURL(/\/demo$/);
+});
+
+test("랩: 로그인 → 순차 검증 입력 → 등록 → 인쇄 화면 → 덱에서 카드 확인", async ({ page }) => {
   // 같은 원두를 다시 등록하면 확인 창이 뜬다(식별 필드가 전부 일치). e2e DB는 실행 간 유지되므로
   // 두 번째 실행부터 실제로 걸린다 — 계속 진행을 선택해 원래 동선을 그대로 검증한다.
   page.on("dialog", (d) => d.accept());
@@ -82,16 +113,1104 @@ test("랩: 로그인 → 순차 검증 입력 → 등록 → QR 발급 → 덱�
   expect((Date.parse(before) - Date.parse(await roast.inputValue())) / 86_400_000).toBe(7);
 
   // 등록(KEY 서버 채번) — 날짜는 기본값이 채워져 있어 그대로 통과한다.
-  // 성공하면 화면이 'QR 발급'으로 넘어간다(한 화면에 한 맥락).
+  // 성공하면 인쇄 화면으로 넘어간다(한 화면에 한 맥락).
   await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
-  await expect(page.locator(".qr-card")).toContainText("확정 KEY", { timeout: 15_000 });
+  const stage = page.locator(".print-stage");
+  await expect(stage).toContainText("확정 KEY", { timeout: 15_000 });
+  await expect(stage).toContainText("등록 완료");
 
-  // 확정 KEY로 만든 인쇄용 QR이 203dpi 실디코드 검증을 통과해야 한다 (서비스의 산출물)
-  await expect(page.locator(".verify")).toContainText("인쇄해도 스캔됩니다", { timeout: 20_000 });
+  // 주 동선은 인쇄다 — 도안 설정과 QR 내려받기는 접혀 있고, 접힌 채로도 지금 도안(크기·글꼴)을 말한다
+  await expect(stage.locator("summary", { hasText: "라벨 도안 바꾸기" })).toContainText("×");
+  await expect(stage.getByText("인쇄 크기")).toBeHidden();
+
+  // 확정 KEY로 만든 인쇄용 QR은 203dpi 실디코드 검증을 통과해야 한다 — 다른 프린터·양식을 쓰는 사람의 산출물
+  await stage.locator("summary", { hasText: "QR만 내려받기" }).click();
+  await expect(stage.getByText("인쇄 크기")).toBeVisible();
+  await expect(stage.locator(".verify")).toContainText("인쇄해도 스캔됩니다", { timeout: 20_000 });
+
+  // 소분 용량(#112)은 DB에 없어 기본값(20g)으로 시작하고 여기서 바로 바꾼다.
+  // 버튼은 연결 방식마다 따로라, 이 브라우저가 지원하는 방식의 버튼만 켜지는지 본다.
+  // (기기 연결 API가 없는 브라우저에선 비활성 버튼과 이유가 뜬다 — 어느 쪽이든 버튼은 있어야 한다)
+  await expect(stage.getByRole("button", { name: /라벨 인쇄|Niimbot으로 인쇄/ }).first()).toBeVisible();
+  const support = await page.evaluate(() => ({
+    usb: window.isSecureContext && "serial" in navigator,
+    bluetooth: window.isSecureContext && "bluetooth" in navigator,
+  }));
+  const transportButtons = [
+    ...(support.usb ? [stage.getByRole("button", { name: /Niimbot · USB/ })] : []),
+    ...(support.bluetooth ? [stage.getByRole("button", { name: /Niimbot · 블루투스/ })] : []),
+  ];
+  if (transportButtons.length) {
+    const weight = stage.locator('.label-split input[placeholder="20"]');
+    await expect(weight).toHaveValue("20");
+    for (const b of transportButtons) await expect(b).toBeEnabled();
+    await weight.fill("");
+    for (const b of transportButtons) await expect(b).toBeDisabled();
+    await weight.fill("20");
+    for (const b of transportButtons) await expect(b).toBeEnabled();
+  }
 
   // 같은 오리진 세션으로 덱에서 카드가 보인다
   await page.goto("/deck");
   await expect(page.locator(".wcard").first()).toBeVisible();
+});
+
+// 싱글/블렌드는 라벨 띠와 같은 판정을 따른다 — 구성 비율만 적혀도 블렌드고, 싱글을 잘못 눌렀다
+// 블렌드로 되돌리면 접힌 상세 스텝의 비율까지 그대로 돌아온다.
+test("랩: 블렌드 → 싱글 → 블렌드로 되돌려도 구성 비율을 잃지 않는다", async ({ page }) => {
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+
+  const single = page.getByRole("radio", { name: "싱글" });
+  const blend = page.getByRole("radio", { name: "블렌드" });
+  const origin = page.getByPlaceholder("ETHIOPIA", { exact: true });
+  const identity = page.getByRole("button", { name: /로스터리 · 산지/ });
+  const detail = page.getByRole("button", { name: /상세 \(선택\)/ });
+  const ratio = page.getByRole("textbox", { name: /블렌드 구성/ });
+  const RATIO = "Brazil 60%\nEthiopia 40%";
+
+  await blend.click();
+  await detail.click();
+  await ratio.fill(RATIO);
+  await identity.click();
+  await single.click();
+  await expect(single).toBeChecked();
+  await expect(origin).toHaveValue("");
+  await blend.click();
+  await expect(origin).toHaveValue("블렌드");
+
+  // 비율만으로 블렌드인 원두는 산지를 덮어쓰지 않는다
+  await origin.fill("ETHIOPIA");
+  await expect(blend).toBeChecked();
+  await single.click();
+  await expect(single).toBeChecked();
+  await blend.click();
+  await expect(origin).toHaveValue("ETHIOPIA");
+  await detail.click();
+  await expect(ratio).toHaveValue(RATIO);
+
+  // 싱글로 바꾼 뒤 산지를 직접 고치면 다른 원두다 — 옛 비율이 되살아나지 않고, 산지도 비지 않는다
+  for (const next of ["KENYA", ""]) {
+    await identity.click();
+    await single.click();
+    await origin.fill("X");
+    await origin.fill(next);
+    await blend.click();
+    await expect(origin).toHaveValue("블렌드");
+    await detail.click();
+    await expect(ratio).toHaveValue("");
+    await ratio.fill(RATIO);
+  }
+
+  // 싱글로 바꾼 뒤 비율을 직접 고쳤다 비워도 마찬가지다 — 옛 비율은 버린다
+  await identity.click();
+  await origin.fill("ETHIOPIA");
+  await single.click();
+  await detail.click();
+  await ratio.fill("X");
+  await ratio.fill("");
+  await identity.click();
+  await blend.click();
+  await expect(origin).toHaveValue("블렌드");
+  await detail.click();
+  await expect(ratio).toHaveValue("");
+
+  // 산지 없이 비율만 있던 원두는 바로 되돌리면 비율을 살리면서 빈 산지도 채운다
+  await ratio.fill(RATIO);
+  await identity.click();
+  await origin.fill("");
+  await single.click();
+  await blend.click();
+  await expect(origin).toHaveValue("블렌드");
+  await detail.click();
+  await expect(ratio).toHaveValue(RATIO);
+});
+
+// 프린터 연결 API가 없는 브라우저(Safari·Firefox·iPhone): 인쇄 버튼은 꺼진 채 이유를 말하고,
+// 같은 화면에서 PNG로 내려받는 길은 열려 있다.
+test("랩: 연결 API가 없는 브라우저에선 인쇄가 꺼지고 PNG로 받을 수 있다", async ({ page }) => {
+  await page.addInitScript(() => {
+    for (const k of ["serial", "bluetooth"]) {
+      delete (Navigator.prototype as unknown as Record<string, unknown>)[k];
+    }
+  });
+  await login(page);
+  await page.goto("/lab/?print=TEST26-001");
+
+  const stage = page.locator(".print-stage");
+  await expect(stage.getByRole("button", { name: "Niimbot으로 인쇄" })).toBeDisabled();
+  await expect(stage.getByText(/Chrome이나 Edge/)).toBeVisible();
+  await expect(stage.getByRole("button", { name: "PNG 내려받기" })).toBeEnabled();
+});
+
+// 재인쇄는 덱에서 시작한다(#141) — 카드 메뉴 → 라벨 인쇄, 두 번이면 인쇄 버튼 앞이다. 수정 폼은 거치지 않고,
+// 뒤로가기는 등록 화면이 아니라 떠나온 덱으로 돌아간다.
+test("재인쇄: 덱 카드 메뉴에서 인쇄 화면으로 바로 가고, 뒤로가기는 덱으로 돌아온다", async ({ page }) => {
+  await login(page);
+  await page.getByRole("link", { name: "덱 →", exact: true }).click();
+  await expect(page).toHaveURL(/\/deck$/);
+
+  await page.locator("#filter").fill("TEST26-001");
+  await page.locator('.wcard[data-key="TEST26-001"] .wcard-menu').click();
+  await page.getByRole("button", { name: "라벨 인쇄 →" }).click();
+
+  const stage = page.locator(".print-stage");
+  await expect(stage).toContainText("TEST26-001");
+  await expect(stage.locator(".preview-wrap svg")).toBeVisible();
+  await expect(page.locator(".register-bar")).toHaveCount(0); // 수정 폼을 거치지 않았다
+  expect(new URL(page.url()).search, "주소를 정리해 새로고침에 되살아나지 않는다").toBe("");
+  const print = stage.getByRole("button", { name: /라벨 인쇄|Niimbot으로 인쇄/ }).first();
+  const png = stage.getByRole("button", { name: "PNG 내려받기" });
+  await expect(print).toBeVisible();
+  const [pb, nb] = [await print.boundingBox(), await png.boundingBox()];
+  expect(pb && nb && pb.y < nb.y, "인쇄가 다운로드보다 위").toBeTruthy();
+
+  await page.goBack();
+  await expect(page).toHaveURL(/\/deck$/);
+});
+
+// 정보 수정도 덱에서 시작한다 — 이미 입력 칸으로 열리므로 기록을 더 쌓지 않아, 뒤로가기 한 번에 덱으로 돌아간다.
+test("정보 수정: 덱 카드 메뉴에서 편집으로 열고, 뒤로가기 한 번에 덱으로 돌아온다", async ({ page }) => {
+  await login(page);
+  await page.getByRole("link", { name: "덱 →", exact: true }).click();
+  await expect(page).toHaveURL(/\/deck$/);
+
+  await page.locator("#filter").fill("TEST26-001");
+  await page.locator('.wcard[data-key="TEST26-001"] .wcard-menu').click();
+  await page.getByRole("button", { name: "정보 수정 →" }).click();
+  await expect(page.locator(".register-bar")).toContainText("TEST26-001 를 수정 중입니다");
+
+  await page.goBack();
+  await expect(page).toHaveURL(/\/deck$/);
+});
+
+test("랩: 덱에서 넘어온 KEY가 없으면 빈 화면 대신 이유를 말한다", async ({ page }) => {
+  await login(page);
+  await page.goto("/lab/?print=TEST26-999");
+  await expect(page.getByText(/TEST26-999 를 찾을 수 없습니다/)).toBeVisible();
+  await expect(page.locator(".print-stage")).toHaveCount(0);
+});
+
+// 수정하다 저장하지 않고 인쇄로 넘어가면 라벨은 새 값, QR이 여는 조회 페이지는 옛 값이 된다 — 저장이 먼저다.
+test("랩: 저장하지 않은 수정이 있으면 인쇄 화면으로 넘어가지 못한다", async ({ page }) => {
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  const toPrint = page.getByRole("button", { name: "라벨 인쇄 →" });
+  await expect(toPrint).toBeEnabled();
+
+  const memo = page.locator(".register-bar"); // 화면이 편집 상태로 열렸다
+  await expect(memo).toContainText("수정 중입니다");
+  await page.locator(".step-head").first().click(); // 편집은 모든 스텝이 접힌 채 열린다 — 첫 스텝(로스터리)을 편다
+  const roastery = page.getByPlaceholder("SEY", { exact: true });
+  const before = await roastery.inputValue();
+  await roastery.fill(`${before}X`);
+  await expect(page.getByRole("button", { name: "라벨 인쇄 — 먼저 수정 저장" })).toBeDisabled();
+
+  await roastery.fill(before); // 되돌리면 다시 갈 수 있고, 입력 화면의 문구는 따라오지 않는다
+  await toPrint.click();
+  await expect(page.locator(".print-stage")).toBeVisible();
+  await expect(page.locator(".print-stage")).not.toContainText("수정 중입니다");
+});
+
+// 브라우저 뒤로·앞으로가기도 버튼과 같은 규칙이어야 한다 — 그렇지 않으면 버튼만 막고 길은 열려 있다.
+test("랩: 저장하지 않은 수정은 뒤로가기로도 인쇄 화면에 들어가지 못한다", async ({ page }) => {
+  await login(page);
+  await page.goto("/lab/?print=TEST26-001");
+  await page.getByRole("button", { name: "← 입력으로" }).click();
+  await page.locator(".step-head").first().click();
+  const roastery = page.getByPlaceholder("SEY", { exact: true });
+  await roastery.fill(`${await roastery.inputValue()}X`);
+
+  await page.goBack();
+  await expect(page.locator(".print-stage")).toHaveCount(0);
+  await expect(page.getByText(/저장하지 않은 수정이 있어 인쇄 화면을 열지 않았습니다/)).toBeVisible();
+  await expect(roastery).toHaveValue(/X$/);
+});
+
+// 복원은 어느 화면에서든 서랍으로 한다 — 열어 둔 원두가 바뀌었으면 미리보기도 복원한 값이어야 옛 값이 인쇄되지 않는다.
+test("랩: 인쇄 화면을 열어 둔 채 CSV를 복원하면 그 원두를 다시 읽는다", async ({ page }, info) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  const stamp = Date.now().toString(36);
+  const [before, after] = [`Restore Before ${stamp}`, `Restore After ${stamp}`];
+  const token = await page.evaluate(() => localStorage.getItem("bh_session"));
+  const res = await page.request.post("/api/beans", {
+    headers: { Authorization: `Bearer ${token}` },
+    data: {
+      ROASTERY: "SYNC ROASTERY",
+      ORIGIN: "KENYA",
+      COFFEE_NAME: before,
+      VARIETY: "SL28",
+      PROCESS: "Washed",
+      ROAST_DATE: "26.06.01",
+    },
+  });
+  const { key } = (await res.json()) as { key: string };
+
+  await page.goto(`/lab/?print=${key}`);
+  const preview = page.locator(".print-stage .preview-wrap svg");
+  await expect(preview).toContainText(before);
+
+  await page.getByRole("button", { name: "설정" }).click();
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "백업 다운로드" }).click();
+  const csv = await readFile(await (await downloading).path(), "utf8");
+  expect(csv).toContain(before);
+  const edited = info.outputPath("restore.csv");
+  await writeFile(edited, csv.replace(before, after));
+
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(edited);
+  await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+  await expect(preview).toContainText(after);
+  await expect(page.locator(".print-stage")).toContainText(`복원한 값으로 ${key} 를 다시 불러왔습니다`);
+});
+
+// 고치던 중에 복원이 그 원두를 바꾸면 덮어쓰지 않고 알린다. 저장 기준은 복원한 값이 되므로, 고치던 칸을
+// 원래대로 되돌려도 여전히 "저장 안 한 수정"이다 — 옛 값으로 인쇄되지 않는다.
+test("랩: 고치던 중에 CSV를 복원하면 입력을 지키고 알리며, 인쇄는 저장 뒤에만 열린다", async ({
+  page,
+}, info) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  const stamp = Date.now().toString(36);
+  const [before, after] = [`Dirty Before ${stamp}`, `Dirty After ${stamp}`];
+  const token = await page.evaluate(() => localStorage.getItem("bh_session"));
+  const res = await page.request.post("/api/beans", {
+    headers: { Authorization: `Bearer ${token}` },
+    data: {
+      ROASTERY: "DIRTY ROASTERY",
+      ORIGIN: "KENYA",
+      COFFEE_NAME: before,
+      VARIETY: "SL28",
+      PROCESS: "Washed",
+      ROAST_DATE: "26.06.01",
+    },
+  });
+  const { key } = (await res.json()) as { key: string };
+
+  await page.goto(`/lab/?edit=${key}`);
+  await page.locator(".step-head").first().click();
+  const roastery = page.getByPlaceholder("SEY", { exact: true });
+  await roastery.fill("DIRTY ROASTERYX");
+
+  await page.getByRole("button", { name: "설정" }).click();
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "백업 다운로드" }).click();
+  const csv = await readFile(await (await downloading).path(), "utf8");
+  const edited = info.outputPath("restore-dirty.csv");
+  await writeFile(edited, csv.replace(before, after));
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(edited);
+  await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press("Escape");
+
+  await expect(page.getByText(`복원으로 ${key} 의 저장된 값이 바뀌었습니다`)).toBeVisible();
+  await expect(roastery).toHaveValue("DIRTY ROASTERYX"); // 고치던 입력은 그대로
+
+  await roastery.fill("DIRTY ROASTERY"); // 원래대로 되돌려도 코스 이름이 복원 값과 달라 여전히 저장이 먼저다
+  await expect(page.getByRole("button", { name: "라벨 인쇄 — 먼저 수정 저장" })).toBeDisabled();
+});
+
+// 복원은 됐는데 다시 읽지 못하면 화면이 복원 전 값일 수 있다 — 인쇄 화면에서 물리고, 다시 읽을 때까지 인쇄를 막는다.
+test("랩: 복원 뒤 원두를 다시 읽지 못하면 인쇄를 막고 덱에서 다시 열도록 안내한다", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  await page.goto("/lab/?print=TEST26-001");
+  await expect(page.locator(".print-stage")).toBeVisible();
+
+  await page.getByRole("button", { name: "설정" }).click();
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "백업 다운로드" }).click();
+  const file = await (await downloading).path();
+  await page.route("**/api/beans", (r) => r.abort());
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press("Escape");
+
+  await expect(page.locator(".print-stage")).toHaveCount(0);
+  await expect(page.getByText(/복원 뒤 원두를 다시 읽지 못했습니다 — 덱에서/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "라벨 인쇄 — 덱에서 다시 열기" })).toBeDisabled();
+});
+
+// 다시 읽기가 한 번 실패한 뒤 다시 복원해 성공하면, 원두 값이 그대로여도 실패 문구가 남아 풀린 인쇄 버튼과 어긋나지 않는다.
+test("랩: 복원 뒤 다시 읽기가 실패했다가 다음 복원에서 성공하면 실패 문구를 지운다", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
+
+  await page.getByRole("button", { name: "설정" }).click();
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "백업 다운로드" }).click();
+  const file = await (await downloading).path();
+  await page.route("**/api/beans", (r) => r.abort());
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press("Escape");
+  await expect(page.getByText(/복원 뒤 원두를 다시 읽지 못했습니다/)).toBeVisible();
+
+  await page.unroute("**/api/beans");
+  let release = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route("**/api/beans", async (r) => {
+    await gate;
+    await r.continue();
+  });
+  await page.getByRole("button", { name: "설정" }).click();
+  // 첫 복원의 "복원 완료"가 서랍에 남아 있다 — 문구가 아니라 두 번째 복원의 응답을 기다린다
+  const imported = page.waitForResponse(
+    (r) => r.url().includes("/api/import") && r.request().method() === "POST",
+  );
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file); // 같은 백업 — 이 원두의 값은 바뀌지 않는다
+  await imported;
+  await page.keyboard.press("Escape");
+  // 실패가 남아 있어도 지금은 다시 확인하는 중이다 — 덱으로 보내지 않고 확인 중이라고 말한다
+  await expect(page.getByRole("button", { name: "라벨 인쇄 — 복원한 값 확인 중" })).toBeDisabled();
+  release();
+
+  await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
+  await expect(page.getByText(/복원 뒤 원두를 다시 읽지 못했습니다/)).toHaveCount(0);
+});
+
+// 복원은 끝났지만 다시 읽기 응답이 오기 전에는 화면이 복원 전 값이다 — 그 사이 인쇄·내려받기·저장을 막는다.
+test("랩: 복원 뒤 다시 읽기 응답이 오기 전에는 인쇄와 저장을 막는다", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  await page.goto("/lab/?print=TEST26-001");
+  const stage = page.locator(".print-stage");
+  await expect(stage.getByRole("button", { name: "PNG 내려받기" })).toBeEnabled();
+
+  await page.getByRole("button", { name: "설정" }).click();
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "백업 다운로드" }).click();
+  const file = await (await downloading).path();
+  let release = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route("**/api/beans", async (r) => {
+    await gate;
+    await r.continue();
+  });
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press("Escape");
+
+  // 인쇄 화면에서 쫓아내지는 않되 내려받기는 막는다
+  await expect(stage).toBeVisible();
+  await expect(stage.getByText(/복원한 값을 확인하는 중입니다/)).toBeVisible();
+  await expect(stage.getByRole("button", { name: "PNG 내려받기" })).toBeDisabled();
+
+  await page.getByRole("button", { name: "← 입력으로" }).click();
+  await expect(page.getByRole("button", { name: "라벨 인쇄 — 복원한 값 확인 중" })).toBeDisabled();
+  // 뒤로가기로도 인쇄 화면에 다시 들어가지 못한다
+  await page.goBack();
+  await expect(stage).toHaveCount(0);
+  await expect(page.getByText(/복원한 값을 확인하는 중입니다 — 잠시 뒤/)).toBeVisible();
+  const puts: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "PUT") puts.push(r.url());
+  });
+  await page.getByRole("button", { name: /^수정 저장/ }).click();
+  await expect(page.getByText(/복원한 값을 확인하는 중입니다 — 잠시 뒤/)).toBeVisible();
+  expect(puts, "응답 전에는 저장 요청을 보내지 않는다").toEqual([]);
+
+  release();
+  await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
+  // 같은 백업이라 이 원두는 그대로다 — 할 말이 없어도 "확인 중" 문구는 틀린 말이 되니 지운다
+  await expect(page.getByText(/복원한 값을 확인하는 중입니다/)).toHaveCount(0);
+});
+
+// 복원 확인 잠금은 열어 둔 원두의 것이다 — 처음부터 새 원두를 등록하면 옛 응답을 기다리지 않고 인쇄할 수 있다.
+test("랩: 복원 확인 중에 처음부터 새 원두를 등록하면 그 원두는 바로 인쇄할 수 있다", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
+
+  await page.getByRole("button", { name: "설정" }).click();
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "백업 다운로드" }).click();
+  const file = await (await downloading).path();
+  let release = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route("**/api/beans", async (r) => {
+    if (r.request().method() !== "GET") return r.continue(); // 등록(POST)은 막지 않는다
+    await gate;
+    await r.continue();
+  });
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "라벨 인쇄 — 복원한 값 확인 중" })).toBeDisabled();
+
+  await page.getByRole("button", { name: "처음부터" }).click();
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  await page.getByPlaceholder("SEY", { exact: true }).fill("E2E SYNC");
+  await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("KENYA");
+  await page.getByRole("button", { name: /확인하고 다음/ }).click();
+  await page.getByPlaceholder("Washed", { exact: true }).fill("Washed");
+  await page.getByPlaceholder("SL9", { exact: true }).fill("SL28");
+  await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  const stage = page.locator(".print-stage");
+  await expect(stage).toContainText("등록 완료", { timeout: 15_000 });
+  await expect(stage.getByRole("button", { name: "PNG 내려받기" })).toBeEnabled();
+  await expect(stage.getByText(/복원한 값을 확인하는 중입니다/)).toHaveCount(0);
+  release();
+});
+
+/** 설정 서랍에서 지금 백업을 내려받아 그 파일 경로를 준다 — 같은 백업으로 복원하면 원두는 그대로다 */
+async function backupFile(page: Page): Promise<string> {
+  await page.getByRole("button", { name: "설정" }).click();
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "백업 다운로드" }).click();
+  return (await (await downloading).path()) as string;
+}
+
+// 복원 요청이 도는 동안 서버의 원두는 덮어써지는 중이다 — "복원 완료" 전에도 열어 둔 원두의 인쇄·저장을 막는다.
+test("랩: CSV 복원 요청이 도는 동안에도 인쇄와 저장을 막는다", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  await page.goto("/lab/?print=TEST26-001");
+  const stage = page.locator(".print-stage");
+  await expect(stage.getByRole("button", { name: "PNG 내려받기" })).toBeEnabled();
+
+  const file = await backupFile(page);
+  let release = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route("**/api/import", async (r) => {
+    await gate;
+    await r.continue();
+  });
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(page.getByText("복원 중…")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await expect(stage.getByRole("button", { name: "PNG 내려받기" })).toBeDisabled();
+  await page.getByRole("button", { name: "← 입력으로" }).click();
+  await expect(page.getByRole("button", { name: "라벨 인쇄 — 복원한 값 확인 중" })).toBeDisabled();
+  const puts: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "PUT") puts.push(r.url());
+  });
+  await page.getByRole("button", { name: /^수정 저장/ }).click();
+  await expect(page.getByText(/복원한 값을 확인하는 중입니다 — 잠시 뒤/)).toBeVisible();
+  expect(puts, "복원 요청이 도는 동안에는 저장 요청을 보내지 않는다").toEqual([]);
+
+  release();
+  await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled({ timeout: 15_000 });
+});
+
+// 복원은 50개씩 나눠 쓰므로 실패해도 앞 묶음은 덮어썼을 수 있다 — 실패해도 다시 읽고, 잠금은 그 응답이 푼다.
+test("랩: CSV 복원이 실패해도 열어 둔 원두를 다시 읽고 잠금을 푼다", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
+
+  const file = await backupFile(page);
+  await page.route("**/api/import", (r) =>
+    r.fulfill({ status: 500, json: { ok: false, error: "복원 서버 오류" } }),
+  );
+  const reread = page.waitForRequest((r) => r.method() === "GET" && r.url().endsWith("/api/beans"));
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(page.getByText("복원 서버 오류")).toBeVisible();
+  await reread;
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
+});
+
+// 복원한 목록에 열어 둔 원두가 없으면(다른 화면에서 지움) 잠금만 풀고 남으면 없는 KEY의 QR을 인쇄하게 된다.
+test("랩: 복원 뒤 열어 둔 원두가 목록에 없으면 인쇄를 막고 알린다", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  await page.goto("/lab/?print=TEST26-001");
+  await expect(page.locator(".print-stage")).toBeVisible();
+
+  const file = await backupFile(page);
+  await page.route("**/api/beans", async (r) => {
+    if (r.request().method() !== "GET") return r.continue();
+    const res = await r.fetch();
+    const json = (await res.json()) as { beans: { KEY: string }[] };
+    json.beans = json.beans.filter((b) => b.KEY !== "TEST26-001");
+    await r.fulfill({ response: res, json });
+  });
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press("Escape");
+
+  await expect(page.locator(".print-stage")).toHaveCount(0);
+  await expect(page.getByText(/TEST26-001 가 원두 목록에 없습니다/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "라벨 인쇄 — 목록에 없는 원두" })).toBeDisabled();
+  // 지워진 KEY로 저장을 보내지 않고, "다시 읽지 못했다"는 엉뚱한 안내도 하지 않는다
+  const puts: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "PUT") puts.push(r.url());
+  });
+  await page.getByRole("button", { name: /^수정 저장/ }).click();
+  await expect(page.getByText(/TEST26-001 가 원두 목록에 없습니다/)).toBeVisible();
+  await expect(page.getByText(/다시 읽지 못했습니다/)).toHaveCount(0);
+  expect(puts).toEqual([]);
+});
+
+/** 편집 화면의 수정 저장(PUT)을 release()까지 붙잡는다 — puts는 보낸 저장 요청 */
+async function holdSave(page: Page) {
+  const puts: string[] = [];
+  let release = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route("**/api/bean/TEST26-001", async (r) => {
+    if (r.request().method() !== "PUT") return r.continue();
+    puts.push(r.request().url());
+    await gate;
+    await r.continue();
+  });
+  return { puts, release: () => release() };
+}
+
+// 응답을 기다리는 동안 고친 칸은 서버에 없다 — 인쇄 화면으로 넘기면 라벨과 QR 조회 페이지가 어긋난다.
+test("랩: 저장 응답을 기다리는 동안 고친 칸이 있으면 인쇄로 넘기지 않고, 두 번 눌러도 한 번만 보낸다", async ({
+  page,
+}) => {
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
+  await page.locator(".step-head").first().click();
+  const roastery = page.getByPlaceholder("SEY", { exact: true });
+  const before = await roastery.inputValue();
+
+  const { puts, release } = await holdSave(page);
+  const save = page.getByRole("button", { name: /^수정 저장/ });
+  await save.click();
+  await expect.poll(() => puts.length).toBe(1);
+  await save.click();
+  await roastery.fill(`${before}X`);
+  release();
+
+  await expect(page.getByText(/저장하는 동안 고친 내용은 아직 저장되지 않았습니다/)).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(page.locator(".print-stage")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "라벨 인쇄 — 먼저 수정 저장" })).toBeDisabled();
+  expect(puts, "응답을 기다리는 동안 다시 눌러도 저장 요청은 하나다").toHaveLength(1);
+  await roastery.fill(before);
+  await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
+});
+
+// 저장 응답 전에는 서버 값이 정해지지 않았다 — 칸을 되돌려 "수정 없음"이 돼도 인쇄 화면에 들이지 않는다.
+test("랩: 저장 응답을 기다리는 동안에는 인쇄 화면에 들어가지 못한다", async ({ page }) => {
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
+  await page.locator(".step-head").first().click();
+  const roastery = page.getByPlaceholder("SEY", { exact: true });
+  const before = await roastery.inputValue();
+  await roastery.fill(`${before}X`);
+
+  const { puts, release } = await holdSave(page);
+  await page.getByRole("button", { name: /^수정 저장/ }).click();
+  await expect.poll(() => puts.length).toBe(1);
+  await roastery.fill(before); // 되돌려도 서버에는 X가 붙은 값이 가는 중이다
+  await expect(page.getByRole("button", { name: "라벨 인쇄 — 저장 중" })).toBeDisabled();
+  release();
+  await expect(page.getByText(/저장하는 동안 고친 내용은 아직 저장되지 않았습니다/)).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(page.locator(".print-stage")).toHaveCount(0);
+  // 되돌린 값으로 다시 저장해 시드를 원래대로 둔다
+  await page.getByRole("button", { name: /^수정 저장/ }).click();
+  await expect(page.locator(".print-stage")).toBeVisible({ timeout: 15_000 });
+});
+
+// 저장과 복원이 서버에서 겹치면 어느 쪽이 나중에 썼는지 몰라 화면을 맞출 수 없다 — 둘은 서로 배제한다.
+test("랩: 저장 응답을 기다리는 동안에는 CSV 복원을 묻지도 보내지도 않는다", async ({ page }) => {
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => {
+    dialogs.push(d.message());
+    d.accept();
+  });
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
+
+  const file = await backupFile(page);
+  await page.keyboard.press("Escape");
+  const imports: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/import")) imports.push(r.url());
+  });
+  const { puts, release } = await holdSave(page);
+  await page.getByRole("button", { name: /^수정 저장/ }).click();
+  await expect.poll(() => puts.length).toBe(1);
+  dialogs.length = 0;
+  await page.getByRole("button", { name: "설정" }).click();
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(page.getByText(/원두를 저장하는 중입니다 — 저장이 끝나면 다시 복원해 주세요/)).toBeVisible();
+  expect(imports, "저장 중에는 복원 요청을 보내지 않는다").toEqual([]);
+  // 확인 창이 떠 있는 동안에는 저장이 끝나지 않는다 — 묻고 나서 거절하지 않는다
+  expect(dialogs, "저장 중에는 복원 확인 창을 띄우지 않는다").toEqual([]);
+  await page.keyboard.press("Escape");
+
+  release();
+  await expect(page.locator(".print-stage")).toBeVisible({ timeout: 15_000 });
+  // 저장이 끝나면 복원할 수 있다
+  await page.getByRole("button", { name: "설정" }).click();
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+});
+
+test("랩: CSV 복원이 도는 동안에는 새 원두 등록을 묻지도 보내지도 않는다", async ({ page }) => {
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => {
+    dialogs.push(d.message());
+    d.accept();
+  });
+  await login(page);
+  const fillGateBean = async () => {
+    await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+    await page.getByPlaceholder("SEY", { exact: true }).fill("E2E GATE");
+    await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("KENYA");
+    await page.getByRole("button", { name: /확인하고 다음/ }).click();
+    await page.getByPlaceholder("Washed", { exact: true }).fill("Washed");
+    await page.getByPlaceholder("SL9", { exact: true }).fill("SL28");
+  };
+  // 같은 원두를 먼저 등록해 둔다 — 아래의 등록은 중복 확인 창이 뜰 자리다
+  await fillGateBean();
+  await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  await expect(page.locator(".print-stage")).toContainText("등록 완료", { timeout: 15_000 });
+  await page.getByRole("button", { name: "새 원두 등록" }).click();
+
+  const file = await backupFile(page);
+  let release = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route("**/api/import", async (r) => {
+    await gate;
+    await r.continue();
+  });
+  const posts: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().endsWith("/api/beans")) posts.push(r.url());
+  });
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(page.getByText("복원 중…")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await fillGateBean();
+  dialogs.length = 0;
+  await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  await expect(page.getByText(/CSV 복원이 도는 중입니다 — 복원이 끝나면 다시 눌러 주세요/)).toBeVisible();
+  expect(posts, "복원 중에는 등록 요청을 보내지 않는다").toEqual([]);
+  // 확인 창이 떠 있는 동안에는 복원이 끝나지 않는다 — 중복을 묻고 나서 거절하지 않는다
+  expect(dialogs, "복원 중에는 중복 확인 창을 띄우지 않는다").toEqual([]);
+
+  // 복원이 끝나면(잠금이 풀린 뒤 일어나는 다시 읽기로 확인) 한 번만 눌러 등록한다
+  const reread = page.waitForRequest((r) => r.method() === "GET" && r.url().endsWith("/api/beans"));
+  release();
+  await reread;
+  await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  await expect.poll(() => posts.length).toBeGreaterThan(0);
+  expect(
+    dialogs.some((m) => m.includes("이미 같은 원두")),
+    "복원이 끝나면 중복을 묻는다",
+  ).toBe(true);
+  await expect(page.locator(".print-stage")).toContainText("등록 완료", { timeout: 15_000 });
+});
+
+// 새 원두 입력 중에 끝난 복원은 맞출 원두가 없다 — 그 다시 읽기 응답 전에 등록한 새 원두에 복원 맞추기를 걸지 않는다.
+test("랩: 새 원두 입력 중 복원이 끝나고 다시 읽기 전에 등록해도 새 원두를 복원 맞추기로 잠그지 않는다", async ({
+  page,
+}) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  const file = await backupFile(page);
+  let gets = 0;
+  let release = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route("**/api/beans", async (r) => {
+    if (r.request().method() !== "GET") return r.continue();
+    gets += 1;
+    if (gets === 1) {
+      await gate; // 복원 뒤 다시 읽기 — 등록이 끝날 때까지 잡아 둔다
+      return r.continue();
+    }
+    return r.fulfill({ status: 500, json: { ok: false, error: "목록 오류" } }); // 등록 뒤 다시 읽기는 실패
+  });
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => gets).toBe(1);
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  await page.getByPlaceholder("SEY", { exact: true }).fill("E2E LATE");
+  await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("KENYA");
+  await page.getByRole("button", { name: /확인하고 다음/ }).click();
+  await page.getByPlaceholder("Washed", { exact: true }).fill("Washed");
+  await page.getByPlaceholder("SL9", { exact: true }).fill("SL28");
+  await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  const stage = page.locator(".print-stage");
+  await expect(stage).toContainText("등록 완료", { timeout: 15_000 });
+  await expect.poll(() => gets).toBe(2);
+  await page.waitForTimeout(300); // 실패한 다시 읽기가 반영될 틈
+  await expect(stage).toBeVisible();
+  await expect(page.getByText(/복원 뒤 원두를 다시 읽지 못했습니다/)).toHaveCount(0);
+  release();
+});
+
+// 로그아웃하면 설정 서랍이 사라진다 — 그 전에 보낸 복원이 같은 계정으로 다시 로그인한 뒤에 끝나면,
+// 새 화면은 복원 전 목록을 들고 있으니 다시 읽어야 한다.
+test("랩: 로그아웃 전에 보낸 복원이 같은 계정으로 다시 로그인한 뒤 끝나면 원두를 다시 읽는다", async ({
+  page,
+}) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  const file = await backupFile(page);
+  let release = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  let served = () => {};
+  const atServer = new Promise<void>((r) => {
+    served = r;
+  });
+  await page.route("**/api/import", async (r) => {
+    // 서버는 로그아웃 전에 복원을 끝냈고, 응답만 늦게 도착한다(로그아웃 뒤에 보내면 폐기된 세션이라 401)
+    const res = await r.fetch();
+    served();
+    await gate;
+    await r.fulfill({ response: res });
+  });
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await atServer;
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "로그아웃" }).click();
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  const firstRead = page.waitForResponse(
+    (r) => r.request().method() === "GET" && r.url().endsWith("/api/beans"),
+  );
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await firstRead;
+
+  const reads: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "GET" && r.url().endsWith("/api/beans")) reads.push(r.url());
+  });
+  release();
+  await expect
+    .poll(() => reads.length, { message: "늦게 끝난 복원 뒤에 다시 읽지 않았다" })
+    .toBeGreaterThan(0);
+});
+
+// 응답이 늦게 와도 그사이 처음부터 시작한 화면을 앞 원두의 인쇄 화면으로 바꾸지 않는다.
+test("랩: 저장 응답을 기다리는 동안 처음부터 누르면 늦게 온 응답이 새 화면을 바꾸지 않는다", async ({
+  page,
+}) => {
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
+
+  const { puts, release } = await holdSave(page);
+  await page.getByRole("button", { name: /^수정 저장/ }).click();
+  await expect.poll(() => puts.length).toBe(1);
+  await page.getByRole("button", { name: "처음부터" }).click();
+  await expect(page.getByRole("button", { name: /직접 입력으로 시작하기/ })).toBeVisible();
+  const answered = page.waitForResponse((r) => r.request().method() === "PUT");
+  release();
+  await answered;
+
+  await expect(page.locator(".print-stage")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /직접 입력으로 시작하기/ })).toBeVisible();
+});
+
+// 다시 읽기에 실패한 동안은 앞으로가기로도 인쇄 화면에 가지 못하고, 수정 저장은 복원 값을 덮어쓰기 전에 묻는다.
+test("랩: 복원 뒤 다시 읽지 못하면 앞으로가기도 막고, 저장은 덮어쓰기 전에 묻는다", async ({ page }) => {
+  const asked: string[] = [];
+  let overwrite = false; // 덮어쓰기 확인에 할 답 — 처음엔 거절, 나중엔 수락
+  page.on("dialog", (d) => {
+    asked.push(d.message());
+    void (d.message().includes("방금 복원한 값을") && !overwrite ? d.dismiss() : d.accept());
+  });
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await page.getByRole("button", { name: "라벨 인쇄 →" }).click();
+  await expect(page.locator(".print-stage")).toBeVisible();
+  await page.goBack(); // 앞으로가기 기록에 인쇄 화면을 남겨 둔다
+
+  await page.getByRole("button", { name: "설정" }).click();
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "백업 다운로드" }).click();
+  const file = await (await downloading).path();
+  await page.route("**/api/beans", (r) => r.abort());
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press("Escape");
+  // 다시 읽기 실패가 반영된 뒤에 탐색한다 — 그 전이면 뒤로가기 차단이 아니라 실패 처리가 화면을 되돌려 거짓 통과한다
+  await expect(page.getByRole("button", { name: "라벨 인쇄 — 덱에서 다시 열기" })).toBeDisabled();
+
+  await page.goForward();
+  await expect(page.locator(".print-stage")).toHaveCount(0);
+  await expect(page.getByText(/복원 뒤 원두를 다시 읽지 못했습니다/)).toBeVisible();
+
+  const puts: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "PUT") puts.push(r.url());
+  });
+  await page.getByRole("button", { name: /^수정 저장/ }).click();
+  await expect.poll(() => asked.some((m) => m.includes("방금 복원한 값을"))).toBe(true);
+  await expect(page.getByText(/복원 뒤 원두를 다시 읽지 못했습니다/)).toBeVisible();
+  expect(puts, "거절하면 저장 요청을 보내지 않는다").toEqual([]);
+
+  // 받아들이면 저장하고, 저장한 값이 서버의 값이 되므로 잠금이 풀려 인쇄 화면으로 넘어간다
+  overwrite = true;
+  await page.getByRole("button", { name: /^수정 저장/ }).click();
+  await expect(page.locator(".print-stage")).toBeVisible({ timeout: 15_000 });
+  expect(puts.filter((u) => u.endsWith("/api/bean/TEST26-001"))).toHaveLength(1);
+  expect(
+    asked.filter((m) => m.includes("방금 복원한 값을")),
+    "거절한 뒤에도 다시 물었다",
+  ).toHaveLength(2);
+
+  // 인쇄 화면에서 입력으로 돌아와도 잠금이 풀려 있다
+  await page.getByRole("button", { name: "← 입력으로" }).click();
+  await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
+});
+
+// 새 원두를 쓰는 중이면 인쇄 화면은 원래 없다 — 뒤로가기가 그 기록에 닿아도 말없이 입력에 머문다.
+test("랩: 새 원두를 쓰다 뒤로가기로 인쇄 기록에 닿으면 조용히 입력에 머문다", async ({ page }) => {
+  await login(page);
+  await page.goto("/lab/?print=TEST26-001");
+  await page.getByRole("button", { name: "새 원두 등록" }).click();
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  await page.getByPlaceholder("SEY", { exact: true }).fill("NEWBEAN");
+
+  await page.goBack();
+  await expect(page.locator(".print-stage")).toHaveCount(0);
+  await expect(page.getByPlaceholder("SEY", { exact: true })).toHaveValue("NEWBEAN");
+  await expect(page.getByText(/저장하지 않은 수정이 있어/)).toHaveCount(0);
+});
+
+// 앞으로가기로 인쇄 화면에 갈 때도 버튼과 같이 입력 화면의 문구(오류 포함)를 끌고 가지 않는다.
+test("랩: 앞으로가기로 인쇄 화면에 가면 입력 화면의 문구가 따라오지 않는다", async ({ page }) => {
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await page.getByRole("button", { name: "라벨 인쇄 →" }).click();
+  await expect(page.locator(".print-stage")).toBeVisible();
+  await page.goBack();
+
+  await page.locator(".step-head").first().click();
+  const roastery = page.getByPlaceholder("SEY", { exact: true });
+  const before = await roastery.inputValue();
+  await roastery.fill("");
+  await page.getByRole("button", { name: /^수정 저장/ }).click();
+  await expect(page.getByText(/필수 항목을 입력하세요/)).toBeVisible();
+  await roastery.fill(before);
+
+  await page.goForward();
+  await expect(page.locator(".print-stage")).toBeVisible();
+  await expect(page.getByText(/필수 항목을 입력하세요/)).toHaveCount(0);
+});
+
+// 목록 조회가 잠깐 실패했으면 새로고침이 곧 재시도여야 한다 — 덱에서 받은 주소를 지우지 않는다.
+test("랩: 원두를 불러오지 못하면 덱에서 받은 주소를 남겨 새로고침으로 다시 연다", async ({ page }) => {
+  await login(page);
+  await page.route("**/api/beans", (r) => r.abort());
+  await page.goto("/lab/?print=TEST26-001");
+  await expect(page.getByText(/원두를 불러오지 못해 TEST26-001/)).toBeVisible();
+  expect(new URL(page.url()).search).toBe("?print=TEST26-001");
+
+  await page.unroute("**/api/beans");
+  await page.reload();
+  await expect(page.locator(".print-stage")).toContainText("TEST26-001");
+});
+
+// 덱은 다른 페이지라 넘어가면 쓰던 폼이 사라진다 — 저장 안 한 입력이 있을 때만 붙잡는다.
+test("랩: 저장하지 않은 입력이 있을 때만 덱으로 떠나기 전에 묻는다", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  const roastery = page.getByPlaceholder("SEY", { exact: true });
+  await roastery.fill("UNSAVED");
+
+  const asked: string[] = [];
+  page.once("dialog", (d) => {
+    asked.push(d.type());
+    void d.dismiss();
+  });
+  await page.getByRole("link", { name: "덱 →", exact: true }).click();
+  await expect.poll(() => asked).toEqual(["beforeunload"]);
+  await expect(roastery).toHaveValue("UNSAVED"); // 남기로 하면 입력이 그대로다
+
+  await roastery.fill("");
+  page.on("dialog", (d) => {
+    asked.push(d.type());
+    void d.accept();
+  });
+  await page.getByRole("link", { name: "덱 →", exact: true }).click();
+  await expect(page).toHaveURL(/\/deck$/);
+  expect(asked).toEqual(["beforeunload"]);
+});
+
+// CSV 백업·복원은 설정 서랍에 있다(#141). 결과 문구는 서랍을 닫았다 열어도 남아야 한다.
+test("랩: 설정 서랍에서 CSV를 내려받고 그 파일로 복원한다", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  await page.getByRole("button", { name: "설정" }).click();
+
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "백업 다운로드" }).click();
+  const file = await downloading;
+  expect(file.suggestedFilename()).toBe("bean_sheet_TEST.csv");
+  await expect(page.getByText("CSV 백업 저장 완료")).toBeVisible();
+
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(await file.path());
+  await expect(page.getByText(/복원 완료 — 추가 0 · 덮어쓰기 \d+/)).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "설정" })).toHaveCount(0);
+  await page.getByRole("button", { name: "설정" }).click();
+  await expect(page.getByText(/복원 완료/)).toBeVisible();
+});
+
+// 모바일 클라우드 파일은 읽기가 실패할 수 있다 — 조용히 끝내지 않고 알리며, 버튼 잠금도 풀린다.
+test("랩: 백업 파일을 읽지 못하면 알리고 다시 고를 수 있다", async ({ page }) => {
+  await page.addInitScript(() => {
+    File.prototype.text = () => Promise.reject(new Error("NotReadableError"));
+  });
+  await login(page);
+  await page.getByRole("button", { name: "설정" }).click();
+  await page.getByLabel("복원할 CSV 파일").setInputFiles({
+    name: "b.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from("KEY\n"),
+  });
+  await expect(page.getByText(/파일을 읽지 못했습니다/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "백업 복원" })).toBeEnabled();
+});
+
+// 백업 내려받기 응답이 로그아웃 뒤에 와도, 이전 계정의 파일을 내려받지 않는다.
+test("랩: 로그아웃 전에 누른 백업 다운로드가 늦게 끝나도 파일을 내려받지 않는다", async ({ page }) => {
+  await login(page);
+  let release = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  let answered = () => {};
+  const done = new Promise<void>((r) => {
+    answered = r;
+  });
+  await page.route("**/api/export.csv", async (r) => {
+    await gate;
+    // 서버로 넘기면 로그아웃으로 폐기된 세션이라 401이 된다 — 로그아웃 전에 서버가 이미 답한 상황을 만든다
+    await r.fulfill({ status: 200, contentType: "text/csv", body: "KEY\n" });
+    answered();
+  });
+  const downloads: string[] = [];
+  page.on("download", (d) => downloads.push(d.suggestedFilename()));
+  await page.getByRole("button", { name: "설정" }).click();
+  const sent = page.waitForRequest((r) => r.url().includes("/api/export.csv"));
+  await page.getByRole("button", { name: "백업 다운로드" }).click();
+  await sent;
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "로그아웃" }).click();
+  await expect(page.getByRole("button", { name: "이 브라우저에 로그인" })).toBeVisible();
+
+  release();
+  await done;
+  await page.waitForTimeout(500); // 버려야 할 내려받기가 돌 틈
+  expect(downloads, "로그아웃 뒤에 이전 계정의 백업을 내려받았다").toEqual([]);
+});
+
+// 큰 파일을 읽는 동안 로그아웃하면, 읽기가 끝나도 묻거나 이전 계정 토큰으로 복원을 보내지 않는다.
+test("랩: 로그아웃 전에 고른 백업 파일 읽기가 늦게 끝나도 복원하지 않는다", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as { finishRead?: () => void };
+    File.prototype.text = () =>
+      new Promise<string>((res) => {
+        w.finishRead = () => res("KEY\n");
+      });
+  });
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => {
+    dialogs.push(d.message());
+    d.accept();
+  });
+  const imports: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/api/import")) imports.push(r.url());
+  });
+  await login(page);
+  await page.getByRole("button", { name: "설정" }).click();
+  await page.getByLabel("복원할 CSV 파일").setInputFiles({
+    name: "b.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from("KEY\n"),
+  });
+  await page.waitForFunction(
+    () => typeof (window as unknown as { finishRead?: () => void }).finishRead === "function",
+  );
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "로그아웃" }).click();
+  await expect(page.getByRole("button", { name: "이 브라우저에 로그인" })).toBeVisible();
+
+  await page.evaluate(() => (window as unknown as { finishRead: () => void }).finishRead());
+  await page.waitForTimeout(500); // 버려야 할 확인 창·요청이 돌 틈
+  expect(dialogs, "로그인 화면 위에 복원 확인 창이 떴다").toEqual([]);
+  expect(imports, "이전 계정 토큰으로 복원을 보냈다").toEqual([]);
+});
+
+// 로그아웃하고 다시 로그인한 뒤에 이전 세션의 복원이 401로 끝나도, 새 세션을 로그아웃시키지 않는다.
+test("랩: 로그아웃 전에 보낸 복원이 늦게 401로 끝나도 새 세션은 그대로다", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  let release = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  let answered = () => {};
+  const done = new Promise<void>((r) => {
+    answered = r;
+  });
+  await page.route("**/api/import", async (r) => {
+    await gate;
+    await r.fulfill({
+      status: 401,
+      contentType: "application/json",
+      body: '{"ok":false,"error":"unauthorized"}',
+    });
+    answered();
+  });
+  await page.getByRole("button", { name: "설정" }).click();
+  const sent = page.waitForRequest((r) => r.url().includes("/api/import"));
+  await page.getByLabel("복원할 CSV 파일").setInputFiles({
+    name: "b.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from("KEY\n"),
+  });
+  await sent;
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "로그아웃" }).click();
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
+
+  release();
+  await done;
+  await page.waitForTimeout(300); // 버려야 할 콜백이 돌 틈
+  await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
+  await expect(page.locator(".auth-notice")).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem("bh_session"))).not.toBeNull();
 });
 
 // 필수 항목의 강제 지점은 두 곳이다. "확인하고 다음"은 이 스텝을 봤다는 선언이라 빈 채로 통과하면
@@ -157,6 +1276,109 @@ test("랩: 향미 피커는 한글 조합 중의 Enter를 담기로 받지 않�
   await expect(page.locator(".note-token")).toHaveCount(1);
   await expect(page.locator(".note-token")).toContainText("Jasmine");
   await expect(search).toHaveValue("");
+});
+
+// 어휘와 한두 글자 다른 말은 담기 전에 "혹시 …인가요?"를 내민다(#125). Enter는 제안을 담고,
+// 어휘에 없는 진짜 새 말일 수 있으니 "그대로 담기"도 함께 남는다(강제하지 않는다).
+test("랩: 향미 피커는 오타에 어휘 표기를 제안하고, 그대로 담기도 남긴다", async ({ page }) => {
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  await page.getByRole("button", { name: /플레이버 · 커피 이름/ }).click();
+
+  const search = page.getByRole("combobox", { name: "향미 검색" });
+  const tokens = page.locator(".note-token");
+
+  // ① 제안을 받아들이면(Enter) 어휘 표기로 담긴다
+  await search.fill("Bergamott");
+  await expect(page.getByRole("option", { name: /혹시 Bergamot인가요\?/ })).toBeVisible();
+  await expect(page.getByRole("option", { name: /그대로 담기/ })).toBeVisible();
+  await search.press("Enter");
+  await expect(tokens).toHaveCount(1);
+  await expect(tokens.first()).toHaveText(/^Bergamot\b/);
+
+  // ② 거절하면 친 그대로 담긴다
+  await search.fill("Lycheee");
+  await expect(page.getByRole("option", { name: /혹시 Lychee인가요\?/ })).toBeVisible();
+  await page.getByRole("option", { name: /그대로 담기/ }).click();
+  await expect(tokens).toHaveCount(2);
+  await expect(tokens.nth(1)).toHaveText(/^Lycheee\b/);
+
+  // ③ 비슷한 어휘가 없는 말에는 제안이 없다
+  await search.fill("Yakult");
+  await expect(page.getByRole("option", { name: /그대로 담기/ })).toBeVisible();
+  await expect(page.getByRole("option", { name: /혹시/ })).toHaveCount(0);
+});
+
+// 상세 스텝은 값이 있거나 꺼낸 칸만 그린다(#77). 고정 칸을 다 펼치면 대부분 빈 채로 남기 때문이다.
+test("랩: 상세 칸은 '+ 항목 추가'로 꺼내고, 빈 채로 꺼낸 칸은 닫을 수 있다", async ({ page }) => {
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  await page.getByRole("button", { name: /상세 \(선택\)/ }).click();
+
+  // 처음엔 아무 칸도 없다 — 추가 목록만
+  const add = page.getByRole("combobox", { name: "상세 항목 추가" });
+  await expect(add).toBeVisible();
+  await expect(page.getByPlaceholder("Finca El Paraiso")).toHaveCount(0);
+
+  // 꺼내면 그 칸이 생기고 포커스가 간다. 꺼낸 칸은 목록에서 빠진다
+  await add.selectOption({ label: "농장" });
+  const farm = page.getByPlaceholder("Finca El Paraiso");
+  await expect(farm).toBeFocused();
+  await expect(add.locator("option", { hasText: "농장" })).toHaveCount(0);
+
+  // 값이 있으면 닫기 단추가 없고, 지우는 중에도 칸이 사라지지 않는다
+  await farm.fill("La Cabaña");
+  await expect(page.getByRole("button", { name: "농장 칸 닫기" })).toHaveCount(0);
+  // 스텝을 접었다 다시 열어도 꺼낼 때의 autoFocus가 다시 발동해 포커스를 빼앗지 않는다
+  const detailHead = page.getByRole("button", { name: /상세 \(선택\)/ });
+  await detailHead.click();
+  await expect(farm).toHaveCount(0);
+  await detailHead.click();
+  await expect(farm).toBeVisible();
+  await expect(farm).not.toBeFocused();
+  await farm.fill("");
+  await expect(farm).toBeVisible();
+  await page.getByRole("button", { name: "농장 칸 닫기" }).click();
+  await expect(farm).toHaveCount(0);
+  await expect(add.locator("option", { hasText: "농장" })).toHaveCount(1);
+});
+
+// 블렌드 구성은 여러 줄이 정상이다(#77) — 랩 입력 → 저장 → 조회 카드까지 줄이 살아 있어야 한다.
+test("랩: 블렌드 원두를 끝까지 등록하면 조회 카드에 구성이 줄 그대로 뜬다", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+
+  await page.getByPlaceholder("SEY", { exact: true }).fill("E2E BLEND");
+  await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("블렌드"); // 가공·품종이 블렌드로 따라온다
+  await page.getByRole("button", { name: /상세 \(선택\)/ }).click();
+  // 블렌드면 구성 칸이 기본으로 꺼내져 있고, 늘 펼쳐 두는 칸이라 닫기 단추가 없다
+  await expect(page.getByRole("button", { name: "블렌드 구성 칸 닫기" })).toHaveCount(0);
+  await page
+    .getByRole("textbox", { name: /블렌드 구성/ })
+    .fill("Ethiopia West Arsi 50%\nEthiopia Karamo 50%");
+  await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  await expect(page.locator(".print-stage")).toContainText("확정 KEY", { timeout: 15_000 });
+  const key = (await page.locator(".print-stage").textContent())?.match(/TEST\d{2}-\d{3}/)?.[0];
+  expect(key).toBeTruthy();
+
+  await page.goto(`/${key}`);
+  const blend = page.locator("#f-blend");
+  await expect(blend).toBeVisible();
+  expect(await page.locator("#f-blend-body").textContent()).toBe(
+    "Ethiopia West Arsi 50%\nEthiopia Karamo 50%",
+  );
+  // 구성은 스펙 목록에 섞이지 않는다
+  await expect(page.locator("#f-specs")).not.toContainText("Karamo");
 });
 
 test("랩: 세션이 만료되면 안내와 함께 로그인 화면으로 돌아간다", async ({ page }) => {
@@ -227,4 +1449,101 @@ test("랩: /api/me가 AI 대행보다 늦게 와도 남은 횟수는 더 새 값
 
   await page.getByRole("button", { name: "설정" }).click();
   await expect(page.getByText("오늘 7번 남음", { exact: false })).toBeVisible();
+});
+
+// 퇴역(#112) 값 통과·기본값 검증: UI에서 걷어 낸 용량·소분일이
+// ① 새 원두에는 빈 문자열로 저장되고 (숨겨진 "오늘"이 새 원두마다 찍히면 안 된다),
+// ② 옛 원두를 수정 저장할 때는 PUT 덮어쓰기로 조용히 지워지지 않고 원문이 보존된다.
+test("랩: 퇴역한 용량·소분일은 새 원두엔 비어 있고, 옛 원두 수정 시에는 기존 값이 보존된다", async ({
+  page,
+}) => {
+  page.on("dialog", (d) => d.accept());
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
+
+  // ① 새 원두 등록 → API 응답에 PACKAGE_DATE·NET_WEIGHT가 모두 빈 문자열
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  await page.getByPlaceholder("SEY", { exact: true }).fill("RETIRE CHECK");
+  await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("PANAMA");
+  await page.getByRole("button", { name: /확인하고 다음/ }).click();
+  await page.getByPlaceholder("Washed", { exact: true }).fill("Natural");
+  await page.getByPlaceholder("SL9", { exact: true }).fill("Gesha");
+  await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  await expect(page.locator(".print-stage")).toContainText("확정 KEY", { timeout: 15_000 });
+  const newKeyText = (await page.locator(".print-stage").textContent()) ?? "";
+  const newKey = /TEST\d{2}-\d{3}/.exec(newKeyText)?.[0];
+  expect(newKey).toBeTruthy();
+
+  const created = (await (await page.request.get(`/api/bean/${newKey}`)).json()) as {
+    bean: { PACKAGE_DATE: string; NET_WEIGHT: string };
+  };
+  expect(created.bean.PACKAGE_DATE).toBe("");
+  expect(created.bean.NET_WEIGHT).toBe("");
+
+  // ①-b 인쇄 화면: 소분일(PACKED)은 오늘 자동 지정, 소분 용량(NET)은 필수 입력(DB에는 저장되지 않음)
+  const dlBtn = page.getByRole("button", { name: "PNG 내려받기" });
+  const weightInput = page.locator('.label-split input[placeholder="20"]');
+  await expect(weightInput).toHaveValue("20"); // 기본 20g
+  await weightInput.fill("");
+  await expect(dlBtn).toBeDisabled();
+  await expect(page.getByText("라벨을 출력하려면 소분 용량(g)을 입력하세요.")).toBeVisible();
+  const packDateVal = await page.locator('.label-split input[type="date"]').inputValue();
+  expect(packDateVal).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  // 기본 스타일은 분류 띠(band) — 소분일("Packed")·용량("20g")이 표시되고, 베이직 전환도 동작한다
+  await expect(page.locator(".preview-wrap svg")).toContainText("Packed");
+
+  await page.locator('.label-split input[placeholder="20"]').fill("20");
+  await expect(dlBtn).toBeEnabled();
+  await expect(page.locator(".preview-wrap svg")).toContainText("20g");
+
+  // 기본 화면에서는 분류 띠 라벨만 사용하며 베이직 유형·색상·글자 크기·로고는 실험·개발자 기능으로 숨긴다
+  await expect(page.getByLabel("베이직")).toHaveCount(0);
+
+  // 인쇄 시점 입력은 DB에 저장되지 않는다
+  const afterLabel = (await (await page.request.get(`/api/bean/${newKey}`)).json()) as {
+    bean: { PACKAGE_DATE: string; NET_WEIGHT: string };
+  };
+  expect(afterLabel.bean.PACKAGE_DATE).toBe("");
+  expect(afterLabel.bean.NET_WEIGHT).toBe("");
+
+  // ② 용량·소분일이 있는 옛 원두를 API로 만든 뒤 랩 편집 화면(?edit=KEY)에서 수정 저장 → 두 값 모두 보존
+  const token = await page.evaluate(() => localStorage.getItem("bh_session"));
+  const legacyRes = await page.request.post("/api/beans", {
+    headers: { Authorization: `Bearer ${token}` },
+    data: {
+      ROASTERY: "LEGACY ROASTERY",
+      ORIGIN: "GUATEMALA",
+      VARIETY: "Bourbon",
+      PROCESS: "Washed",
+      ROAST_DATE: "26.06.01",
+      PACKAGE_DATE: "26.06.10",
+      NET_WEIGHT: "150g",
+    },
+  });
+  const { key: legacyKey } = (await legacyRes.json()) as { key: string };
+
+  await page.goto(`/lab/?edit=${legacyKey}`);
+  await expect(page.getByText(`${legacyKey} 를 수정 중입니다`)).toBeVisible();
+  await page.getByRole("button", { name: /수정 저장/ }).click();
+  await expect(page.locator(".print-stage")).toContainText(legacyKey, { timeout: 15_000 });
+
+  const afterEdit = (await (await page.request.get(`/api/bean/${legacyKey}`)).json()) as {
+    bean: { PACKAGE_DATE: string; NET_WEIGHT: string };
+  };
+  expect(afterEdit.bean.PACKAGE_DATE).toBe("26.06.10");
+  expect(afterEdit.bean.NET_WEIGHT).toBe("150g");
+
+  // ②-b 재인쇄: 옛 용량은 라벨 칸의 초깃값으로 들어오고(바로 출력 가능), 소분일은 옛 값이 아니라 오늘이다
+  await expect(page.locator('.label-split input[placeholder="20"]')).toHaveValue("150");
+  await expect(page.locator('.label-split input[type="date"]')).toHaveValue(packDateVal);
+  await expect(page.getByRole("button", { name: "PNG 내려받기" })).toBeEnabled();
+  await expect(page.locator(".preview-wrap svg")).toContainText("150g");
+
+  // ③ "생략" 칩으로 소분일을 비우면 라벨에서 소분일(Packed)이 빠진다
+  await page.getByRole("group", { name: "소분일 추천" }).getByRole("button", { name: "생략" }).click();
+  await expect(page.locator('.label-split input[type="date"]')).toHaveValue("");
+  await expect(page.locator(".preview-wrap svg")).not.toContainText("Packed");
 });

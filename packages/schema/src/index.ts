@@ -41,9 +41,9 @@ export const BEAN_FIELDS = [
   { column: "altitude", csv: "ALTITUDE" },
   { column: "harvest", csv: "HARVEST" },
   { column: "roast_date", csv: "ROAST_DATE", label: "로스팅일", required: "always" },
-  // 라벨은 "소분일" — 내가 원두를 받아 나눠 담은 날이지 로스터가 포장한 날이 아니다.
-  // 키(PACKAGE_DATE)는 CSV 헤더·D1 컬럼·인쇄된 라벨의 PKGD와 묶여 있어 바꾸지 않는다.
-  { column: "package_date", csv: "PACKAGE_DATE", label: "소분일", required: "always" },
+  // 퇴역(#112) — 소분은 다루지 않는다. UI·자동 채우기·라벨에서 걷어 내되, 기존 값 보존과
+  // CSV 백업 계약("열은 추가만, 순서 불변")을 위해 컬럼과 키는 그대로 남긴다.
+  { column: "package_date", csv: "PACKAGE_DATE" },
   { column: "net_weight", csv: "NET_WEIGHT" },
   { column: "agtron", csv: "AGTRON" },
   { column: "tasting_note", csv: "TASTING_NOTE" },
@@ -53,6 +53,21 @@ export const BEAN_FIELDS = [
   // 조합을 대체한다(./headline buildHeadline). 선택 항목이라 required 없음. CSV 하위호환을 위해
   // 배열 맨 끝에 둔다(기존 백업엔 이 열이 없어도 import가 이름 기준 매핑으로 빈 값 처리).
   { column: "coffee_name", csv: "COFFEE_NAME" },
+  // 상세 정보 확장(#77) — 원두마다 제공 정보의 결이 달라 메모로 밀려나던 것들. 전부 선택 항목이고,
+  // CSV 하위호환을 위해 맨 끝에 붙인다(COFFEE_NAME과 같은 이유). 랩은 값이 있거나 사용자가 꺼낸 칸만 그린다.
+  // 농장·에스테이트 — 생산자(PRODUCER, 사람)·가공소(WASHING_STATION, 시설)와 다른 층
+  { column: "farm", csv: "FARM" },
+  // 세부 지역(District/Village) — REGION(zone)보다 아래 층
+  { column: "district", csv: "DISTRICT" },
+  // 세부 프로세싱 — "Triple Fermented Washed"의 괄호 안 서술. PROCESS는 핵심 명칭만 짧게 남긴다
+  { column: "process_detail", csv: "PROCESS_DETAIL" },
+  { column: "project", csv: "PROJECT" },
+  // 블렌드 구성 — **여러 줄** 텍스트, 한 줄에 구성 하나("Ethiopia West Arsi … 50%")
+  { column: "blend_ratio", csv: "BLEND_RATIO" },
+  // 원두 분류 플래그 — 라벨 분류 띠·원두 유형 판별용("1" 해당 / "0" 아님 / "" 미지정 시 텍스트 자동 판별).
+  // CSV 하위호환을 위해 맨 끝에 붙인다. 싱글/블렌드는 ORIGIN === "블렌드"가 단일 소스다.
+  { column: "decaf", csv: "DECAF" },
+  { column: "infused", csv: "INFUSED" },
 ] as const satisfies readonly BeanFieldDef[];
 
 export type BeanColumn = (typeof BEAN_FIELDS)[number]["column"];
@@ -65,7 +80,7 @@ const FIELD_DEFS: readonly BeanFieldDef[] = BEAN_FIELDS;
 export const FIELDS: readonly BeanColumn[] = BEAN_FIELDS.map((f) => f.column);
 
 /**
- * CSV 백업 헤더 — KEY·ROASTERY 고정 선두 + 필드 순서 + ARCHIVED 고정 후미.
+ * CSV 백업 헤더 — KEY·ROASTERY 고정 선두 + 필드 순서. ARCHIVED는 COFFEE_NAME 바로 뒤에 고정한다.
  *
  * ARCHIVED는 자유 텍스트가 아니라 상태 플래그라 BEAN_FIELDS에 넣지 않고 여기서만 고정 열로
  * 다룬다 (pickFields·필수 검사·라벨 파생이 전부 문자열 필드를 전제한다).
@@ -73,12 +88,13 @@ export const FIELDS: readonly BeanColumn[] = BEAN_FIELDS.map((f) => f.column);
  * ⚠️ 이 배열은 API 응답이 아니지만 **사용자가 보관 중인 백업 파일과의 계약**이다 —
  * 열은 추가만, 위치는 맨 끝, 순서 변경 금지. 복원은 위치가 아니라 이름으로 매핑하므로
  * 열이 없는 옛 백업도 그대로 복원된다 (COFFEE_NAME을 끝에 둔 것과 같은 이유).
+ * ARCHIVED 자리가 중간인 것도 이 때문이다 — v1.4.0 백업이 `…,COFFEE_NAME,ARCHIVED`로 끝났으므로
+ * 그 뒤에 생긴 필드(FARM~)는 ARCHIVED 뒤에 붙는다. BEAN_FIELDS 끝에 더하면 CSV에서도 맨 끝이 된다.
  */
 export const CSV_HEADERS: readonly string[] = [
   "KEY",
   "ROASTERY",
-  ...BEAN_FIELDS.map((f) => f.csv),
-  "ARCHIVED",
+  ...BEAN_FIELDS.flatMap((f) => (f.csv === "COFFEE_NAME" ? [f.csv, "ARCHIVED"] : [f.csv])),
 ];
 
 /**
@@ -110,7 +126,7 @@ export type BeanRow = {
 /** 공개 API 표현 (CSV 헤더 키 기준) */
 export type BeanPublic = { KEY: string; ROASTERY: string; ARCHIVED: boolean } & Record<BeanCsvKey, string>;
 
-/** DB 행 → 공개 JSON. 키 순서는 CSV_HEADERS와 동일, ARCHIVED는 마지막. */
+/** DB 행 → 공개 JSON. 키 순서는 BEAN_FIELDS와 동일, ARCHIVED는 마지막(CSV 열 순서와는 다르다). */
 export function beanToPublic(row: BeanRow): BeanPublic {
   const out: Record<string, unknown> = { KEY: row.key, ROASTERY: row.roastery };
   for (const f of BEAN_FIELDS) out[f.csv] = row[f.column];

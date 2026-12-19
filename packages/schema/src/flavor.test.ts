@@ -1,4 +1,4 @@
-// 향미 어휘 검색·직렬화 — 등록 폼의 노트 피커가 이 함수들 위에 서 있다.
+// 향미 어휘 검색·직렬화·오타 교정 후보 — 등록 폼의 노트 피커가 이 함수들 위에 서 있다.
 // 저장 형식(콤마 목록)은 AI 자동 채우기·CSV 복원·조회 카드 칩이 함께 쓰는 계약이라 함께 못 박는다.
 import assert from "node:assert/strict";
 import { test } from "vitest";
@@ -6,6 +6,8 @@ import {
   canonicalizeNotes,
   canonicalNote,
   FLAVOR_NOTES,
+  isKnownNote,
+  nearestKnown,
   parseNotes,
   searchNotes,
   serializeNotes,
@@ -104,4 +106,29 @@ test("콤마 목록 전체를 되돌리고 중복을 지운다", () => {
     "Pineapple, Jasmine, 알수없는향",
   );
   assert.equal(canonicalizeNotes(""), "");
+});
+
+// 관리자 페이지의 승격 후보 집계가 "어휘 밖"만 고르는 기준 — 표기가 달라도 같은 노트로 본다.
+test("isKnownNote — 영문·한글·별칭·대소문자·공백 변형은 어휘 안이다", () => {
+  assert.equal(isKnownNote("Jasmine"), true);
+  assert.equal(isKnownNote("자스민"), true);
+  assert.equal(isKnownNote("재스민"), true); // 별칭
+  assert.equal(isKnownNote("jasmine"), true);
+  assert.equal(isKnownNote("  Dark   Chocolate "), true);
+});
+
+test("isKnownNote — 어휘 밖 값과 빈 값은 아니다", () => {
+  assert.equal(isKnownNote("Honey Peachy Zzz"), false);
+  assert.equal(isKnownNote("민트초코"), false);
+  assert.equal(isKnownNote(""), false);
+  assert.equal(isKnownNote("   "), false);
+});
+
+test("nearestKnown(오타 교정 후보 — 서버 승격 힌트·랩 피커 공용): 어휘와 한두 글자 다른 말은 가장 가까운 표기를, 먼 말은 null", () => {
+  assert.equal(nearestKnown("Bergamott"), "Bergamot");
+  assert.equal(nearestKnown("Yakult"), null);
+  assert.equal(nearestKnown("zz"), null); // 두 글자 이하는 한 글자 차이가 곧 다른 말이다
+  assert.equal(nearestKnown("자뭉"), "Grapefruit"); // 두 글자 한글 노트의 오타도 잡는다(자몽)
+  assert.equal(nearestKnown("제스민"), "Jasmine"); // 별칭(재스민)의 오타 — 한글 표기(자스민)와도 한 글자 차이
+  assert.equal(nearestKnown("계하"), "Osmanthus"); // 별칭(계화)에만 가까운 오타 — 한글 표기는 금목서
 });

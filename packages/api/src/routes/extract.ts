@@ -45,6 +45,8 @@ export async function extractWithAi(c: Context<AppEnv>): Promise<Response> {
   let text = "";
   try {
     const body = (await c.req.json()) as { text?: unknown };
+    // 문자열만 받는다 — String({})는 "[object Object]"가 되어 상위 호출과 하루 몫을 헛되이 쓴다
+    if (body?.text != null && typeof body.text !== "string") throw new Error("text must be a string");
     text = String(body?.text || "").slice(0, MAX_TEXT);
   } catch (_e) {
     return json({ ok: false, error: "잘못된 요청입니다." }, 400);
@@ -63,24 +65,40 @@ export async function extractWithAi(c: Context<AppEnv>): Promise<Response> {
   // 재시도가 Pages Functions 실행 시간을 밀어내지 않게 한다.
   const deadline = AbortSignal.timeout(DEADLINE_MS);
   let lastError = "알 수 없는 오류";
+  const requestBody = JSON.stringify(aiRequestBody(text)); // 후보마다 같은 본문 — 한 번만 만든다
   for (const model of AI_MODELS) {
     try {
       const res = await fetch(`${AI_ENDPOINT}/${model}:generateContent`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-        body: JSON.stringify(aiRequestBody(text)),
+        body: requestBody,
         signal: deadline,
       });
       const body = (await res.json().catch(() => null)) as {
         error?: { message?: string };
-        candidates?: unknown;
+        candidates?: Array<{ finishReason?: string }>;
+        usageMetadata?: unknown;
       } | null;
-      if (res.ok) return json({ ok: true, fields: parseAiResponse(body), remaining });
+      if (res.ok) {
+        try {
+          return json({ ok: true, fields: parseAiResponse(body), remaining });
+        } catch (e) {
+          // 200인데 못 읽은 응답 — 종료 사유와 토큰 사용량(생각 토큰 포함)을 남겨야 상한·필터 중 무엇인지 가린다
+          lastError = (e as Error).message;
+          logAi("상위 응답 해석 실패", {
+            model,
+            error: lastError,
+            finishReason: body?.candidates?.[0]?.finishReason,
+            usage: body?.usageMetadata,
+          });
+          break;
+        }
+      }
       lastError = body?.error?.message || `HTTP ${res.status}`;
       logAi("상위 모델 호출 실패", { model, status: res.status, error: lastError });
       if (!shouldTryNextModel(res.status)) break;
     } catch (e) {
-      // 네트워크 끊김·마감 시한 초과·응답 해석 실패 — 후보를 바꿔도 같을 가능성이 높아 여기서 멈춘다
+      // 네트워크 끊김·마감 시한 초과 — 후보를 바꿔도 같을 가능성이 높아 여기서 멈춘다
       lastError = (e as Error).message;
       logAi("상위 모델 호출 중 예외", { model, error: lastError });
       break;

@@ -16,9 +16,9 @@ import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import { createDb } from "../db";
 import type { AppEnv, Env } from "../env";
-import { sha256hex } from "./crypto";
+import { bufToHex, sha256hex } from "./crypto";
 import { json } from "./http";
-import { clientIp, IP_BUCKET_LIMIT, RATE_LIMIT_ERROR, releaseAttempt, reserveAttempt } from "./ratelimit";
+import { clientIp, IP_BUCKET_LIMIT, RATE_LIMIT_ERROR, reserveAttempts } from "./ratelimit";
 
 export const ADMIN_TOKEN_TTL_SEC = 60 * 60;
 /** 관리 키 실패 한도 — PIN(10회)보다 빡빡하다. 키가 짧아도 되는 근거가 이 숫자다. */
@@ -49,8 +49,9 @@ export function isAdmin(env: Env, usercode: string): boolean {
 }
 
 /**
- * 관리자 전용 — authRequired 뒤에 건다. 관리자가 아니면 **404**(403이 아니라): 관리 엔드포인트의 존재
- * 자체를 일반 사용자에게 알리지 않는다. 응답은 app.notFound와 같은 형태다.
+ * 관리자 전용 — authRequired 뒤에 건다. 관리자가 아니면 **404**(403이 아니라): 로그인한 비관리자에게
+ * 관리 엔드포인트의 존재를 알리지 않는다. 응답은 app.notFound와 같은 형태다. (로그인하지 않은 요청은
+ * authRequired가 먼저 401을 내므로 경로의 존재 자체까지 숨기지는 못한다 — 숨김에 기대는 보안이 아니다.)
  */
 export const adminRequired = createMiddleware<AppEnv>(async (c, next) => {
   if (!isAdmin(c.env, c.get("user").usercode)) return json({ ok: false, error: "not found" }, 404);
@@ -71,7 +72,7 @@ async function hmacHex(key: string, msg: string): Promise<string> {
     ["sign"],
   );
   const sig = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(msg));
-  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return bufToHex(sig);
 }
 
 /** 같은 길이의 hex를 상수 시간으로 비교 — 문자열 ===는 앞에서 다르면 일찍 끝난다. */
@@ -150,17 +151,19 @@ export async function unlockAdmin(c: Context<AppEnv>): Promise<Response> {
   const ipBucket = `admin-ip:${clientIp(c.req.raw)}`;
   // 비교 **전에** 시도를 예약한다 — 동시 요청도 버킷당 한도만큼만 비교까지 간다. 키가 짧아도 되는 근거가
   // 이 한도이므로, 검사와 기록을 따로 하면(병렬 요청이 모두 검사를 통과) 그 근거가 사라진다.
-  const ucOk = await reserveAttempt(db, ucBucket, ADMIN_KEY_BUCKET_LIMIT);
-  const ipOk = await reserveAttempt(db, ipBucket, IP_BUCKET_LIMIT);
-  if (!ucOk || !ipOk) return json({ ok: false, error: RATE_LIMIT_ERROR }, 429);
+  // 한쪽에 걸리면 다른 쪽 몫도 쓰지 않는다(로그인과 같은 규칙 — reserveAttempts)
+  const reservation = await reserveAttempts(db, [
+    [ipBucket, IP_BUCKET_LIMIT],
+    [ucBucket, ADMIN_KEY_BUCKET_LIMIT],
+  ]);
+  if (!reservation) return json({ ok: false, error: RATE_LIMIT_ERROR }, 429);
   const body = (await c.req.json().catch(() => ({}))) as { key?: unknown };
   const given = typeof body.key === "string" ? body.key : "";
   // 길이가 달라도 같은 비용을 치르게 해시를 비교한다 — 키 길이가 새지 않게
   const ok = given !== "" && equalHex(await sha256hex(given), await sha256hex(key));
   if (!ok) return json({ ok: false, error: ADMIN_KEY_ERROR }, 403); // 예약이 곧 실패 기록이다
   // 맞혔다 — 실패 한도를 깎지 않게 예약을 돌려준다
-  await releaseAttempt(db, ucBucket);
-  await releaseAttempt(db, ipBucket);
+  await reservation.release();
   const exp = Math.floor(Date.now() / 1000) + ADMIN_TOKEN_TTL_SEC;
   return json({
     ok: true,

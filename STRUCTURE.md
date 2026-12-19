@@ -11,7 +11,7 @@
 
 | 경로 | 역할 |
 |---|---|
-| `dist/lab/` | 랩(등록·QR 발급 화면) — apps/lab 빌드 산출물. gitignore이며 npm run build가 만든다. |
+| `dist/lab/` | 랩(등록·라벨 인쇄 화면) — apps/lab 빌드 산출물. gitignore이며 npm run build가 만든다. |
 
 **서버** — Pages Functions 진입점. 실제 라우팅은 @bnhd/api가 맡는다.
 
@@ -27,7 +27,7 @@
 | `apps/web/`<br>`@bnhd/web` | 조회·덱·데모 정적 앱 — 인쇄된 QR이 도착하는 곳. |
 | `packages/api/`<br>`@bnhd/api` | Bean-Hoarder v2 API — Hono 앱 (Cloudflare Pages Functions에 마운트). |
 | `packages/autofill/`<br>`@bnhd/autofill` | 붙여넣은 텍스트에서 원두 정보를 추출하는 휴리스틱 파서. |
-| `packages/label/`<br>`@bnhd/label` | 라벨 렌더러 단일 모듈 (@bnhd/label) 미리보기, PNG/SVG 다운로드, QR 검증이 모두 이 코드를 사용한다 (렌더러 이중화 제거). |
+| `packages/label/`<br>`@bnhd/label` | 라벨 렌더러의 공개 입구 (@bnhd/label) 미리보기, PNG/SVG 다운로드, QR 검증이 모두 이 코드를 사용한다 (렌더러 이중화 제거). |
 | `packages/schema/`<br>`@bnhd/schema` | Bean-Hoarder 도메인 스키마 — 원두 필드의 단일 소스(single source of truth). |
 | `packages/session/`<br>`@bnhd/session` | 세션 저장·이행 — 조회·덱(@bnhd/web)과 랩(@bnhd/lab)이 공유하는 단일 소스. |
 
@@ -35,7 +35,6 @@
 
 | 경로 | 역할 |
 |---|---|
-| `db/migrate_roastery_upper.sql` | 로스터리 저장값 대문자 소급 — 등록·수정·복원은 이제 로스터리를 대문자로 저장하고(normalizeRoastery), 조회·덱은 CSS text-transform을 걷어내 저장값을 그대로 보인다. |
 | `db/schema.sql` | D1 스키마의 단일 소스 — 새 환경은 이 파일 하나로 만든다. |
 | `db/seed.sql` | 로컬·e2e 픽스처 — e2e 계정 하나와 조회 테스트용 원두 한 건. |
 
@@ -88,7 +87,7 @@
 | 테이블 | 컬럼 |
 |---|---|
 | `users` | `usercode`, `pass_hash`, `recovery_hash`, `created_at` |
-| `beans` | `key`, `usercode`, `roastery`, `origin`, `region`, `producer`, `lot`, `washing_station`, `variety`, `process`, `altitude`, `harvest`, `roast_date`, `package_date`, `net_weight`, `agtron`, `tasting_note`, `memo`, `source_url`, `coffee_name`, `archived`, `created_at` |
+| `beans` | `key`, `usercode`, `roastery`, `origin`, `region`, `producer`, `lot`, `washing_station`, `variety`, `process`, `altitude`, `harvest`, `roast_date`, `package_date`, `net_weight`, `agtron`, `tasting_note`, `memo`, `source_url`, `coffee_name`, `farm`, `district`, `process_detail`, `project`, `blend_ratio`, `decaf`, `infused`, `archived`, `created_at` |
 | `logos` | `usercode`, `roastery`, `data_url`, `content_type`, `updated_at` |
 | `sessions` | `token_hash`, `usercode`, `created_at`, `expires_at` |
 | `auth_attempts` | `bucket`, `count`, `reset_at` |

@@ -1,9 +1,10 @@
 // 순차 검증 — AI가 채운 초안을 우선순위대로 하나씩 확인한다.
 //
-// 17칸을 한 화면에 늘어놓으면 "무엇부터"가 사라진다. 그래서 등록에 필요한 순서(필수 → 표현 → 상세)로
+// 15칸을 한 화면에 늘어놓으면 "무엇부터"가 사라진다. 그래서 등록에 필요한 순서(필수 → 표현 → 상세)로
 // 스텝을 쪼개고 한 번에 하나만 연다. 각 스텝은 건너뛸 수 있고(완결성보다 흐름이 우선), 최종 필수 검사는
 // 등록 시점의 Workspace.save()가 그대로 맡는다 — 여기서 막지 않는다.
 
+import { bandCodeOf, classifyBean } from "@bnhd/label";
 import { parseRoastLevel } from "@bnhd/schema/roast";
 import { useEffect, useRef, useState } from "react";
 import { isoToDot, parseIso } from "../lib/format";
@@ -12,17 +13,14 @@ import {
   BLEND_VALUE,
   blendCascade,
   CHIP_LIMIT,
-  type ChipOption,
   HARVEST_OPTIONS,
   NOTE_OPTIONS,
   ORIGIN_OPTIONS,
   optionLabel,
   optionValue,
   PROCESS_OPTIONS,
-  packageDateChips,
   ROASTPOINT_OPTIONS,
   VARIETY_OPTIONS,
-  WEIGHT_OPTIONS,
 } from "../lib/suggest";
 import type { FormKey, FormState } from "../types";
 import FlavorPicker from "./FlavorPicker";
@@ -43,23 +41,81 @@ const STEPS: StepDef[] = [
   {
     id: "identity",
     title: "로스터리 · 산지",
-    keys: ["ROASTERY", "ORIGIN", "REGION"],
+    keys: ["ROASTERY", "ORIGIN", "REGION", "DECAF", "INFUSED"],
     required: ["ROASTERY", "ORIGIN"],
   },
   { id: "spec", title: "가공 · 품종", keys: ["PROCESS", "VARIETY"], required: ["PROCESS", "VARIETY"] },
   {
     id: "dates",
-    title: "로스팅일 · 소분일",
-    keys: ["ROAST_DATE", "PACKAGE_DATE"],
-    required: ["ROAST_DATE", "PACKAGE_DATE"],
+    title: "로스팅일",
+    keys: ["ROAST_DATE"],
+    required: ["ROAST_DATE"],
   },
   { id: "flavor", title: "플레이버 · 커피 이름", keys: ["TASTING_NOTE", "COFFEE_NAME"], required: [] },
-  { id: "pack", title: "용량 · 로스팅 레벨", keys: ["NET_WEIGHT", "AGTRON"], required: [] },
+  { id: "pack", title: "로스팅 레벨", keys: ["AGTRON"], required: [] },
   {
     id: "detail",
     title: "상세 (선택)",
-    keys: ["ALTITUDE", "HARVEST", "PRODUCER", "LOT", "WASHING_STATION", "SOURCE_URL", "MEMO"],
+    // DETAIL_FIELDS 전부 — 여기 빠진 FormKey는 focusField 점프와 접힌 요약에서 사라진다(화면에서 도달 불가)
+    keys: [
+      "LOT",
+      "ALTITUDE",
+      "HARVEST",
+      "FARM",
+      "PRODUCER",
+      "PROCESS_DETAIL",
+      "DISTRICT",
+      "WASHING_STATION",
+      "PROJECT",
+      "BLEND_RATIO",
+      "SOURCE_URL",
+      "MEMO",
+    ],
     required: [],
+  },
+];
+
+/**
+ * 상세 스텝의 칸 — Dynamic Add(#77).
+ *
+ * 세부 정보는 나라마다 분류 체계가 다르고 원두마다 제공 정보가 크게 달라, 고정된 칸을 전부 펼쳐 두면
+ * 대부분 빈 채로 남는다. 그래서 **값이 있는 칸 ∪ 사용자가 꺼낸 칸**만 그리고, 나머지는 "+ 항목 추가"로
+ * 부른다. D1 컬럼은 고정이고 고르는 것은 "어떤 칸을 화면에 꺼낼지"뿐이다 — 자유 key-value로 가면
+ * CSV 백업 계약과 BEAN_FIELDS 단일 소스가 함께 무너진다. 순서가 곧 화면 순서·추가 목록 순서다.
+ */
+interface DetailDef {
+  key: FormKey;
+  label: string;
+  placeholder: string;
+  aux?: string;
+  /** 단위가 붙는 숫자 칸 — 저장할 때 붙는다(withUnit) */
+  unit?: string;
+  type?: "url" | "multiline";
+}
+const DETAIL_FIELDS: readonly DetailDef[] = [
+  { key: "LOT", label: "랏 (로트명)", placeholder: "Sewda Premium" },
+  { key: "ALTITUDE", label: "고도", placeholder: "1900-2100", unit: "m" },
+  { key: "HARVEST", label: "수확시기", placeholder: "25/26" },
+  { key: "FARM", label: "농장", placeholder: "Finca El Paraiso", aux: "농장·에스테이트 — 장소" },
+  { key: "PRODUCER", label: "생산자", placeholder: "Daniel Caro Lopez", aux: "사람·협동조합" },
+  { key: "PROCESS_DETAIL", label: "세부 프로세싱", placeholder: "72h anaerobic, thermal shock" },
+  { key: "DISTRICT", label: "세부 지역", placeholder: "Bruselas", aux: "지역보다 아래 — 마을·워레다" },
+  { key: "WASHING_STATION", label: "가공소", placeholder: "Gedeb CWS", aux: "워싱스테이션·팩토리 — 시설" },
+  { key: "PROJECT", label: "프로젝트", placeholder: "Lychee Project" },
+  {
+    key: "BLEND_RATIO",
+    label: "블렌드 구성",
+    placeholder: "Ethiopia West Arsi 50%\nEthiopia Karamo 50%",
+    aux: "한 줄에 구성 하나",
+    type: "multiline",
+  },
+  { key: "SOURCE_URL", label: "원본 페이지 URL", placeholder: "https://...", type: "url" },
+  {
+    key: "MEMO",
+    label: "기타 정보",
+    placeholder: "예) 게뎁 지역 소농들의 체리를 워카 사카로 워싱스테이션에서 함께 가공한 커뮤니티 랏입니다.",
+    aux: "산지·로스터리 스토리 — QR 조회 페이지에 공개 표시",
+    type: "multiline",
   },
 ];
 
@@ -100,11 +156,16 @@ function roastAgeLabel(iso: string): string | undefined {
 
 /** 접힌 스텝의 한 줄 요약 — 값이 있는 것만, 날짜는 라벨과 같은 표기(26.08.19)로 */
 function summarize(step: StepDef, form: FormState): string {
+  // 디카페인·인퓨즈드는 저장값이 비어도 자동 판별된다 — 열린 스텝·라벨 띠와 같은 판정을 쓴다
+  const cls = classifyBean(form as unknown as Record<string, string>);
   const vals = step.keys
     .map((k) => {
+      if (k === "DECAF") return cls.decaf ? "디카페인" : "";
+      if (k === "INFUSED") return cls.infused ? "인퓨즈드" : "";
       const v = (form[k] || "").trim();
       if (!v) return "";
-      return k.endsWith("_DATE") ? isoToDot(v) : v;
+      // 여러 줄 값(블렌드 구성)은 접힌 한 줄에서 구분자로 — 줄바꿈이 요약 줄을 깨지 않게
+      return k.endsWith("_DATE") ? isoToDot(v) : v.replace(/\s*\n\s*/g, " / ");
     })
     .filter(Boolean);
   if (!vals.length) return "";
@@ -123,15 +184,26 @@ export default function ReviewStepper(p: Props) {
   // (클래스만 다시 붙이면 CSS 애니메이션은 재생되지 않는다)
   const [blockedSeq, setBlockedSeq] = useState(0);
   const sections = useRef(new Map<StepId, HTMLElement | null>());
+  // 상세 스텝에서 사용자가 꺼낸 칸 — 값이 없어도 그린다. 값을 지우는 중에 칸이 사라지지 않도록
+  // 손댄 칸도 여기 넣는다(값이 있는 칸은 이 집합과 무관하게 늘 그린다).
+  const [revealed, setRevealed] = useState<Set<FormKey>>(new Set());
+  // 방금 꺼낸 칸 — 그 칸으로 포커스를 옮긴다. 마운트(autoFocus) 한 번에만 쓰고 바로 비운다 —
+  // 남겨 두면 스텝을 다시 열거나 칸이 다시 그려질 때 autoFocus가 또 발동해 포커스를 빼앗는다.
+  const [justAdded, setJustAdded] = useState<FormKey | null>(null);
+  useEffect(() => {
+    if (justAdded) setJustAdded(null);
+  }, [justAdded]);
 
   // 등록이 막히면 호출부가 첫 미충족 필드를 보낸다 — 그 스텝을 열고 화면까지 데려간다.
-  // 지금까지는 "필수 항목을 입력하세요: 품종, 소분일" 문구만 뜨고 그 칸을 사용자가 직접 찾아야 했다.
+  // 지금까지는 "필수 항목을 입력하세요: 품종, 로스팅일" 문구만 뜨고 그 칸을 사용자가 직접 찾아야 했다.
   const focusSeq = p.focusField?.seq;
   const focusKey = p.focusField?.key;
   useEffect(() => {
     if (!focusSeq || !focusKey) return;
     const step = STEPS.find((s) => s.keys.includes(focusKey));
     if (!step) return;
+    // 상세 칸은 꺼내져 있어야 보인다
+    if (step.id === "detail") setRevealed((r) => new Set(r).add(focusKey));
     setOpenId(step.id);
     setAttempted((a) => new Set(a).add(step.id));
     sections.current.get(step.id)?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -154,6 +226,36 @@ export default function ReviewStepper(p: Props) {
     const patch = blendCascade(p.form.ORIGIN, next, p.form);
     p.updateField("ORIGIN", next);
     for (const [k, v] of Object.entries(patch)) p.updateField(k as FormKey, v);
+  }
+
+  /**
+   * 싱글로 바꾸며 비운 블렌드 근거 — 구성 비율은 접힌 상세 스텝에 있어 지워진 게 안 보인다.
+   * 블렌드로 되돌리면 그대로 살린다(잘못 눌러도 적어 둔 비율을 잃지 않게). 그사이 산지나 비율을 직접
+   * 고쳤으면 다른 원두를 적는 중이므로 버린다 — 안 보이는 칸에 옛 비율이 되살아나지 않게.
+   */
+  const blendStash = useRef<{ origin: string; ratio: string } | null>(null);
+
+  /** 사용자가 산지를 직접 고른/친 경우 */
+  function editOrigin(next: string) {
+    blendStash.current = null;
+    setOrigin(next);
+  }
+
+  /** 블렌드로 판정한 근거만 비운다 — 산지 이름이 블렌드거나, 구성 비율이 적혀 있거나. */
+  function toSingle() {
+    const blendOrigin = classifyBean({ ORIGIN: p.form.ORIGIN }).blend;
+    blendStash.current = { origin: blendOrigin ? p.form.ORIGIN : "", ratio: p.form.BLEND_RATIO };
+    if (blendOrigin) setOrigin("");
+    if (p.form.BLEND_RATIO.trim()) p.updateField("BLEND_RATIO", "");
+  }
+
+  function toBlend() {
+    const stash = blendStash.current;
+    blendStash.current = null;
+    if (stash?.ratio.trim()) p.updateField("BLEND_RATIO", stash.ratio);
+    // 비율만으로 블렌드였던 원두는 산지를 건드린 적이 없다 — 비율만 되살리면 된다(산지가 비었으면 채운다).
+    if (stash?.origin || !stash?.ratio.trim() || !p.form.ORIGIN.trim())
+      setOrigin(stash?.origin || BLEND_VALUE);
   }
 
   /** 다음으로 열 스텝 = 아직 확인하지 않은 가장 가까운 뒤 스텝. 없으면 모두 접는다. */
@@ -206,7 +308,10 @@ export default function ReviewStepper(p: Props) {
     const iv = (k: FormKey) =>
       attempted.has(step.id) && step.required.includes(k) && !(p.form[k] || "").trim();
     switch (step.id) {
-      case "identity":
+      case "identity": {
+        const cls = classifyBean(p.form as unknown as Record<string, string>);
+        const bandInfo = bandCodeOf(cls);
+        const blendSelected = cls.blend;
         return (
           <>
             <Field label="로스터리" required invalid={iv("ROASTERY")} fromAi={ai("ROASTERY")}>
@@ -233,6 +338,51 @@ export default function ReviewStepper(p: Props) {
               />
             )}
             <Field
+              label="원두 분류"
+              plain
+              aux={`${bandInfo.code} ${bandInfo.label}`}
+              fromAi={ai("DECAF") || ai("INFUSED")}
+            >
+              <div className="toggles bean-type-row">
+                <label>
+                  <input
+                    type="radio"
+                    name="bean-composition"
+                    value="single"
+                    checked={!blendSelected}
+                    onChange={toSingle}
+                  />{" "}
+                  싱글
+                </label>
+                <label>
+                  <input
+                    type="radio"
+                    name="bean-composition"
+                    value="blend"
+                    checked={blendSelected}
+                    onChange={toBlend}
+                  />{" "}
+                  블렌드
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={cls.decaf}
+                    onChange={(e) => p.updateField("DECAF", e.target.checked ? "1" : "0")}
+                  />{" "}
+                  디카페인
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={cls.infused}
+                    onChange={(e) => p.updateField("INFUSED", e.target.checked ? "1" : "0")}
+                  />{" "}
+                  인퓨즈드
+                </label>
+              </div>
+            </Field>
+            <Field
               label="국가(산지)"
               required
               aux="블렌드를 고르면 가공·품종도 함께 채워집니다"
@@ -244,7 +394,7 @@ export default function ReviewStepper(p: Props) {
                 autoComplete="off"
                 placeholder="ETHIOPIA"
                 value={p.form.ORIGIN}
-                onChange={(e) => setOrigin(e.target.value)}
+                onChange={(e) => editOrigin(e.target.value)}
               />
             </Field>
             <SuggestChips
@@ -253,13 +403,14 @@ export default function ReviewStepper(p: Props) {
               limit={CHIP_LIMIT}
               pin={BLEND_VALUE}
               value={p.form.ORIGIN}
-              onPick={setOrigin}
+              onPick={editOrigin}
             />
             <Field label="세부 지역" fromAi={ai("REGION")}>
               <input type="text" autoComplete="off" placeholder="Yirgacheffe, Gedeb" {...bind("REGION")} />
             </Field>
           </>
         );
+      }
 
       case "spec":
         return (
@@ -304,18 +455,6 @@ export default function ReviewStepper(p: Props) {
             {/* 로스팅일은 절대 날짜보다 "며칠 전"으로 떠올리는 값이라 빼기 버튼을 겹쳐 누르게 한다.
                 위의 aux 라벨(D+N)이 누를 때마다 갱신돼 지금 어디까지 왔는지 보여준다. */}
             <DateStepper ariaLabel="로스팅일 계산" value={p.form.ROAST_DATE} onChange={pick("ROAST_DATE")} />
-            <Field label="소분일" required invalid={iv("PACKAGE_DATE")} fromAi={ai("PACKAGE_DATE")}>
-              <input type="date" {...bind("PACKAGE_DATE")} />
-            </Field>
-            {/* 이 필드는 "로스터가 포장한 날"로 오해하기 쉽다(실제로 그렇게 읽은 적이 있다).
-                저장 키는 PACKAGE_DATE 그대로이고 바뀐 것은 부르는 이름뿐이라, 뜻을 여기서 못 박는다. */}
-            <p className="hint">원두를 받아 소분해 담은 날 — 로스터가 포장한 날이 아닙니다.</p>
-            <SuggestChips
-              ariaLabel="소분일 추천"
-              options={packageDateChips()}
-              value={p.form.PACKAGE_DATE}
-              onPick={pick("PACKAGE_DATE")}
-            />
           </>
         );
 
@@ -357,19 +496,6 @@ export default function ReviewStepper(p: Props) {
       case "pack":
         return (
           <>
-            <Field label="용량" fromAi={ai("NET_WEIGHT")}>
-              <span className="unit-wrap">
-                <input type="text" inputMode="decimal" placeholder="20" {...bind("NET_WEIGHT")} />
-                <span className="unit">g</span>
-              </span>
-            </Field>
-            <SuggestChips
-              ariaLabel="용량 추천"
-              limit={CHIP_LIMIT}
-              options={WEIGHT_OPTIONS}
-              value={p.form.NET_WEIGHT}
-              onPick={pick("NET_WEIGHT")}
-            />
             {/* 부르는 이름은 "로스팅 레벨" — 애그트론 숫자는 로스터의 계측값이고 읽는 맥락은
                 "얼마나 볶았나"다. 저장값(#120 (울트라라이트))과 컬럼은 그대로다. */}
             <Field label="로스팅 레벨" fromAi={ai("AGTRON")}>
@@ -403,56 +529,99 @@ export default function ReviewStepper(p: Props) {
           </>
         );
 
-      case "detail":
+      case "detail": {
+        // 블렌드면 구성 칸을 기본으로 꺼내 둔다 — 블렌드에서 가장 먼저 찾을 칸이라서다(검증이 아니라 노출 기본값)
+        const pinned = (k: FormKey) => k === "BLEND_RATIO" && p.form.ORIGIN === BLEND_VALUE;
+        const shown = (k: FormKey) => !!(p.form[k] || "").trim() || revealed.has(k) || pinned(k);
+        const visible = DETAIL_FIELDS.filter((d) => shown(d.key));
+        const addable = DETAIL_FIELDS.filter((d) => !shown(d.key));
+        const touch = (k: FormKey, v: string) => {
+          if (!revealed.has(k)) setRevealed((r) => new Set(r).add(k));
+          if (k === "BLEND_RATIO") blendStash.current = null;
+          p.updateField(k, v);
+        };
+        const hide = (k: FormKey) =>
+          setRevealed((r) => {
+            const n = new Set(r);
+            n.delete(k);
+            return n;
+          });
         return (
           <>
-            <div className="row2">
-              <Field label="고도" fromAi={ai("ALTITUDE")}>
-                <span className="unit-wrap">
-                  <input type="text" autoComplete="off" placeholder="1900-2100" {...bind("ALTITUDE")} />
-                  <span className="unit">m</span>
-                </span>
-              </Field>
-              <Field label="수확시기" fromAi={ai("HARVEST")}>
-                <input type="text" autoComplete="off" placeholder="25/26" {...bind("HARVEST")} />
-              </Field>
-            </div>
-            <SuggestChips
-              ariaLabel="수확시기 추천"
-              options={HARVEST_OPTIONS}
-              value={p.form.HARVEST}
-              onPick={pick("HARVEST")}
-            />
-            <div className="row2">
-              <Field label="생산자 / 농장" fromAi={ai("PRODUCER")}>
-                <input type="text" autoComplete="off" placeholder="Daniel Caro Lopez" {...bind("PRODUCER")} />
-              </Field>
-              <Field label="랏 (로트명)" fromAi={ai("LOT")}>
-                <input type="text" autoComplete="off" placeholder="Sewda Premium" {...bind("LOT")} />
-              </Field>
-            </div>
-            <div className="row2">
-              <Field label="워싱스테이션" fromAi={ai("WASHING_STATION")}>
-                <input type="text" autoComplete="off" placeholder="Sewda" {...bind("WASHING_STATION")} />
-              </Field>
-              <Field label="원본 페이지 URL" fromAi={ai("SOURCE_URL")}>
-                <input type="url" autoComplete="off" placeholder="https://..." {...bind("SOURCE_URL")} />
-              </Field>
-            </div>
-            <Field
-              label="기타 정보"
-              aux="산지·로스터리 스토리 — QR 조회 페이지에 공개 표시"
-              fromAi={ai("MEMO")}
-            >
-              <textarea
-                className="memo-input"
-                placeholder="예) 게뎁 지역 소농들의 체리를 워카 사카로 워싱스테이션에서 함께 가공한 커뮤니티 랏입니다."
-                value={p.form.MEMO}
-                onChange={(e) => p.updateField("MEMO", e.target.value)}
-              />
-            </Field>
+            {visible.map((d) => {
+              const value = p.form[d.key];
+              const common = {
+                value,
+                placeholder: d.placeholder,
+                autoFocus: justAdded === d.key,
+                onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+                  touch(d.key, e.target.value),
+              };
+              const input =
+                d.type === "multiline" ? (
+                  <textarea className="memo-input" {...common} />
+                ) : (
+                  <input type={d.type === "url" ? "url" : "text"} autoComplete="off" {...common} />
+                );
+              return (
+                <div key={d.key} className="detail-item">
+                  {/* 빈 채로 꺼낸 칸은 닫을 수 있다 — 값이 있는 칸은 값을 지워야 닫힌다(값을 실수로 숨기지 않게).
+                      블렌드의 구성 칸은 늘 펼쳐 두는 칸이라 닫기가 없다(눌러도 닫히지 않는 단추가 된다) */}
+                  {!value.trim() && !pinned(d.key) && (
+                    <button
+                      type="button"
+                      className="detail-close"
+                      aria-label={`${d.label} 칸 닫기`}
+                      onClick={() => hide(d.key)}
+                    >
+                      ×
+                    </button>
+                  )}
+                  <Field label={d.label} aux={d.aux} fromAi={ai(d.key)}>
+                    {d.unit ? (
+                      <span className="unit-wrap">
+                        {input}
+                        <span className="unit">{d.unit}</span>
+                      </span>
+                    ) : (
+                      input
+                    )}
+                  </Field>
+                  {d.key === "HARVEST" && (
+                    <SuggestChips
+                      ariaLabel="수확시기 추천"
+                      options={HARVEST_OPTIONS}
+                      value={p.form.HARVEST}
+                      onPick={(v) => touch("HARVEST", v)}
+                    />
+                  )}
+                </div>
+              );
+            })}
+            {addable.length > 0 && (
+              <div className="select-wrap detail-add">
+                <select
+                  aria-label="상세 항목 추가"
+                  value=""
+                  onChange={(e) => {
+                    const k = e.target.value as FormKey;
+                    if (!k) return;
+                    setRevealed((r) => new Set(r).add(k));
+                    setJustAdded(k);
+                  }}
+                >
+                  <option value="">+ 항목 추가</option>
+                  {addable.map((d) => (
+                    <option key={d.key} value={d.key}>
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </>
         );
+      }
     }
   }
 

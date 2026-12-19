@@ -1,7 +1,6 @@
 /* Bean-Hoarder LAB — 공용 토큰은 theme.css.
-   3막 단일 컬럼 (DESIGN.md §7): ① 입력(인테이크 → 순차 검증) ② QR 발급 ③ 유지관리.
-   서비스의 산출물이 "라벨 도안"이 아니라 "인쇄되는 QR과 그 도착지"라서 이 순서다 —
-   라벨 이미지는 접힌 선택 패널로 내려간다.
+   2막 단일 컬럼 (DESIGN.md §7): ① 입력(인테이크 → 순차 검증) ② 인쇄.
+   원두를 찾고 관리하는 일은 덱이 맡는다 — 랩에는 등록하고 찍는 일만 남긴다.
    위계는 장식이 아니라 제목·여백이 만든다(anti-AI: DESIGN.md §1). */
 
 body {
@@ -33,7 +32,7 @@ body {
 .topbar .wordmark {
   font-size: 17px;
 }
-.topbar .wordmark span {
+.wordmark span {
   font-weight: 600;
   font-size: 11px;
   letter-spacing: 0.24em;
@@ -67,6 +66,19 @@ body {
   border-color: var(--ink);
   color: var(--surface);
   cursor: default;
+}
+/* 덱으로 가는 길 — 버튼 무리보다 조용하게 글자로만 */
+.topbar-link {
+  /* 모바일에선 "덱" 한 글자만 남는다 — 글자보다 넓게 눌리게 */
+  padding: 6px 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sub);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.topbar-link:hover {
+  color: var(--ink);
 }
 .topbar-right {
   display: flex;
@@ -174,22 +186,15 @@ body {
 .stage-head {
   margin-bottom: var(--sp-3);
 }
-.stage-back,
-.stage-link {
+.stage-back {
   border: 0;
   background: none;
   padding: 6px 2px;
   font-size: 12.5px;
   color: var(--sub);
 }
-.stage-back:hover,
-.stage-link:hover {
+.stage-back:hover {
   color: var(--ink);
-}
-.stage-link {
-  align-self: flex-start;
-  text-decoration: underline;
-  text-underline-offset: 3px;
 }
 .stage-foot {
   display: flex;
@@ -275,8 +280,38 @@ h2 {
   margin-top: var(--sp-2);
   min-height: 16px;
 }
+.status-line:empty {
+  display: none;
+}
 .memo-input {
   min-height: 90px;
+}
+
+/* ── 상세 스텝 Dynamic Add(#77) ─────────────────────────────────
+   값이 있거나 사용자가 꺼낸 칸만 그린다. 빈 칸은 오른쪽 위 ×로 다시 넣을 수 있고, 아직 안 꺼낸 칸은
+   맨 아래 "+ 항목 추가" 하나로 부른다 — 값이 아니라 동작이라 점선(.chip-more와 같은 결). */
+.detail-item {
+  position: relative;
+}
+.detail-close {
+  all: unset;
+  position: absolute;
+  top: -2px;
+  right: 0;
+  z-index: 1;
+  padding: 0 6px;
+  font-size: 15px;
+  line-height: 20px;
+  color: var(--sub);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+.detail-close:hover {
+  color: var(--ink);
+}
+.detail-add select {
+  border-style: dashed;
+  color: var(--sub);
 }
 
 /* ── 향미 노트 피커 ───────────────────────────────────────────────
@@ -314,8 +349,9 @@ h2 {
   border-radius: var(--radius-pill);
   color: var(--sub);
 }
-.note-token button:hover,
-.note-token button:focus-visible {
+/* :where()는 구체도를 올리지 않는다 — 뒤에 오는 다른 부품의 `.x button`이 noDescendingSpecificity에 걸리지 않게.
+   이 파일의 다른 :where()도 같은 이유다. */
+.note-token button:where(:hover, :focus-visible) {
   color: var(--ink);
   background: var(--line);
 }
@@ -702,8 +738,8 @@ details.acc > summary {
   }
 }
 /* 채워야 할 칸 — 입력 테두리로 가리킨다. 값이 들어오는 순간 저절로 풀린다(파생 상태). */
-.field.invalid input,
-.field.invalid textarea {
+.field:where(.invalid) input,
+.field:where(.invalid) textarea {
   border-color: var(--bad);
 }
 .field.invalid .field-name {
@@ -737,10 +773,7 @@ details.acc > summary {
   color: var(--ink);
 }
 
-/* ---- 2막: QR 발급 (이 서비스의 산출물) ---- */
-.qr-locked {
-  margin: var(--sp-3) 0 0;
-}
+/* ---- 2막 보조: QR만 내보내기 (접힌 패널) ---- */
 .qr-out {
   display: flex;
   flex-wrap: wrap;
@@ -768,7 +801,10 @@ details.acc > summary {
   min-width: 0;
 }
 .qr-field {
-  margin-bottom: var(--sp-3);
+  margin-bottom: var(--sp-4);
+}
+.qr-field:last-child {
+  margin-bottom: 0;
 }
 .qr-label {
   display: block;
@@ -803,14 +839,108 @@ details.acc > summary {
   color: var(--bad);
 }
 
-/* ---- 2막 부가: 라벨 이미지 (선택) ---- */
-.label-panel-lede {
+/* ---- 2막: 인쇄 ---- */
+.label-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+}
+.label-control-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--sp-2);
+}
+.label-control-key {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sub);
+}
+.label-split {
+  display: grid;
+  grid-template-columns: minmax(112px, 0.85fr) minmax(150px, 1.15fr);
+  gap: var(--sp-2) var(--sp-3);
   margin: var(--sp-3) 0;
+  padding: var(--sp-3) 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+@media (max-width: 340px) {
+  .label-split {
+    grid-template-columns: 1fr;
+  }
+}
+.label-split-col {
+  min-width: 0;
+}
+.label-split .field {
+  margin: 0;
+}
+.label-split .field-head {
+  margin-bottom: var(--sp-1);
+  font-size: 11.5px;
+}
+.label-split :where(.field) input {
+  padding: 6px 8px;
+  font-size: 13px;
+}
+.label-split .chips-row {
+  margin: 6px 0 0;
+  gap: var(--sp-1);
+}
+.label-split .chip {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+.label-net-need {
+  color: var(--bad);
+  margin: var(--sp-2) 0 0;
+}
+.print-rotate {
+  margin-top: var(--sp-3);
+}
+.print-stage > .btnrow {
+  margin-top: var(--sp-3);
+}
+/* 스캔하면 열리는 주소 — 인쇄물의 도착지라 인쇄 버튼들과 한 화면에 두되 선으로 갈라 둔다 */
+.print-dest {
+  margin: var(--sp-4) 0 0;
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+}
+.print-dest .qr-label {
+  flex-basis: 100%;
+  margin-bottom: 0;
+}
+.print-dest button {
+  padding: 3px 9px;
+  font-size: 11.5px;
+}
+.print-stage > .card.acc {
+  margin-top: var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
+  box-shadow: none;
+  background: var(--surface-2);
+}
+.opt-label {
+  margin: var(--sp-3) 0 var(--sp-2);
+}
+.bean-type-row {
+  margin-top: var(--sp-1);
+  padding: 2px 0 var(--sp-1);
 }
 .toggles {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 16px;
+  gap: 6px 14px;
+}
+.qr-meta .toggles {
+  margin: var(--sp-1) 0 var(--sp-2);
 }
 .toggles label {
   display: flex;
@@ -819,36 +949,36 @@ details.acc > summary {
   font-size: 12.5px;
   cursor: pointer;
 }
-.toggles label:has(input:disabled) {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-#toggle-spec {
+.spec-list {
   flex-direction: column;
-  gap: 3px;
+  gap: var(--sp-1);
 }
-#toggle-spec .spec-row {
+.spec-list .spec-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
 }
-#toggle-spec .spec-row label {
+.spec-row label {
   flex: 1;
   padding: 2px 0;
 }
-#toggle-spec .reorder-btns {
+.toggles label:where(:has(input:disabled)) {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.spec-list .reorder-btns {
   display: flex;
-  gap: 3px;
+  gap: var(--sp-1);
   flex-shrink: 0;
 }
-#toggle-spec .reorder-btns.hidden {
+.spec-list .reorder-btns.hidden {
   visibility: hidden;
 }
-#toggle-spec .reorder-btns button {
-  padding: 1px 7px;
+.reorder-btns button {
+  padding: 2px 8px;
   font-size: 11px;
-  line-height: 1.6;
+  line-height: 1.5;
 }
 .slider-field {
   margin-bottom: var(--sp-3);
@@ -867,8 +997,8 @@ details.acc > summary {
 .preview-wrap {
   display: flex;
   justify-content: center;
-  padding: 18px;
-  margin-top: var(--sp-3);
+  padding: var(--sp-4);
+  margin: var(--sp-3) 0 0;
   background: var(--surface-2);
   border-radius: var(--radius-sm);
 }
@@ -876,64 +1006,16 @@ details.acc > summary {
   width: 100%;
   max-width: 420px;
 }
-/* 라벨도 인쇄물이라 미리보기는 흰 바탕 고정 */
+/* 라벨도 인쇄물이라 미리보기는 흰 바탕 고정 — 높이는 비율에 맡기고(max-height로 자르면 세로 라벨에 가짜 좌우 여백이 생긴다)
+   컨테이너 max-width를 PrintPanel이 라벨 비율에 맞춰 정한다. */
 .preview-wrap svg {
   display: block;
   width: 100%;
   height: auto;
-  max-height: 520px;
   border: 1px solid var(--line);
   background: #fff;
   border-radius: 3px;
   margin: 0 auto;
-}
-
-/* ---- 3막: 유지관리 (내 원두 목록) ---- */
-.bean-rows {
-  display: flex;
-  flex-direction: column;
-}
-.bean-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-2);
-  padding: 10px 2px;
-  border-bottom: 1px solid var(--line);
-}
-.bean-row:last-child {
-  border-bottom: 0;
-}
-.bean-row-main {
-  min-width: 0;
-}
-.bean-row .bkey {
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-}
-/* 목록 표기는 저장값 그대로다 — 대문자로 올리면 같은 원두가 조회·덱·라벨과 다르게 적히고,
-   여기서 복사한 글자도 보이는 것과 달라진다. 로스터리만은 저장값 자체가 대문자다. */
-.bean-row .borigin {
-  font-size: 13.5px;
-  font-weight: 700;
-  margin-left: var(--sp-2);
-}
-.bean-row .bmeta {
-  display: block;
-  font-size: 12px;
-  color: var(--sub);
-  margin-top: 1px;
-}
-.bean-row .rowbtns {
-  display: flex;
-  gap: var(--sp-1);
-  flex-shrink: 0;
-}
-.bean-row button {
-  padding: 4px 9px;
-  font-size: 11.5px;
 }
 
 /* ---- 인증 뷰 (로그아웃 상태) ---- */
@@ -1139,6 +1221,24 @@ input.upper {
   color: var(--sub);
 }
 
+@media (max-width: 480px) {
+  /* 덱 링크·관리·로그아웃·설정이 한 줄에 들어가야 한다 — 로고 줄바꿈과 가로 넘침을 막는다 */
+  .topbar .wordmark {
+    font-size: 15px;
+    white-space: nowrap;
+  }
+  .topbar .wordmark span,
+  .topbar .topbar-link span {
+    display: none;
+  }
+  .topbar .acct-chip {
+    gap: var(--sp-1);
+    padding-left: 10px;
+  }
+  .topbar .acct-chip button {
+    padding: 4px 8px;
+  }
+}
 @media (max-width: 560px) {
   .row2 {
     grid-template-columns: 1fr;
@@ -1168,7 +1268,7 @@ input.upper {
 .mode-select {
   flex: 0 1 200px;
 }
-/* select는 이 서비스에서 여기 하나뿐이다 — 브라우저 기본 렌더링을 쓰지 않고 나머지 입력 칸
+/* select는 가입 모드 선택과 상세 "+ 항목 추가" 둘뿐이다 — 브라우저 기본 렌더링을 쓰지 않고 나머지 입력 칸
    (theme.css의 input[type=text] 등)과 같은 결로 다시 그린다. 화살표는 이미지 대신 테두리
    두 변으로 그려 --sub를 그대로 물려받는다 — 라이트·다크가 알아서 맞는다. */
 .select-wrap {

@@ -30,6 +30,13 @@ CREATE TABLE IF NOT EXISTS beans (
   memo         TEXT DEFAULT '',
   source_url   TEXT DEFAULT '',
   coffee_name  TEXT DEFAULT '',
+  farm         TEXT DEFAULT '',
+  district     TEXT DEFAULT '',
+  process_detail TEXT DEFAULT '',
+  project      TEXT DEFAULT '',
+  blend_ratio  TEXT DEFAULT '',
+  decaf        TEXT DEFAULT '',
+  infused      TEXT DEFAULT '',
   archived     INTEGER NOT NULL DEFAULT 0,
   created_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );

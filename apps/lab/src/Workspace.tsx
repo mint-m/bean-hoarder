@@ -1,25 +1,25 @@
-// 랩 본 화면 — 입력·QR·유지관리의 상태 허브.
+// 랩 본 화면 — 입력·인쇄의 상태 허브.
 //
-// 화면은 3막이다: ① 입력(IntakeCard → ReviewStepper) ② QR 발급(QrCard, 라벨은 LabelPanel로 강등)
-// ③ 유지관리(BeanListCard). 서비스가 책임지는 산출물이 "라벨 도안"이 아니라 "인쇄되는 QR과 그 QR이
-// 도착하는 상세 페이지"라서 이 순서다.
+// 화면은 둘이다: ① 입력(IntakeCard → ReviewStepper) ② 인쇄(PrintPanel). 랩은 등록하고 찍는 곳이고,
+// 원두를 찾고 관리하는 일은 덱(/deck)이 맡는다(#141). 덱의 카드 메뉴가 `?edit=KEY`·`?print=KEY`로 여기를 연다.
 import { FIELD_LABELS_KO, parseBeanText } from "@bnhd/autofill";
 import { buildLabelSVG, buildQrSVG, type LabelDesign, SPEC_POOL, SUB_POOL, verifyQr } from "@bnhd/label";
 import { canonicalizeNotes, parseNotes, serializeNotes } from "@bnhd/schema/flavor";
 import { canonicalRoast } from "@bnhd/schema/roast";
 import type { Account } from "@bnhd/session";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import BeanListCard from "./components/BeanListCard";
 import DesignCard from "./components/DesignCard";
 import IntakeCard from "./components/IntakeCard";
-import LabelPanel from "./components/LabelPanel";
-import QrCard from "./components/QrCard";
+import PrintPanel from "./components/PrintPanel";
+import QrExport from "./components/QrExport";
 import ReviewStepper from "./components/ReviewStepper";
 import { api } from "./lib/api";
-import { insertByPriority, loadDesign, saveDesign } from "./lib/design";
-import { capitalizeNoteSegments, dotToIso, download, isoToDot, withUnit } from "./lib/format";
+import { effectiveLabelDesign, insertByPriority, loadDesign, saveDesign } from "./lib/design";
+import { findDuplicate } from "./lib/duplicate";
+import { capitalizeNoteSegments, dotToIso, isoOffset, isoToDot, withUnit } from "./lib/format";
 import { geminiExtract } from "./lib/gemini";
-import { collectMyNotes } from "./lib/suggest";
+import type { WriteGate } from "./lib/restoring";
+import { collectMyNotes, DEFAULT_PRINT_WEIGHT } from "./lib/suggest";
 import { type BeanPublicRow, emptyForm, type FormKey, type FormState, type StatusLine } from "./types";
 
 const SITE = "https://bnhd.pages.dev";
@@ -40,29 +40,6 @@ function normalizeFieldValue(key: FormKey, value: string): string {
   return value;
 }
 
-/**
- * "같은 원두"를 가르는 필드 — 이 전부가 같을 때만 중복으로 본다.
- *
- * 헤드라인(@bnhd/schema/headline)이 쓰는 식별 필드에 품종·가공방식을 더한 것이다. 둘은 등록
- * 필수라 늘 채워져 있고, 같은 로스터리·같은 산지·같은 날짜라도 이 둘이 다르면 다른 원두다.
- */
-const DUP_KEYS = [
-  "ROASTERY",
-  "ORIGIN",
-  "COFFEE_NAME",
-  "REGION",
-  "PRODUCER",
-  "WASHING_STATION",
-  "LOT",
-  "VARIETY",
-  "PROCESS",
-  "ROAST_DATE",
-] as const;
-
-const norm = (v: unknown): string =>
-  String(v ?? "")
-    .trim()
-    .toUpperCase();
 const LOGO_MAX_LEN = 140_000; // 서버와 동일한 상한 (base64 문자 수 ≈ 원본 100KB)
 const YY = String(new Date().getFullYear() % 100).padStart(2, "0");
 
@@ -70,7 +47,10 @@ const SUB_KEYS = SUB_POOL.map(([k]) => k) as FormKey[];
 const SPEC_KEYS = SPEC_POOL.map(([k]) => k) as FormKey[];
 
 // 품종·가공방식처럼 원래 짧아야 하는 필드에 문장형 문단이 들어오면 메모 후보로 돌린다
-const SHORT_FIELDS = ["PROCESS", "VARIETY", "WASHING_STATION", "LOT"];
+// (@bnhd/autofill autofill.js의 SHORT_FIELDS와 같은 목록 — BLEND_RATIO는 여러 줄이 정상이라 넣지 않는다)
+const SHORT_FIELDS = ["PROCESS", "VARIETY", "WASHING_STATION", "LOT", "FARM", "DISTRICT", "PROJECT"];
+// 퇴역(#112) — FormState에는 옛 원두 수정 시 값 보존을 위해 남아 있지만 자동 채우기로 채우지 않는다
+const RETIRED_FIELDS = new Set<string>(["PACKAGE_DATE", "NET_WEIGHT"]);
 const isParagraphLike = (v: string) => v.length > 50 || /[.!?]\s+[A-Z]/.test(v) || v.includes("\n");
 
 export interface LogoState {
@@ -78,16 +58,49 @@ export interface LogoState {
   source: "server" | "manual" | null;
 }
 
-// 한 번에 한 맥락만 보여준다 — 입력하다가 QR·라벨·목록이 같이 눈에 들어오면 무엇을 하던 중인지 흐려진다.
-type Stage = "input" | "qr" | "label" | "list";
+// 새로고침하면 열어 둔 원두가 아니라 빈 등록 화면이 뜬다 — 원두는 덱에서 다시 연다
+const STALE_MSG = "복원 뒤 원두를 다시 읽지 못했습니다 — 덱에서 이 원두를 다시 열어 인쇄·수정하세요.";
+const SYNCING_MSG = "복원한 값을 확인하는 중입니다 — 잠시 뒤 다시 눌러 주세요.";
+const RESTORING_MSG = "CSV 복원이 도는 중입니다 — 복원이 끝나면 다시 눌러 주세요.";
+const missingMsg = (key: string | null) =>
+  `${key} 가 원두 목록에 없습니다 — 지워졌을 수 있어 인쇄·저장을 막았습니다. 덱에서 다시 열거나 처음부터 시작하세요.`;
+type StaleReason = null | "reread" | "missing";
+
+// 한 번에 한 맥락만 보여준다 — 입력하다가 인쇄가 같이 눈에 들어오면 무엇을 하던 중인지 흐려진다.
+type Stage = "input" | "print";
+
+/** 덱에서 넘어온 요청 — `?edit=KEY`(정보 수정) 또는 `?print=KEY`(재인쇄) */
+function readDeepLink(): { act: "edit" | "print"; key: string } | null {
+  const q = new URLSearchParams(location.search);
+  for (const act of ["edit", "print"] as const) {
+    const key = q.get(act);
+    if (key) return { act, key };
+  }
+  return null;
+}
+
+/** 원두 폼이 아니라 인쇄할 때 정하는 표시 항목 — 폼 값으로 정리하지 않는다(#112) */
+const isPrintTimeField = (k: string) => k === "NET_WEIGHT";
 
 export default function Workspace({
   account,
+  devMode = false,
+  beansVersion,
+  importing = false,
+  writeGate,
   onSessionExpired,
   onOpenSettings,
   onAiRemaining,
 }: {
   account: Account;
+  /** 실험·개발자 기능 활성화 여부 — 꺼져 있으면 색상·글자 크기·로고 옵션을 숨기고 기본값으로 고정한다 */
+  devMode?: boolean;
+  /** 설정 서랍의 CSV 복원이 원두를 바꿀 때마다 오른다 — 들고 있는 원두를 다시 읽는 계기 */
+  beansVersion: number;
+  /** 설정 서랍의 CSV 복원 요청이 서버에서 원두를 덮어쓰는 중이다 — 끝날 때까지 열어 둔 원두의 인쇄·저장을 막는다 */
+  importing?: boolean;
+  /** 같은 계정의 저장과 복원을 서로 배제한다 — 복원이 도는 동안에는 저장을 보내지 않는다 */
+  writeGate: WriteGate;
   onSessionExpired: () => void;
   onOpenSettings: () => void;
   /** 서버가 알려 준 오늘 남은 AI 대행 횟수 — 설정 서랍의 "오늘 N번 남음"이 같은 숫자를 보게 App에 올린다(#103) */
@@ -112,6 +125,10 @@ export default function Workspace({
   const [verify, setVerify] = useState<{ text: string; cls: string }>({ text: "", cls: "" });
   // 인쇄용 QR 모듈 크기(도트 수) — 라벨과 같은 도트 격자를 쓴다
   const [qrDots, setQrDots] = useState(3);
+  // 라벨 출력 시점 소분 정보 — DB에 저장하지 않고 라벨 도안·출력에만 쓴다(#112).
+  // 패키징일(소분일)은 오늘이 기본값이고, 소분 용량은 라벨 출력 시 필수 입력이다.
+  const [printWeight, setPrintWeight] = useState(DEFAULT_PRINT_WEIGHT);
+  const [printPackDate, setPrintPackDate] = useState(() => isoOffset(0));
   // AI가 채운 필드 — 검증 스텝에서 "확인이 필요한 자리"로 표시하고, 사용자가 손대면 지운다
   const [aiFilled, setAiFilled] = useState<Set<FormKey>>(new Set());
   // 인테이크(링크 붙여넣기)를 지나 검증 단계에 들어섰는지
@@ -128,6 +145,65 @@ export default function Workspace({
   const [focusField, setFocusField] = useState<{ key: FormKey; seq: number } | undefined>();
   const focusSeq = useRef(1);
   const [stage, setStage] = useState<Stage>("input");
+  // 덱에서 넘어온 원두 — 원두 목록이 도착해 열 때까지 빈 등록 화면 대신 기다리는 중임을 보인다
+  const [deepLink, setDeepLink] = useState(readDeepLink);
+  const deepLinkRef = useRef(deepLink);
+  deepLinkRef.current = deepLink;
+  const [listFailed, setListFailed] = useState(false);
+  // 마지막으로 저장했거나 불러온 폼 — 지금 폼과 다르면 페이지를 떠날 때 붙잡는다
+  const savedFormRef = useRef(form);
+  /** 마지막으로 저장했거나 불러온 뒤 폼을 고쳤는지 */
+  // 복원 뒤 화면의 값을 믿을 수 없다 — 다시 읽거나 저장·새로 열 때까지 인쇄를 막는다.
+  // reread: 다시 읽지 못해 서버와 같은지 모른다 · missing: 다시 읽은 목록에 열어 둔 원두가 없다(지워졌을 수 있다)
+  const [staleReason, setStaleReason] = useState<StaleReason>(null);
+  const staleRef = useRef<StaleReason>(null);
+  function setStale(v: boolean | StaleReason) {
+    const r = v === true ? "reread" : v === false ? null : v;
+    staleRef.current = r;
+    setStaleReason(r);
+  }
+  const stale = staleReason !== null;
+  /** 막은 이유에 맞는 안내 — 목록에 없는 원두에 "다시 읽지 못했다"고 하지 않는다 */
+  const staleMsg = () =>
+    staleRef.current === "missing" ? missingMsg(openBean.current.confirmedKey) : STALE_MSG;
+  // 복원은 끝났지만 다시 읽기 응답이 아직 없다 — 화면은 복원 전 값이므로 응답이 올 때까지 인쇄·저장을 막는다.
+  // stale과 달리 인쇄 화면에서 쫓아내지 않는다(곧 풀린다).
+  const [syncing, setSyncingState] = useState(false);
+  const syncingRef = useRef(false);
+  function setSyncing(v: boolean) {
+    syncingRef.current = v;
+    setSyncingState(v);
+  }
+  const listVersion = useRef(beansVersion); // 마지막으로 다시 읽기를 시작한 계기
+  const importingRef = useRef(importing);
+  importingRef.current = importing;
+  const beansVersionRef = useRef(beansVersion);
+  beansVersionRef.current = beansVersion;
+  /**
+   * 열어 둔 원두가 복원 때문에 서버와 어긋났을 수 있는 구간인가 — 복원 요청이 도는 중(importing),
+   * 복원은 끝났지만 다시 읽기를 아직 시작하지 않은 렌더 사이(listVersion), 다시 읽기 응답을 기다리는 중(syncing).
+   * 셋 중 하나라도 걸리면 화면은 복원 전 값일 수 있다. 한 번만 거는 핸들러도 읽게 ref로 본다.
+   */
+  function restoreLocked(): boolean {
+    if (openBean.current.mode !== "edit") return false;
+    return syncingRef.current || importingRef.current || listVersion.current !== beansVersionRef.current;
+  }
+  // 진행 중인 저장 — 같은 저장을 두 번 보내지 않고, 응답 전에는 인쇄 화면에 들이지 않는다(서버 값이 아직 정해지지 않았다)
+  const [saving, setSavingState] = useState(false);
+  const savingRef = useRef(false);
+  function setSaving(v: boolean) {
+    savingRef.current = v;
+    setSavingState(v);
+  }
+  // 복원 뒤 맞추기를 기다리는 중 — 누가 부른 다시 읽기든 **가장 새 응답**이 맞춘다. 저장 등이 부른 다시 읽기가
+  // 복원의 다시 읽기를 밀어내도 맞추기가 빠지지 않게(밀린 응답은 아무것도 반영하지 않는다)
+  const restoreSyncPending = useRef(false);
+  const applyRestoreList = useRef<(list: BeanPublicRow[] | null) => void>(() => {});
+  const openSeq = useRef(0); // 처음부터·다른 원두 열기마다 오른다 — 늦게 온 저장 응답이 지금 화면의 것인지 가린다
+  function isDirty(): boolean {
+    const saved = savedFormRef.current;
+    return (Object.keys(saved) as FormKey[]).some((k) => formRef.current[k] !== saved[k]);
+  }
 
   // 화면 이동을 히스토리에 쌓아 브라우저 뒤로가기가 "이전 단계"로 동작하게 한다 —
   // 주소는 그대로 둔다(직접 링크로 들어와도 유효한 단계가 아닐 수 있어 상태로만 관리).
@@ -137,10 +213,52 @@ export default function Workspace({
     window.scrollTo({ top: 0 });
   }, []);
 
+  // 지금 열어 둔 원두 — 한 번만 거는 핸들러(뒤로가기)와 늦게 도착하는 응답(복원 뒤 다시 읽기)이 최신 값을 읽게
+  const openBean = useRef({ mode, confirmedKey });
+  openBean.current = { mode, confirmedKey };
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 한 번만 건다 — isDirty는 ref만 읽어 첫 렌더의 것으로 충분하다
   useEffect(() => {
     history.replaceState({ bhStage: "input" }, "");
     const onPop = (e: PopStateEvent) => {
-      setStage(((e.state as { bhStage?: Stage } | null)?.bhStage ?? "input") as Stage);
+      const next = ((e.state as { bhStage?: Stage } | null)?.bhStage ?? "input") as Stage;
+      // 뒤로·앞으로가기도 "라벨 인쇄" 버튼과 같은 규칙 — 저장하지 않은 수정은 인쇄 화면에 들이지 않는다.
+      // 이 기록 칸을 입력으로 바꿔 두어 같은 탐색이 되풀이돼도 인쇄로 새지 않게 한다.
+      // 새 원두를 쓰는 중이면(KEY 없음) 인쇄 화면은 원래 성립하지 않으니 말없이 입력에 머문다.
+      const { mode: m, confirmedKey: key } = openBean.current;
+      if (next === "print" && (m !== "edit" || !key)) {
+        history.replaceState({ bhStage: "input" }, "");
+        setStage("input");
+        return;
+      }
+      if (next === "print" && restoreLocked()) {
+        history.replaceState({ bhStage: "input" }, "");
+        setStage("input");
+        setStatus({ msg: SYNCING_MSG, cls: "error" });
+        return;
+      }
+      if (next === "print" && savingRef.current) {
+        history.replaceState({ bhStage: "input" }, "");
+        setStage("input");
+        return;
+      }
+      if (next === "print" && staleRef.current) {
+        history.replaceState({ bhStage: "input" }, "");
+        setStage("input");
+        setStatus({ msg: staleMsg(), cls: "error" });
+        return;
+      }
+      if (next === "print" && isDirty()) {
+        history.replaceState({ bhStage: "input" }, "");
+        setStage("input");
+        setStatus({
+          msg: "저장하지 않은 수정이 있어 인쇄 화면을 열지 않았습니다 — 수정 저장을 누르면 넘어갑니다.",
+          cls: "error",
+        });
+        return;
+      }
+      if (next === "print") setStatus({ msg: "", cls: "" }); // 입력 화면의 말을 인쇄 화면에 끌고 가지 않는다(버튼과 같다)
+      setStage(next);
       window.scrollTo({ top: 0 });
     };
     window.addEventListener("popstate", onPop);
@@ -179,31 +297,76 @@ export default function Workspace({
   const roasteryUpper = form.ROASTERY.trim().toUpperCase();
 
   const row = useMemo(
-    () => ({
-      KEY: currentKey,
-      ROASTERY: roasteryUpper,
-      ORIGIN: form.ORIGIN.trim(),
-      COFFEE_NAME: form.COFFEE_NAME.trim(),
-      REGION: form.REGION.trim(),
-      PRODUCER: form.PRODUCER.trim(),
-      LOT: form.LOT.trim(),
-      WASHING_STATION: form.WASHING_STATION.trim(),
-      VARIETY: form.VARIETY.trim(),
-      PROCESS: form.PROCESS.trim(),
-      ALTITUDE: withUnit(form.ALTITUDE, "m"),
-      HARVEST: form.HARVEST.trim(),
-      ROAST_DATE: isoToDot(form.ROAST_DATE),
-      PACKAGE_DATE: isoToDot(form.PACKAGE_DATE),
-      NET_WEIGHT: withUnit(form.NET_WEIGHT, "g"),
-      AGTRON: form.AGTRON.trim(),
-      TASTING_NOTE: form.TASTING_NOTE.trim(),
-      MEMO: form.MEMO.trim(),
-      SOURCE_URL: form.SOURCE_URL.trim(),
-    }),
+    () =>
+      ({
+        KEY: currentKey,
+        ROASTERY: roasteryUpper,
+        ORIGIN: form.ORIGIN.trim(),
+        COFFEE_NAME: form.COFFEE_NAME.trim(),
+        REGION: form.REGION.trim(),
+        PRODUCER: form.PRODUCER.trim(),
+        LOT: form.LOT.trim(),
+        WASHING_STATION: form.WASHING_STATION.trim(),
+        VARIETY: form.VARIETY.trim(),
+        PROCESS: form.PROCESS.trim(),
+        ALTITUDE: withUnit(form.ALTITUDE, "m"),
+        HARVEST: form.HARVEST.trim(),
+        ROAST_DATE: isoToDot(form.ROAST_DATE),
+        // 퇴역(#112) — 원두 폼에서 편집하지 않으므로 옛 원두에서 불러온 원문을 그대로 통과시킨다.
+        PACKAGE_DATE: form.PACKAGE_DATE.trim(),
+        NET_WEIGHT: form.NET_WEIGHT.trim(),
+        AGTRON: form.AGTRON.trim(),
+        TASTING_NOTE: form.TASTING_NOTE.trim(),
+        MEMO: form.MEMO.trim(),
+        SOURCE_URL: form.SOURCE_URL.trim(),
+        FARM: form.FARM.trim(),
+        DISTRICT: form.DISTRICT.trim(),
+        PROCESS_DETAIL: form.PROCESS_DETAIL.trim(),
+        PROJECT: form.PROJECT.trim(),
+        // 줄바꿈이 곧 구성의 경계라 줄은 살리고, 줄마다 앞뒤 공백과 빈 줄만 걷는다(#77)
+        BLEND_RATIO: form.BLEND_RATIO.split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .join("\n"),
+        DECAF: form.DECAF.trim(),
+        INFUSED: form.INFUSED.trim(),
+      }) satisfies Record<FormKey | "KEY", string>,
     [form, roasteryUpper, currentKey],
   );
 
-  const label = useMemo(() => buildLabelSVG(row, design, logo.dataUrl), [row, design, logo.dataUrl]);
+  // 라벨 렌더 전용 행 — 원두 정보(row)에 인쇄 시점 소분 용량·소분일을 얹는다(DB 저장 대상 아님, #112)
+  const labelRow = useMemo(
+    () => ({
+      ...row,
+      NET_WEIGHT: withUnit(printWeight, "g"),
+      PACKAGE_DATE: isoToDot(printPackDate),
+    }),
+    [row, printWeight, printPackDate],
+  );
+  const labelForm = useMemo<FormState>(
+    () => ({ ...form, NET_WEIGHT: printWeight, PACKAGE_DATE: printPackDate }),
+    [form, printWeight, printPackDate],
+  );
+  const effectiveDesign = useMemo(() => effectiveLabelDesign(design, devMode), [design, devMode]);
+  const effectiveLogoDataUrl = devMode ? logo.dataUrl : null;
+  const label = useMemo(
+    () => buildLabelSVG(labelRow, effectiveDesign, effectiveLogoDataUrl),
+    [labelRow, effectiveDesign, effectiveLogoDataUrl],
+  );
+
+  const updatePrintWeight = useCallback(
+    (value: string) => {
+      setPrintWeight(value);
+      const nowHas = !!value.trim();
+      setDesign((d) => {
+        if (!nowHas) return { ...d, specFields: d.specFields.filter((k) => k !== "NET_WEIGHT") };
+        if (!d.specFields.includes("NET_WEIGHT"))
+          return { ...d, specFields: insertByPriority(d.specFields, "NET_WEIGHT") };
+        return d;
+      });
+    },
+    [setDesign],
+  );
 
   // 인쇄용 QR 단독 — 라벨과 같은 내용(BASE_URL/KEY)·같은 도트 격자를 쓴다.
   const qr = useMemo(() => buildQrSVG(currentKey, qrDots), [currentKey, qrDots]);
@@ -264,13 +427,19 @@ export default function Workspace({
     [setDesign],
   );
 
-  /** 여러 필드가 한번에 바뀌는 시점(편집 진입·초기화·사이즈 변경): 값이 없어진 선택만 정리 */
+  /**
+   * 여러 필드가 한번에 바뀌는 시점(편집 진입·초기화·사이즈 변경): 값이 없어진 선택만 정리.
+   * 소분 용량(NET_WEIGHT)은 원두 폼이 아니라 인쇄 시점 입력이라(#112) 여기서 건드리지 않는다 —
+   * updatePrintWeight가 따로 맞춘다. 폼으로 판단하면 기본 20g이 있어도 라벨에서 NET이 빠진다.
+   */
   const pruneSelections = useCallback(
     (nextForm: FormState) => {
       setDesign((d) => ({
         ...d,
         subFields: d.subFields.filter((k) => !!(nextForm[k as FormKey] || "").trim()),
-        specFields: d.specFields.filter((k) => !!(nextForm[k as FormKey] || "").trim()),
+        specFields: d.specFields.filter(
+          (k) => isPrintTimeField(k) || !!(nextForm[k as FormKey] || "").trim(),
+        ),
       }));
     },
     [setDesign],
@@ -336,44 +505,141 @@ export default function Workspace({
   }, [call]);
 
   // ── 원두 목록 ───────────────────────────────────────────────
-  const refreshList = useCallback(async () => {
+  // 다시 읽기는 저장·복원·처음 열기가 겹쳐 부른다 — 마지막 요청의 응답만 반영해 늦게 온 옛 목록이 새 목록을 덮지 않게.
+  const listReq = useRef(0);
+  /** 원두 목록을 다시 읽는다. 실패면 null, 더 새 요청에 밀렸으면 undefined(아무것도 반영하지 않았다) */
+  const refreshList = useCallback(async (): Promise<BeanPublicRow[] | null | undefined> => {
+    const seq = ++listReq.current;
     const { body } = await call<{ beans: BeanPublicRow[] }>("/api/beans");
-    if (!body?.ok || !body.beans) {
+    if (seq !== listReq.current) return undefined;
+    const list = body?.ok && body.beans ? body.beans : null;
+    if (!list) {
       setBeans(null);
-      return;
+      setListFailed(true);
+    } else {
+      setListFailed(false);
+      setBeans(list);
+      const re = new RegExp(`^${account.usercode}${YY}-(\\d{3})$`);
+      let max = 0;
+      for (const b of list) {
+        const m = re.exec(b.KEY);
+        if (m) max = Math.max(max, Number.parseInt(m[1] as string, 10));
+      }
+      setPreviewSeq(max + 1);
     }
-    setBeans(body.beans);
-    const re = new RegExp(`^${account.usercode}${YY}-(\\d{3})$`);
-    let max = 0;
-    for (const b of body.beans) {
-      const m = re.exec(b.KEY);
-      if (m) max = Math.max(max, Number.parseInt(m[1] as string, 10));
+    if (restoreSyncPending.current) {
+      restoreSyncPending.current = false;
+      applyRestoreList.current(list);
     }
-    setPreviewSeq(max + 1);
+    return list;
   }, [call, account.usercode]);
 
+  // CSV 복원은 설정 서랍에서 어느 화면에서든 할 수 있다 — 지금 열어 둔 원두가 복원으로 바뀌었으면 폼도 따라가야
+  // 옛 값이 인쇄되거나, 수정 저장이 방금 복원한 값을 덮어쓰지 않는다. 고치던 중이면 덮어쓰지 않고 알리기만 한다.
+  // 복원이 일으킨 다시 읽기의 **응답**으로만 맞춘다 — 응답 전의 목록은 복원 전 값이다.
+  const syncAfterRestore = (list: BeanPublicRow[]) => {
+    // 지난번 다시 읽기 실패나 확인 중 안내로 남긴 말은 이번 성공으로 틀린 말이 된다 — 아래에서 할 말이 없어도 지운다
+    const wasStale = staleRef.current;
+    setStatus((cur) => (wasStale || cur.msg === SYNCING_MSG ? { msg: "", cls: "" } : cur));
+    setStale(false);
+    const { mode: m, confirmedKey: key } = openBean.current;
+    if (m !== "edit" || !key) return;
+    const row = list.find((b) => b.KEY === key);
+    if (!row) {
+      // 복원한 목록에 이 원두가 없다 — 다른 화면에서 지웠을 수 있다. 없는 KEY의 QR을 인쇄하지 않게 막고 입력으로 물린다.
+      setStale("missing");
+      history.replaceState({ bhStage: "input" }, "");
+      setStage("input");
+      setStatus({ msg: missingMsg(key), cls: "error" });
+      return;
+    }
+    const { next } = rowToForm(row);
+    const saved = savedFormRef.current;
+    if ((Object.keys(next) as FormKey[]).every((k) => next[k] === saved[k])) return; // 이 원두는 복원으로 바뀌지 않았다
+    const dirty = isDirty();
+    // 기준은 언제나 서버에 저장된 값이다 — 고치던 칸을 복원 전 값으로 되돌려도 "수정 있음"으로 남는다
+    savedFormRef.current = next;
+    // 고치던 값이 마침 복원한 값과 같다면 덮어쓸 것이 없다 — 아래로 내려가 그대로 맞춘다
+    if (dirty && isDirty()) {
+      setStatus({
+        msg: `복원으로 ${key} 의 저장된 값이 바뀌었습니다 — 지금 수정 저장하면 복원한 값을 덮어씁니다.`,
+        cls: "error",
+      });
+      return;
+    }
+    setForm(next);
+    setFormSeq((s) => s + 1);
+    pruneSelections(next);
+    setStatus({ msg: `복원한 값으로 ${key} 를 다시 불러왔습니다.`, cls: "ok" });
+  };
+  // 복원 뒤 다시 읽은 응답으로 열어 둔 원두를 맞추고 잠금을 푼다 — refreshList가 가장 새 응답에서 부른다
+  applyRestoreList.current = (list) => {
+    setSyncing(false);
+    if (list) syncAfterRestore(list);
+    else if (openBean.current.mode === "edit") {
+      // 복원은 됐는데 다시 읽지 못했다 — 지금 화면은 복원 전 값일 수 있다. 인쇄 화면이었다면 입력으로 물린다.
+      setStale(true);
+      history.replaceState({ bhStage: "input" }, "");
+      setStage("input");
+      setStatus({ msg: STALE_MSG, cls: "error" });
+    }
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: beansVersion이 바뀔 때만 돈다 (setSyncing은 ref·setter만 쓴다)
   useEffect(() => {
+    const restored = listVersion.current !== beansVersion;
+    listVersion.current = beansVersion;
     refreshLogos();
+    // 맞출 것은 열어 둔(또는 덱 링크로 곧 열릴) 저장된 원두뿐이다 — 새 원두 입력 중에 걸어 두면, 다시 읽기
+    // 응답 전에 등록한 새 원두에 복원 맞추기가 걸린다. 덱 링크는 이 렌더의 복원 전 목록으로 먼저 열릴 수 있다.
+    if (restored && (openBean.current.mode === "edit" || deepLinkRef.current)) {
+      restoreSyncPending.current = true;
+      setSyncing(true);
+    }
+    // 연달은 복원·저장이 부른 다시 읽기에 밀리면 그쪽의 (더 새) 응답이 맞춘다
     refreshList();
-  }, [refreshLogos, refreshList]);
+  }, [refreshLogos, refreshList, beansVersion]);
 
-  // 덱에서 "정보 수정"으로 넘어온 경우(`?edit=KEY`) — 목록이 도착하면 그 원두를 편집 상태로 연다.
-  // 목록이 있어야 값을 채울 수 있으므로 beans를 기다렸다가 한 번만 실행한다.
-  const editParamRef = useRef(false);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: beans 도착 시 1회만 실행 (loadBeanForEdit은 렌더마다 새로 만들어져 의존성에 넣으면 반복 실행된다)
+  // 덱의 카드 메뉴로 넘어온 경우 — 목록이 도착하면 그 원두를 편집(`?edit`)이나 인쇄(`?print`) 화면으로 연다.
+  // 목록이 있어야 값을 채울 수 있으므로 기다렸다가 한 번만 실행한다.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 목록 도착·실패 시 1회만 실행 (loadBean*은 렌더마다 새로 만들어져 의존성에 넣으면 반복 실행된다)
   useEffect(() => {
-    if (editParamRef.current || !beans) return;
-    editParamRef.current = true;
-    const key = new URLSearchParams(location.search).get("edit");
-    if (!key) return;
-    // 주소를 정리해 새로고침·뒤로가기에서 편집이 되살아나지 않게
+    if (!deepLink || (!beans && !listFailed)) return;
+    const { act, key } = deepLink;
+    setDeepLink(null);
+    if (!beans) {
+      // 주소는 그대로 둔다 — 일시적인 실패라면 새로고침이 곧 재시도다
+      setAutofillStatus({
+        msg: `원두를 불러오지 못해 ${key} 를 열 수 없습니다. 새로고침해 보세요.`,
+        cls: "error",
+      });
+      return;
+    }
+    // 주소를 정리해 새로고침·뒤로가기에서 같은 요청이 되살아나지 않게
     history.replaceState({ bhStage: "input" }, "", location.pathname);
-    if (beans.some((b) => b.KEY === key)) loadBeanForEdit(key);
-    else setStatus({ msg: `${key} 를 찾을 수 없습니다 — 이미 삭제됐을 수 있어요.`, cls: "error" });
-  }, [beans]);
+    if (!beans.some((b) => b.KEY === key)) {
+      setAutofillStatus({ msg: `${key} 를 찾을 수 없습니다 — 이미 삭제됐을 수 있어요.`, cls: "error" });
+    } else if (act === "edit") {
+      loadBeanForEdit(key);
+    } else if (loadBean(key)) {
+      // 기록을 쌓지 않는다 — 브라우저 뒤로가기가 등록 화면이 아니라 떠나온 덱으로 돌아가게
+      history.replaceState({ bhStage: "print" }, "");
+      setStage("print");
+    }
+  }, [beans, listFailed, deepLink]);
+
+  // 덱은 다른 페이지라 넘어가면 쓰던 폼이 사라진다 — 저장하지 않은 입력이 있을 때만 브라우저가 묻게 한다.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: isDirty는 ref만 읽는다 — 한 번만 건다
+  useEffect(() => {
+    const onLeave = (e: BeforeUnloadEvent) => {
+      if (isDirty()) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", onLeave);
+    return () => window.removeEventListener("beforeunload", onLeave);
+  }, []);
 
   // ── 저장 / 초기화 / 편집 / 삭제 ─────────────────────────────
   async function save() {
+    if (savingRef.current) return; // 이미 보낸 저장의 응답을 기다리는 중이다 — 검사·확인 창도 다시 띄우지 않는다
     const missing: string[] = [];
     let firstMissing: FormKey | null = null;
     const need = (filled: string, key: FormKey, label: string) => {
@@ -386,7 +652,6 @@ export default function Workspace({
     need(row.VARIETY, "VARIETY", "품종");
     need(row.PROCESS, "PROCESS", "가공방식");
     need(row.ROAST_DATE, "ROAST_DATE", "로스팅일");
-    need(row.PACKAGE_DATE, "PACKAGE_DATE", "소분일");
     if (missing.length) {
       setStatus({ msg: `필수 항목을 입력하세요: ${missing.join(", ")}`, cls: "error" });
       // 문구만 띄우면 그 칸을 사용자가 직접 찾아야 한다 — 첫 미충족 칸이 있는 스텝으로 데려간다.
@@ -399,52 +664,117 @@ export default function Workspace({
     // 그래서 원두를 가르는 필드가 하나라도 다르면 다른 원두로 본다 — 같은 봉지를 두 번 등록하는
     // 경우는 같은 출처에서 같은 값이 채워지므로 전부 일치해 여전히 걸린다.
     // (출처 URL이 같은 경우는 인테이크가 가져오기 전에 먼저 걸러 낸다 — findByUrl)
+    // 복원이 도는 중이면 중복 확인 창을 띄우기 전에 알린다 — 창이 떠 있는 동안에는 복원이 끝나지 않아 "확인"이
+    // 늘 거절된다(수정 저장은 아래 restoreLocked가 창보다 먼저 막는다)
+    if (mode === "new" && writeGate.blocked("save", account.usercode)) {
+      setStatus({ msg: RESTORING_MSG, cls: "error" });
+      return;
+    }
     if (mode === "new") {
-      const dup = (beans || []).find((b) => DUP_KEYS.every((k) => norm(b[k]) === norm(row[k])));
+      const dup = findDuplicate(beans || [], row);
       if (
         dup &&
         !confirm(
           `이미 같은 원두가 등록돼 있습니다 — ${dup.KEY}\n` +
-            `산지·지역·생산자·랏·품종·가공방식·로스팅일이 모두 같습니다.\n\n` +
-            `소분해서 라벨을 더 만드는 경우라면 그대로 진행하세요. 새로 등록할까요?`,
+            `산지·지역·농장·생산자·랏·품종·가공방식·로스팅일 등이 모두 같습니다.\n\n` +
+            `같은 원두는 기존 KEY의 라벨을 다시 뽑으세요. 그래도 새로 등록할까요?`,
         )
       ) {
-        setStatus({ msg: `등록을 취소했습니다 — 기존 ${dup.KEY}를 목록에서 확인해 보세요.`, cls: "" });
+        setStatus({
+          msg: `등록을 취소했습니다 — 기존 ${dup.KEY}는 덱의 카드 메뉴에서 다시 인쇄할 수 있습니다.`,
+          cls: "",
+        });
         return;
       }
+    }
+    // 복원한 값이 아직 화면에 오지 않았다 — 지금 저장하면 복원 전 폼으로 방금 복원한 값을 덮어쓴다
+    if (mode === "edit" && restoreLocked()) {
+      setStatus({ msg: SYNCING_MSG, cls: "error" });
+      return;
+    }
+    // 목록에 없는 원두는 저장할 곳이 없다 — 지워진 KEY로 보내지 않는다
+    if (mode === "edit" && staleRef.current === "missing") {
+      setStatus({ msg: staleMsg(), cls: "error" });
+      return;
+    }
+    // 복원 뒤 다시 읽지 못했다면 이 폼은 복원 전 값일 수 있다 — 저장은 방금 복원한 서버 값을 덮어쓴다
+    if (
+      mode === "edit" &&
+      staleRef.current &&
+      !confirm(
+        "복원 뒤 원두를 다시 읽지 못해, 이 화면이 복원 전 값일 수 있습니다.\n" +
+          "지금 저장하면 방금 복원한 값을 이 화면의 값으로 덮어씁니다. 계속할까요?",
+      )
+    ) {
+      setStatus({ msg: STALE_MSG, cls: "error" });
+      return;
     }
     const payload: Record<string, string> = { ...row, YEAR: YY };
     delete payload.KEY;
     const wasEdit = mode === "edit";
+    const sent = form; // 보낸 값 — 응답을 기다리는 동안 고친 칸은 저장되지 않았다
+    const seq = openSeq.current;
+    // 저장과 복원은 서로 배제한다 — 서버에서 겹치면 어느 쪽이 나중에 썼는지 몰라 화면을 서버 값에 맞출 수 없다
+    const usercode = account.usercode;
+    if (!writeGate.tryBegin("save", usercode)) {
+      setStatus({ msg: RESTORING_MSG, cls: "error" });
+      return;
+    }
     setStatus({ msg: wasEdit ? "수정 저장 중…" : "등록 중…", cls: "ok" });
-    const { body } = wasEdit
-      ? await call<{ key: string }>(`/api/bean/${confirmedKey}`, {
+    setSaving(true);
+    const { body } = await (wasEdit
+      ? call<{ key: string }>(`/api/bean/${confirmedKey}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         })
-      : await call<{ key: string }>("/api/beans", {
+      : call<{ key: string }>("/api/beans", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
-        });
+        })
+    ).finally(() => {
+      setSaving(false);
+      writeGate.end("save", usercode);
+    });
     if (body?.ok && body.key) {
+      const done = wasEdit ? `수정 저장 완료 — ${body.key}` : `등록 완료 — KEY ${body.key} 확정`;
+      // 기다리는 동안 처음부터 시작했거나 다른 원두를 열었다 — 그 화면을 이 응답으로 바꾸지 않는다
+      if (openSeq.current !== seq) {
+        refreshList();
+        setStatus({ msg: `앞서 보낸 저장이 끝났습니다 — ${body.key}`, cls: "ok" });
+        return;
+      }
       setMode("edit");
       setConfirmedKey(body.key);
-      setStatus({
-        msg: wasEdit ? `수정 저장 완료 — ${body.key}` : `등록 완료 — KEY ${body.key} 확정`,
-        cls: "ok",
-      });
+      savedFormRef.current = sent;
+      // 방금 저장한 값이 서버의 값이다 — 앞선 복원 맞추기를 여기에 걸지 않는다(대기와 잠금은 늘 짝으로 푼다)
+      setSyncing(false);
+      restoreSyncPending.current = false;
       refreshList();
-      goStage("qr"); // 등록의 결과물은 QR이다 — 바로 그 화면으로 넘긴다
+      setStale(false); // 방금 저장한 값이 서버의 값이다
+      // 기다리는 동안 고친 칸이 있으면 그 값은 서버에 없다 — 인쇄 화면으로 넘기지 않고 다시 저장하게 둔다
+      if (isDirty()) {
+        setStatus({ msg: `${done} — 저장하는 동안 고친 내용은 아직 저장되지 않았습니다.`, cls: "error" });
+        return;
+      }
+      setStatus({ msg: done, cls: "ok" });
+      goStage("print"); // 등록 다음에 할 일은 인쇄다 — 바로 그 화면으로 넘긴다
+    } else if (openSeq.current !== seq) {
+      setStatus({ msg: `앞서 보낸 저장이 실패했습니다 — ${body?.error || "저장 실패"}`, cls: "error" });
     } else {
       setStatus({ msg: body?.error || "저장 실패", cls: "error" });
     }
   }
 
   function startNew() {
+    openSeq.current++;
     const next = emptyForm();
     setForm(next);
+    savedFormRef.current = next;
+    setStale(false);
+    setSyncing(false); // 복원 확인 잠금은 지금 닫는 원두의 것이다 — 새 원두의 인쇄·저장까지 막지 않는다
+    restoreSyncPending.current = false; // 닫는 원두의 맞추기도 버린다 — 새 원두에 복원 맞추기를 걸지 않게
     setAutofillText("");
     setAutofillStatus({ msg: "", cls: "" });
     setLogo({ dataUrl: null, source: null });
@@ -456,6 +786,8 @@ export default function Workspace({
     setAiNudge(false);
     setAiQuotaLeft(null);
     setAiServiceDown(false);
+    updatePrintWeight(DEFAULT_PRINT_WEIGHT);
+    setPrintPackDate(isoOffset(0));
     setStarted(false); // 인테이크(링크 붙여넣기)부터 다시
     setFormSeq((s) => s + 1); // 검증 스텝의 완료·건너뜀 상태 초기화
     pruneSelections(next);
@@ -463,9 +795,9 @@ export default function Workspace({
     goStage("input");
   }
 
-  function loadBeanForEdit(key: string) {
-    const b = beans?.find((x) => x.KEY === key);
-    if (!b) return;
+  /** 저장된 원두를 폼에 들인다(수정·인쇄 공통). 성공하면 표기가 바뀌었는지를 돌려준다. */
+  /** 저장된 원두 행을 폼 값으로 — 폼으로 들어오는 모든 길(편집·재인쇄·복원 뒤 다시 읽기)이 이 규칙을 지난다 */
+  function rowToForm(b: BeanPublicRow): { next: FormState; retyped: boolean } {
     const g = (k: string) => String(b[k] || "");
     // 저장된 노트에 한글 표기가 섞여 있을 수 있다 — 자동 채우기가 "파인애플"을 넣던 시절에 등록된
     // 원두다. 폼으로 들어오는 모든 길이 같은 규칙을 지나게 한다(fillParsed와 같은 이유).
@@ -488,93 +820,56 @@ export default function Workspace({
       ALTITUDE: g("ALTITUDE").replace(/m$/, ""),
       HARVEST: g("HARVEST"),
       ROAST_DATE: dotToIso(g("ROAST_DATE")),
-      PACKAGE_DATE: dotToIso(g("PACKAGE_DATE")),
-      NET_WEIGHT: g("NET_WEIGHT").replace(/g$/, ""),
+      // 퇴역(#112) — 수정 저장 시 기존 값이 지워지지 않도록 원문 그대로 통과시킨다.
+      PACKAGE_DATE: g("PACKAGE_DATE"),
+      NET_WEIGHT: g("NET_WEIGHT"),
       AGTRON: canonicalRoast(g("AGTRON")),
       TASTING_NOTE: notes,
       MEMO: g("MEMO"),
       SOURCE_URL: g("SOURCE_URL"),
+      FARM: g("FARM"),
+      DISTRICT: g("DISTRICT"),
+      PROCESS_DETAIL: g("PROCESS_DETAIL"),
+      PROJECT: g("PROJECT"),
+      BLEND_RATIO: g("BLEND_RATIO"),
+      DECAF: g("DECAF"),
+      INFUSED: g("INFUSED"),
     };
+    return { next, retyped };
+  }
+  function loadBean(key: string): { retyped: boolean } | null {
+    const b = beans?.find((x) => x.KEY === key);
+    if (!b) return null;
+    const g = (k: string) => String(b[k] || "");
+    const { next, retyped } = rowToForm(b);
+    openSeq.current++;
     setForm(next);
+    savedFormRef.current = next;
+    setStale(false);
     setLogo((cur) => (cur.source === "manual" ? { dataUrl: null, source: null } : cur)); // 저장된 로고 우선
     setMode("edit");
     setConfirmedKey(key);
-    setStatus({
-      msg: `${key} 를 수정 중입니다.${retyped ? " 플레이버 노트 표기를 영문으로 맞췄습니다 — 저장하면 반영됩니다." : ""}`,
-      cls: "ok",
-    });
     setAiFilled(new Set()); // 저장된 값이므로 "AI가 채운 미확인 값"이 아니다
+    // 옛 원두에 남은 용량은 재인쇄 칸의 초깃값으로만 쓴다(바꿔 뽑을 수 있다). 소분일은 지금 나눠 담는
+    // 날이므로 옛 값을 끌어오지 않고 오늘로 둔다. 둘 다 DB에는 다시 쓰지 않는다(#112).
+    updatePrintWeight(g("NET_WEIGHT").replace(/\s*g$/i, "") || DEFAULT_PRINT_WEIGHT);
+    setPrintPackDate(isoOffset(0));
     setStarted(true); // 이미 값이 다 있으니 인테이크는 건너뛴다
     setFormSeq((s) => s + 1); // 전 스텝을 완료 상태로 다시 구성
     pruneSelections(next);
-    goStage("input");
+    return { retyped };
   }
 
-  async function deleteBean(key: string) {
-    if (!confirm(`${key} 를 삭제할까요? 인쇄된 라벨의 QR은 더 이상 조회되지 않습니다.`)) return;
-    const { body } = await call(`/api/bean/${key}`, { method: "DELETE" });
-    if (body?.ok) {
-      setStatus({ msg: `${key} 삭제됨`, cls: "ok" });
-      if (confirmedKey === key) {
-        setMode("new");
-        setConfirmedKey(null);
-      }
-      refreshList();
-    } else {
-      setStatus({ msg: body?.error || "삭제 실패", cls: "error" });
-    }
-  }
-
-  // ── CSV 백업/복원 ───────────────────────────────────────────
-  async function exportCsv() {
-    // CSV는 JSON이 아니라 파일이라 call() 래퍼를 쓰지 않는 유일한 인증 호출 — 401을 직접 본다
-    const res = await fetch("/api/export.csv", { headers: { Authorization: `Bearer ${account.token}` } });
-    if (res.status === 401) {
-      onSessionExpired();
-      return;
-    }
-    if (!res.ok) {
-      setStatus({ msg: "내보내기 실패", cls: "error" });
-      return;
-    }
-    download(`bean_sheet_${account.usercode}.csv`, await res.blob());
-    setStatus({ msg: "CSV 백업 저장 완료", cls: "ok" });
-  }
-
-  async function importCsvFile(file: File) {
-    const text = await file.text();
-    if (
-      !confirm(
-        "백업 CSV의 내용으로 복원합니다.\n같은 KEY가 이미 있으면 백업 내용으로 덮어씁니다. 계속할까요?",
-      )
-    )
-      return;
-    setStatus({ msg: "복원 중…", cls: "ok" });
-    const { body } = await call<{
-      added: number;
-      updated: number;
-      skipped: { key: string; reason: string }[];
-      skippedTotal: number;
-    }>("/api/import", {
-      method: "POST",
-      headers: { "Content-Type": "text/csv;charset=utf-8" },
-      body: text,
+  function loadBeanForEdit(key: string) {
+    const r = loadBean(key);
+    if (!r) return;
+    setStatus({
+      msg: `${key} 를 수정 중입니다.${r.retyped ? " 플레이버 노트 표기를 영문으로 맞췄습니다 — 저장하면 반영됩니다." : ""}`,
+      cls: "ok",
     });
-    if (body?.ok) {
-      let msg = `복원 완료 — 추가 ${body.added} · 덮어쓰기 ${body.updated}`;
-      if (body.skippedTotal) {
-        msg += ` · 건너뜀 ${body.skippedTotal}`;
-        const reasons = (body.skipped || [])
-          .slice(0, 3)
-          .map((s) => `${s.key}: ${s.reason}`)
-          .join(" / ");
-        if (reasons) msg += ` (${reasons}${body.skippedTotal > 3 ? " …" : ""})`;
-      }
-      setStatus({ msg, cls: "ok" });
-      refreshList();
-    } else {
-      setStatus({ msg: body?.error || "복원 실패", cls: "error" });
-    }
+    // 기록을 쌓지 않는다 — 덱에서 넘어온 요청이라 지금 기록이 이미 입력 칸이고, 뒤로가기 한 번에 덱으로 돌아가야 한다
+    setStage("input");
+    window.scrollTo({ top: 0 });
   }
 
   // ── 자동 채우기 ─────────────────────────────────────────────
@@ -587,7 +882,9 @@ export default function Workspace({
   function fillParsed(parsed: Record<string, string>, sourceLabel: string, overwrite: boolean): boolean {
     // 실패했을 때 "왜 실패했는지"를 정확히 말하려면 두 경우를 갈라야 한다:
     // 아무것도 못 알아본 것과, 알아봤지만 이미 다 채워져 있는 것은 사용자가 할 일이 다르다.
-    const recognized = Object.entries(parsed).filter(([f, v]) => f in emptyForm() && !!v).length;
+    const recognized = Object.entries(parsed).filter(
+      ([f, v]) => f in emptyForm() && !RETIRED_FIELDS.has(f) && !!v,
+    ).length;
     const filled: string[] = [];
     const filledKeys = new Set<FormKey>();
     let memoOverflow: string | null = null;
@@ -595,14 +892,14 @@ export default function Workspace({
     const prev = formRef.current;
     const next = { ...prev };
     for (const [field, v] of Object.entries(parsed)) {
-      if (!(field in next) || !v) continue;
+      if (!(field in next) || RETIRED_FIELDS.has(field) || !v) continue;
       const key = field as FormKey;
       if (!overwrite && next[key].trim()) continue;
       if (SHORT_FIELDS.includes(field) && isParagraphLike(v)) {
         if (!memoOverflow) memoOverflow = v;
         continue;
       }
-      // 파서는 단위 없는 값을 주므로 원문 그대로 폼에 (ALTITUDE·NET_WEIGHT 포함)
+      // 파서는 단위 없는 값을 주므로 원문 그대로 폼에 (ALTITUDE 포함)
       // 노트는 영문 표기로 되돌린 뒤 담는다 — AI가 "파인애플"을 주는 일이 있었고, 그대로 저장되면
       // 라벨에 한글이 찍히고 같은 향미가 카드마다 달라진다. 어휘 밖의 말은 그대로 둔다.
       next[key] = normalizeFieldValue(
@@ -657,7 +954,7 @@ export default function Workspace({
   function pruneSelectionsAndAutoCheck(prev: FormState, next: FormState) {
     setDesign((d) => {
       let subFields = d.subFields.filter((k) => !!(next[k as FormKey] || "").trim());
-      let specFields = d.specFields.filter((k) => !!(next[k as FormKey] || "").trim());
+      let specFields = d.specFields.filter((k) => isPrintTimeField(k) || !!(next[k as FormKey] || "").trim());
       for (const key of SUB_KEYS) {
         if (!prev[key].trim() && next[key].trim() && !subFields.includes(key) && subFields.length < 3)
           subFields = [...subFields, key];
@@ -762,10 +1059,24 @@ export default function Workspace({
     return [...sorted.filter((n) => withLogo.has(n)), ...sorted.filter((n) => !withLogo.has(n))];
   }, [beans, withLogo]);
 
-  // KEY가 없으면 QR·라벨 화면은 성립하지 않는다 (뒤로가기로 흘러들어온 경우 입력으로 되돌린다)
-  const view: Stage = (stage === "qr" || stage === "label") && !confirmedKey ? "input" : stage;
+  // KEY가 없으면 인쇄 화면은 성립하지 않는다 (뒤로가기로 흘러들어온 경우 입력으로 되돌린다)
+  const view: Stage = stage === "print" && !confirmedKey ? "input" : stage;
+  const editDirty = mode === "edit" && isDirty();
+  // 복원 요청 중·다시 읽기 전·응답 대기 중 — restoreLocked와 같은 구간을 렌더에서 본다
+  const restoreBusy = mode === "edit" && (syncing || importing || listVersion.current !== beansVersion);
+  const printBlocked = editDirty || saving || (mode === "edit" && stale) || restoreBusy;
 
-  // 한 화면에 한 맥락 (DESIGN.md §7): 입력 → QR 발급 → (선택) 라벨 도안, 목록은 별도 화면.
+  if (deepLink) {
+    return (
+      <div className="flow" id="app-view">
+        <div className="card">
+          <p className="hint">{deepLink.key} 를 여는 중…</p>
+        </div>
+      </div>
+    );
+  }
+
+  // 한 화면에 한 맥락 (DESIGN.md §7): 입력 → 인쇄.
   return (
     <div className="flow" id="app-view">
       {view === "input" && (
@@ -816,9 +1127,33 @@ export default function Workspace({
                   <button type="button" className="primary" onClick={save}>
                     {mode === "edit" ? `수정 저장 (${confirmedKey})` : "등록 — KEY 발급받기"}
                   </button>
+                  {/* 저장하지 않은 수정이 있으면 막는다 — 라벨에는 새 값이 찍히는데 QR이 여는 조회 페이지는 옛 값이라
+                      실물과 조회가 어긋난다. 수정 저장이 성공하면 인쇄 화면으로 넘어가므로 그쪽이 길이다. */}
                   {mode === "edit" && confirmedKey && (
-                    <button type="button" onClick={() => goStage("qr")}>
-                      QR 보기 →
+                    <button
+                      type="button"
+                      disabled={printBlocked}
+                      title={
+                        editDirty && !stale && !restoreBusy
+                          ? "수정 저장을 누르면 인쇄 화면으로 넘어갑니다"
+                          : undefined
+                      }
+                      onClick={() => {
+                        setStatus({ msg: "", cls: "" }); // "수정 중입니다" 같은 입력 화면의 말을 인쇄 화면에 끌고 가지 않는다
+                        goStage("print");
+                      }}
+                    >
+                      {saving
+                        ? "라벨 인쇄 — 저장 중"
+                        : restoreBusy
+                          ? "라벨 인쇄 — 복원한 값 확인 중"
+                          : staleReason === "missing"
+                            ? "라벨 인쇄 — 목록에 없는 원두"
+                            : stale
+                              ? "라벨 인쇄 — 덱에서 다시 열기"
+                              : editDirty
+                                ? "라벨 인쇄 — 먼저 수정 저장"
+                                : "라벨 인쇄 →"}
                     </button>
                   )}
                   <button type="button" onClick={startNew}>
@@ -831,43 +1166,45 @@ export default function Workspace({
               </div>
             </>
           )}
-
-          <button type="button" className="stage-link" onClick={() => goStage("list")}>
-            내 원두 목록 →
-          </button>
         </>
       )}
 
-      {view === "qr" && confirmedKey && (
-        <QrCard
-          qr={qr}
-          qrDots={qrDots}
-          setQrDots={setQrDots}
-          verify={verify}
+      {view === "print" && confirmedKey && (
+        <PrintPanel
+          label={label}
+          row={labelRow}
+          logoDataUrl={effectiveLogoDataUrl}
+          design={effectiveDesign}
+          setDesign={setDesign}
+          form={labelForm}
+          pruneSelections={pruneSelections}
           confirmedKey={confirmedKey}
           site={SITE}
           status={status}
-          setStatus={setStatus}
-          onBackToInput={() => goStage("input")}
-          onLabel={() => goStage("label")}
+          printWeight={printWeight}
+          setPrintWeight={updatePrintWeight}
+          printPackDate={printPackDate}
+          setPrintPackDate={setPrintPackDate}
+          onBack={() => goStage("input")}
           onNew={startNew}
-        />
-      )}
-
-      {view === "label" && (
-        <LabelPanel
-          label={label}
-          design={design}
-          setDesign={setDesign}
-          form={form}
-          pruneSelections={pruneSelections}
-          currentKey={currentKey}
-          onBack={() => goStage("qr")}
+          syncing={restoreBusy}
+          qrExport={
+            <QrExport
+              key={confirmedKey}
+              qr={qr}
+              qrDots={qrDots}
+              setQrDots={setQrDots}
+              verify={verify}
+              confirmedKey={confirmedKey}
+            />
+          }
         >
           <DesignCard
             design={design}
             setDesign={setDesign}
-            form={form}
+            devMode={devMode}
+            form={labelForm}
+            droppedSpecs={label.droppedSpecs}
             logo={logo}
             setLogo={setLogo}
             logosMap={logosMap}
@@ -878,19 +1215,7 @@ export default function Workspace({
             call={call}
             logoMaxLen={LOGO_MAX_LEN}
           />
-        </LabelPanel>
-      )}
-
-      {view === "list" && (
-        <BeanListCard
-          beans={beans}
-          onEdit={loadBeanForEdit}
-          onDelete={deleteBean}
-          onRefresh={refreshList}
-          onExport={exportCsv}
-          onImport={importCsvFile}
-          onBack={() => goStage("input")}
-        />
+        </PrintPanel>
       )}
     </div>
   );

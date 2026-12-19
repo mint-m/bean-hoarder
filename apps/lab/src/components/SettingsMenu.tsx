@@ -1,8 +1,12 @@
 // 설정 — 당장 쓰지 않지만 어딘가엔 있어야 하는 것들을 치워 두는 곳.
 //
-// AI 키와 테마는 등록 동선에 필요 없다. 그런데 입력 화면에 늘 펼쳐 두면 시각적 소음이 되고
+// AI 키·테마·CSV 백업은 등록 동선에 필요 없다. 그런데 입력 화면에 늘 펼쳐 두면 시각적 소음이 되고
 // "지금 뭘 해야 하는지"를 흐린다. 그래서 우측 상단의 작은 버튼 뒤로 숨긴다 — 필요한 사람만 연다.
+import type { Account } from "@bnhd/session";
 import { useEffect, useRef, useState } from "react";
+import type { WriteGate } from "../lib/restoring";
+import type { StatusLine } from "../types";
+import BackupSettings from "./BackupSettings";
 
 const THEME_KEY = "bh_theme";
 
@@ -29,18 +33,48 @@ function applyTheme(dark: boolean) {
 }
 
 export default function SettingsMenu({
+  account,
+  onImported,
+  onRestoring,
+  writeGate,
+  onSessionExpired,
   open,
   setOpen,
   aiQuota,
+  showDevToggle = false,
+  devMode = false,
+  setDevMode,
 }: {
+  /** 로그인한 계정 — 없으면 CSV 백업 칸을 내지 않는다 */
+  account: Account | null;
+  onImported: () => void;
+  onRestoring: (active: boolean) => void;
+  writeGate: WriteGate;
+  onSessionExpired: () => void;
   open: boolean;
   setOpen: (v: boolean) => void;
   /** null이면 아직 모른다(로그인 전·응답 전) — 숫자 없이 말한다 */
   aiQuota: AiQuota | null;
+  /** 관리자이거나 이미 켜져 있을 때만 노출 — 일반 사용자에겐 숨긴다 */
+  showDevToggle?: boolean;
+  devMode?: boolean;
+  setDevMode?: (v: boolean) => void;
 }) {
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme === "dark");
   const [key, setKey] = useState(() => localStorage.getItem(GEMINI_KEY) || "");
+  const [backupStatus, setBackupStatus] = useState<StatusLine>({ msg: "", cls: "" });
+  // 서랍을 닫아 BackupSettings가 사라져도 진행 중임을 기억해야 다시 열고 한 번 더 누르지 못한다
+  const [backupBusy, setBackupBusy] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  // 계정이 바뀌면 이 서랍은 새로 만들어진다(App의 key). 그 전에 시작한 백업·복원이 늦게 끝나도
+  // 새 계정을 로그아웃시키거나(401) 새 계정의 원두를 다시 읽게 하지 않도록, 사라진 서랍의 응답은 버린다.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   const keyRef = useRef<HTMLInputElement>(null);
 
   // 열자마자 키 칸에 커서를 둔다 — 이 서랍을 여는 이유는 대개 키를 넣기 위해서다
@@ -143,6 +177,37 @@ export default function SettingsMenu({
               </a>
             </p>
           </div>
+
+          {account && (
+            <BackupSettings
+              account={account}
+              status={backupStatus}
+              busy={backupBusy}
+              setBusy={setBackupBusy}
+              setStatus={setBackupStatus}
+              // 서랍이 사라진 뒤에도 보낸다 — 같은 계정으로 다시 로그인했으면 다시 읽어야 한다(App이 계정으로 거른다)
+              onImported={onImported}
+              writeGate={writeGate}
+              // 시작·끝 알림은 짝으로 보낸다 — 끝 알림은 서랍이 닫히거나 계정이 바뀐 뒤에도 보내야 그 계정의 수가 맞는다
+              onRestoring={onRestoring}
+              onSessionExpired={() => alive.current && onSessionExpired()}
+              isAlive={() => alive.current}
+            />
+          )}
+
+          {showDevToggle && setDevMode && (
+            <div className="settings-row" style={{ marginTop: 10 }}>
+              <span className="settings-label">실험 · 개발자 기능</span>
+              <div className="seg">
+                <button type="button" className={!devMode ? "on" : ""} onClick={() => setDevMode(false)}>
+                  꺼짐
+                </button>
+                <button type="button" className={devMode ? "on" : ""} onClick={() => setDevMode(true)}>
+                  켜짐
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

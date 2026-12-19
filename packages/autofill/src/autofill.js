@@ -54,15 +54,35 @@ const VARIETY_HINTS = [
 const LABEL_SYNONYMS = {
   ROASTERY: ["roastery", "roaster", "로스터리", "로스터"],
   ORIGIN: ["origin", "country", "산지", "원산지", "국가"],
-  REGION: ["region", "area", "zone", "woreda", "village", "지역", "세부지역", "마을"],
-  PRODUCER: ["producer", "farmer", "grower", "생산자", "농장"],
+  // 지역 아래 층(#77) — woreda·kebele·village는 REGION(zone)이 아니라 여기다.
+  // ⚠️ REGION **앞에** 둔다 — findFieldForLabel은 부분 일치로 첫 항목을 잡으므로, 뒤에 두면
+  // "세부지역"·"세부 지역"이 REGION의 "지역"에 먼저 걸린다.
+  DISTRICT: ["district", "woreda", "kebele", "village", "세부지역", "세부 지역", "마을"],
+  REGION: ["region", "area", "zone", "지역"],
+  PRODUCER: ["producer", "farmer", "grower", "생산자"],
+  // ⚠️ PRODUCER **뒤에** 둔다 — findFieldForLabel은 부분 일치로 첫 항목을 잡으므로, 앞에 두면 "Farmer"가
+  // "farm"에 걸려 FARM이 이긴다. "농장"은 원래 PRODUCER가 물고 있었는데 FARM이 생기며 이리로 옮겼다(#77).
+  FARM: ["farm", "estate", "finca", "hacienda", "농장"],
+  PROJECT: ["project", "프로젝트"],
   LOT: ["lot name", "lot", "로트명", "랏"],
-  WASHING_STATION: ["washing station", "wet mill", "워싱스테이션", "수세소"],
+  // "가공소"는 PROCESS의 "가공"에도 부분 일치하므로 이 항목이 PROCESS보다 앞이어야 한다
+  WASHING_STATION: ["washing station", "wet mill", "워싱스테이션", "수세소", "가공소"],
   VARIETY: ["variety", "varietal", "cultivar", "품종"],
+  // PROCESS **앞에** 둔다 — "process detail"·"세부가공"은 부분 일치로 "process"·"가공"에도 걸린다
+  PROCESS_DETAIL: [
+    "process detail",
+    "processing detail",
+    "fermentation",
+    "세부 가공",
+    "세부가공",
+    "세부 프로세싱",
+    "세부프로세싱",
+    "발효",
+  ],
   PROCESS: ["process", "processing", "가공방식", "가공"],
+  BLEND_RATIO: ["blend ratio", "blend composition", "blend components", "블렌드 구성", "블렌드 비율"],
   ALTITUDE: ["altitude", "elevation", "고도"],
   HARVEST: ["harvest", "crop year", "수확시기", "수확"],
-  NET_WEIGHT: ["net weight", "weight", "용량", "중량"],
   TASTING_NOTE: [
     "tasting notes",
     "tasting note",
@@ -103,10 +123,30 @@ function findFieldForLabelExact(raw) {
   return null;
 }
 
+// "라벨: 값" / "라벨 - 값" 한 줄을 라벨과 값으로 가른다 — 줄 분류 규칙은 이 함수 하나뿐이다.
+// 1)의 라벨 인식과 블렌드 구성의 끝 판정(isExactLabeledLine)이 함께 쓴다. 둘이 규칙을 따로 들고 있던 때는
+// 끝 판정은 알아보는데 1)은 못 읽는 줄("랏: …", "- Farm: …")이 생겨 구성 수집은 멈추고 값은 버려졌다.
+// 불릿을 걷고, 라벨 자리에 한글과 1글자("랏")도 받는다. 대시는 양쪽에 공백이 있을 때만 구분자다 —
+// 붙은 하이픈은 이름의 일부라("Lot-1", "Cup-of-Excellence") 구분자로 보면 "Lot"·"Cup"이 라벨로 잡힌다.
+function splitLabeledLine(line) {
+  const m = /^([\w가-힣 /·]{1,24}?)(?:\s*[:：]\s*|\s+[-–]\s+)(.+)$/.exec(line.replace(/^[-•*]\s*/, ""));
+  return m ? { label: m[1], value: (m[2] ?? "").trim() } : null;
+}
+
+// 라벨이 동의어와 **정확히** 같은 "라벨: 값" 줄 — 여러 줄 수집(블렌드 구성)의 끝을 가른다. 1)은 부분 일치로
+// 넓게 받지만 여기서 부분 일치로 보면 "Finca La Esmeralda - 40%" 같은 구성 줄의 "finca"가 FARM에 걸려
+// 구성 중간에서 끊긴다.
+function isExactLabeledLine(line) {
+  const parsed = splitLabeledLine(line);
+  return !!parsed && !!findFieldForLabelExact(parsed.label);
+}
+
 // 품종·가공방식처럼 원래 짧아야 하는 필드에 두 번째로 매칭되는 값이 문장형 문단이면
 // (예: "PROCESS: Washed" 뒤에 별도로 "PROCESSING" 섹션의 상세 공정 설명이 또 있는 경우)
 // 그 필드를 덮어쓰는 대신 메모 후보로 돌린다 — 라벨 렌더링은 짧은 값을 전제로 한다.
-const SHORT_FIELDS = ["PROCESS", "VARIETY", "WASHING_STATION", "LOT"];
+// BLEND_RATIO는 넣지 않는다 — 여러 줄이 정상인데 isLongText가 \n을 긴 글로 보고 MEMO로 밀어낸다.
+// apps/lab/src/Workspace.tsx에 같은 배열이 있으니 함께 맞춘다.
+const SHORT_FIELDS = ["PROCESS", "VARIETY", "WASHING_STATION", "LOT", "FARM", "DISTRICT", "PROJECT"];
 const isLongText = (v) => v.length > 50 || /[.!?]\s+[A-Z]/.test(v) || v.includes("\n");
 
 const MONTHS = {
@@ -139,7 +179,7 @@ function monthDot(name, year) {
   const m = MONTHS[name.toLowerCase().replace(/\.$/, "")];
   return m ? `${String(year).slice(2)}.${String(m).padStart(2, "0")}` : null;
 }
-// "Month YYYY – Month YYYY" 또는 "Month YYYY" 형태를 로스팅일·소분일과 같은 점(dot) 표기(yy.mm)로 정규화.
+// "Month YYYY – Month YYYY" 또는 "Month YYYY" 형태를 로스팅일과 같은 점(dot) 표기(yy.mm)로 정규화.
 // 매칭 실패 시 원문 그대로 반환.
 function normalizeHarvestMonths(s) {
   let m = /([A-Za-z]{3,9})\.?\s+(20\d{2})\s*(?:[-–~]|to|and)\s*([A-Za-z]{3,9})\.?\s+(20\d{2})/i.exec(s);
@@ -175,15 +215,37 @@ export function parseBeanText(text) {
     .map((l) => l.trim())
     .filter(Boolean);
 
+  // 0) 블렌드 구성 블록을 먼저 떼어 둔다(#77) — 표제 다음 줄부터 다음 라벨 줄 전까지, 줄바꿈을 살려 모은다.
+  //    1)이 먼저 훑으면 "Finca El Paraiso: 60% Washed"·"Lot 1: Colombia 50%" 같은 구성 줄이 부분 일치로
+  //    FARM·LOT에 샌다. 그래서 블록의 줄은 1)이 건너뛴다(blendIdx). 1b)는 동의어와 정확히 같은 줄만 보는데
+  //    블록은 그런 줄에서 끝나므로 따로 건너뛸 필요가 없다.
+  const blendIdx = new Set();
+  for (let i = 0; i < lines.length; i++) {
+    if (findFieldForLabelExact(lines[i]) !== "BLEND_RATIO") continue;
+    const parts = [];
+    let j = i + 1;
+    for (; j < lines.length && parts.length < 8; j++) {
+      if (findFieldForLabelExact(lines[j]) || isExactLabeledLine(lines[j])) break;
+      parts.push(lines[j]);
+      blendIdx.add(j);
+    }
+    if (parts.length && !out.BLEND_RATIO) out.BLEND_RATIO = parts.join("\n");
+    i = j - 1;
+  }
+
   // 1) "라벨: 값" / "라벨 - 값" 형태의 줄을 우선 인식 (스펙시트 스타일 상품 페이지에 흔함)
-  //    REGION만 예외: Region/Area/Village처럼 여러 줄이 같은 필드로 매핑될 수 있어 콤마로 이어붙인다
+  //    REGION만 예외: Region/Area/Zone처럼 여러 줄이 같은 필드로 매핑될 수 있어 콤마로 이어붙인다
   //    (지역 계층을 별도 필드로 쪼개지 않고 한 줄 자유 텍스트로 유지하기로 한 결정에 따름).
-  for (const line of lines) {
-    const m = /^([\w /·]{2,24})\s*[:：\-–]\s*(.+)$/.exec(line);
-    if (!m) continue;
-    const field = findFieldForLabel(m[1]);
+  for (const [idx, line] of lines.entries()) {
+    if (blendIdx.has(idx)) continue;
+    const parsed = splitLabeledLine(line);
+    if (!parsed) continue;
+    const field = findFieldForLabel(parsed.label);
     if (!field) continue;
-    const value = m[2].trim();
+    const { value } = parsed;
+    // 비율만 있는 값("Finca El Paraiso: 60%")은 블렌드 구성 줄이지 어떤 필드의 값도 아니다 — 라벨 자리의
+    // "finca"가 부분 일치로 FARM에 걸려 FARM=60%가 되던 것을 막는다. 구성은 1b)의 BLEND_RATIO 수집이 맡는다.
+    if (/^\d{1,3}(?:[.,]\d+)?\s*%$/.test(value)) continue;
     if (field === "REGION") {
       out.REGION = out.REGION ? `${out.REGION}, ${value}` : value;
     } else if (!out[field]) {
@@ -198,7 +260,8 @@ export function parseBeanText(text) {
   //     MEMO는 서술형 문단일 수 있어 다음 라벨 줄이 나오기 전까지 여러 줄을 이어붙인다.
   for (let i = 0; i < lines.length; i++) {
     const field = findFieldForLabelExact(lines[i]);
-    if (!field) continue;
+    // 블렌드 구성은 0)이 전담한다 — 구성이 비었어도 다음 줄은 다른 필드의 라벨 줄이라 값으로 가져오지 않는다
+    if (!field || field === "BLEND_RATIO") continue;
     if (out[field] && field !== "REGION" && field !== "MEMO") {
       // 이미 채운 짧은 필드에 또 매칭됐고 그 값이 문단이면(상세 설명 섹션), 메모로 돌린다.
       const next = lines[i + 1];
@@ -244,7 +307,7 @@ export function parseBeanText(text) {
   }
 
   // 라벨 인식으로 채운 수확시기를 정규화: "2024/2025"→"24/25", 단일 "2024"→"24",
-  // "December 2025 – January 2026"→"25.12-26.01"(로스팅일·소분일과 같은 점 표기).
+  // "December 2025 – January 2026"→"25.12-26.01"(로스팅일과 같은 점 표기).
   if (out.HARVEST) {
     let m = /(20\d{2})\s*[/-]\s*(?:20)?(\d{2})/.exec(out.HARVEST);
     if (m) out.HARVEST = `${m[1].slice(2)}/${m[2]}`;
@@ -255,23 +318,12 @@ export function parseBeanText(text) {
     }
   }
 
-  // 라벨 인식으로 이미 채운 고도·용량은 표기가 제각각이므로("1900-2250m", "150g" 등)
+  // 라벨 인식으로 이미 채운 고도는 표기가 제각각이므로("1900-2250m" 등)
   // 폼의 단위 자동 부착(withUnit)과 겹치지 않도록 숫자만 남긴다.
   if (out.ALTITUDE) {
     const m = /(\d{3,4}\s*[-~–]\s*\d{3,4}|\d{3,4})/.exec(out.ALTITUDE);
     out.ALTITUDE = m ? m[1].replace(/\s+/g, "").replace(/[~–]/g, "-") : "";
     if (!out.ALTITUDE) delete out.ALTITUDE;
-  }
-  if (out.NET_WEIGHT) {
-    const m = /(\d+(?:\.\d+)?)\s*(kg|g)?/i.exec(out.NET_WEIGHT);
-    if (m) {
-      const grams =
-        (m[2] || "").toLowerCase() === "kg" ? Math.round(parseFloat(m[1]) * 1000) : parseInt(m[1], 10);
-      out.NET_WEIGHT = grams > 0 ? String(grams) : "";
-    } else {
-      out.NET_WEIGHT = "";
-    }
-    if (!out.NET_WEIGHT) delete out.NET_WEIGHT;
   }
 
   const whole = text.replace(/\s+/g, " ");
@@ -311,16 +363,7 @@ export function parseBeanText(text) {
     if (m) out.ALTITUDE = m[1].replace(/\s+/g, "").replace(/[~–]/g, "-");
   }
 
-  // 6) 용량: "150g" / "1kg" 등 — 숫자만 반환(그램 환산), 5kg 초과는 오탐으로 보고 무시
-  if (!out.NET_WEIGHT) {
-    const m = /\b([1-9]\d{0,3}(?:\.\d+)?)\s*(kg|g)\b/i.exec(whole);
-    if (m) {
-      const grams = m[2].toLowerCase() === "kg" ? Math.round(parseFloat(m[1]) * 1000) : parseInt(m[1], 10);
-      if (grams > 0 && grams <= 5000) out.NET_WEIGHT = String(grams);
-    }
-  }
-
-  // 7) 수확시기: "December 2025 – January 2026"(월 단위) → "2025/2026" → "25-26"/"25/26" → 단일 "2025" 순으로 시도
+  // 6) 수확시기: "December 2025 – January 2026"(월 단위) → "2025/2026" → "25-26"/"25/26" → 단일 "2025" 순으로 시도
   if (!out.HARVEST) {
     let m = /\b(20\d{2})\s*[/-]\s*(?:20)?(\d{2})\b/.exec(whole);
     const monthRange = normalizeHarvestMonths(whole);
@@ -339,7 +382,7 @@ export function parseBeanText(text) {
     }
   }
 
-  // 8) 테이스팅 노트: "flavor notes of ..." 류의 서술형 표현에서 뒤따르는 어구를 캡처(라벨 매칭 실패 시 보조)
+  // 7) 테이스팅 노트: "flavor notes of ..." 류의 서술형 표현에서 뒤따르는 어구를 캡처(라벨 매칭 실패 시 보조)
   if (!out.TASTING_NOTE) {
     const m =
       /(?:tasting notes?|flavou?r(?:s)?(?:\s*notes?)?|cup(?:ping)? notes?)\s*[:\-–]?\s*(?:of\s+)?([A-Za-z][A-Za-z ,&'’]{6,80})/i.exec(
@@ -348,10 +391,26 @@ export function parseBeanText(text) {
     if (m) out.TASTING_NOTE = m[1].replace(/\.$/, "").trim();
   }
 
-  // 9) 원본 URL: 텍스트에 링크가 포함되어 있으면 채택
+  // 8) 원본 URL: 텍스트에 링크가 포함되어 있으면 채택
   if (!out.SOURCE_URL) {
     const m = /https?:\/\/[^\s)]+/i.exec(text);
     if (m) out.SOURCE_URL = m[0];
+  }
+
+  // 9) 원두 분류 플래그: 디카페인·인퓨즈드 키워드 감지
+  if (
+    !out.DECAF &&
+    /\bdecaf(?:feinated)?\b|디카페인|sugarcane\s*ea\b|\bswiss\s*water\b|\bmountain\s*water\b|\bea\s*decaf\b|\bco2\s*decaf\b/i.test(
+      whole,
+    )
+  ) {
+    out.DECAF = "1";
+  }
+  if (
+    !out.INFUSED &&
+    /\bco-?ferment(?:ed|ation)?\b|코퍼멘|\binfused\b|인퓨즈|\bflavored\b|\bflavoured\b|가향/i.test(whole)
+  ) {
+    out.INFUSED = "1";
   }
 
   return out;
@@ -360,17 +419,24 @@ export function parseBeanText(text) {
 export const FIELD_LABELS_KO = {
   ROASTERY: "로스터리",
   ORIGIN: "국가(산지)",
-  REGION: "세부 지역",
+  COFFEE_NAME: "커피 이름",
+  REGION: "지역",
+  DISTRICT: "세부 지역",
   PRODUCER: "생산자",
+  FARM: "농장",
   LOT: "랏",
   WASHING_STATION: "워싱스테이션",
   VARIETY: "품종",
   PROCESS: "가공방식",
+  PROCESS_DETAIL: "세부 프로세싱",
   ALTITUDE: "고도",
   HARVEST: "수확시기",
-  NET_WEIGHT: "용량",
   AGTRON: "로스팅 포인트",
   TASTING_NOTE: "플레이버 노트",
   SOURCE_URL: "원본 URL",
   MEMO: "기타 정보",
+  PROJECT: "프로젝트",
+  BLEND_RATIO: "블렌드 구성",
+  DECAF: "디카페인",
+  INFUSED: "인퓨즈드",
 };

@@ -33,7 +33,7 @@
   .status { text-align: center; padding: 48px 20px; color: var(--sub); font-size: 14px;
     background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); }
 
-  /* ── 카드 탭 시 상세 이동 전 확인 메뉴 (상세보기·숨기기·삭제) ── */
+  /* ── 카드 탭 시 상세 이동 전 확인 메뉴 (인쇄·상세보기·수정·숨기기·삭제) ── */
   .sheet-backdrop {
     position: fixed; inset: 0; background: var(--scrim);
     opacity: 0; pointer-events: none; transition: opacity var(--t); z-index: 100;
@@ -74,11 +74,12 @@
   <div id="deck-status" class="status">불러오는 중…</div>
   <div id="deck" class="deck"></div>
 </main>
-<footer>BEAN-HOARDER — 원두 소분 라벨 아카이브</footer>
+<footer>BEAN-HOARDER — 원두 라벨 아카이브</footer>
 
 <div id="sheet-backdrop" class="sheet-backdrop">
   <div class="sheet-panel" role="menu" aria-label="원두 카드 메뉴">
     <div class="sheet-title" id="sheet-title"></div>
+    <button type="button" class="sheet-btn" data-act="print">라벨 인쇄 →</button>
     <button type="button" class="sheet-btn" data-act="detail">상세보기 →</button>
     <button type="button" class="sheet-btn" data-act="edit">정보 수정 →</button>
     <button type="button" class="sheet-btn" data-act="archive">숨기기</button>

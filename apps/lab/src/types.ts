@@ -1,5 +1,6 @@
 // 폼 상태 — API/CSV 키(UPPER_SNAKE)로 키잉하되 값은 입력 원문을 담는다.
-// ALTITUDE·NET_WEIGHT는 단위 없이(저장 시 m/g 자동 부착), ROAST_DATE·PACKAGE_DATE는 ISO(yyyy-mm-dd).
+// ALTITUDE는 단위 없이(저장 시 m 자동 부착), ROAST_DATE는 ISO(yyyy-mm-dd).
+// PACKAGE_DATE·NET_WEIGHT는 퇴역(#112) — UI에 보이지 않고 옛 원두 수정 시 원문 보존(값 통과)용으로만 남긴다.
 import { isoOffset } from "./lib/format";
 
 export interface FormState {
@@ -21,6 +22,16 @@ export interface FormState {
   TASTING_NOTE: string;
   MEMO: string;
   SOURCE_URL: string;
+  // 상세 정보 확장(#77) — 검증 스텝의 "상세"에서 값이 있거나 사용자가 꺼낸 칸만 그린다
+  FARM: string;
+  DISTRICT: string;
+  PROCESS_DETAIL: string;
+  PROJECT: string;
+  /** 여러 줄 — 한 줄에 구성 하나 */
+  BLEND_RATIO: string;
+  /** 원두 분류 플래그 — "1" 해당 / "0" 아님 / "" 미지정(자동 판별 폴백) */
+  DECAF: string;
+  INFUSED: string;
 }
 
 export type FormKey = keyof FormState;
@@ -39,12 +50,19 @@ export function emptyForm(): FormState {
     ALTITUDE: "",
     HARVEST: "",
     ROAST_DATE: isoOffset(-10),
-    PACKAGE_DATE: isoOffset(0),
+    PACKAGE_DATE: "",
     NET_WEIGHT: "",
     AGTRON: "",
     TASTING_NOTE: "",
     MEMO: "",
     SOURCE_URL: "",
+    FARM: "",
+    DISTRICT: "",
+    PROCESS_DETAIL: "",
+    PROJECT: "",
+    BLEND_RATIO: "",
+    DECAF: "",
+    INFUSED: "",
   };
 }
 
