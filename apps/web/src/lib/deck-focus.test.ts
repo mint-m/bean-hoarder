@@ -1,7 +1,7 @@
 // 기준선 판정만 따로 검증한다 — 나머지(스크롤 구독·클래스 토글)는 실제 브라우저가 필요하지만,
 // "어느 카드가 기준선에 있나"는 순수 계산이라 여기서 경계를 고정할 수 있다.
 import { expect, test } from "vitest";
-import { nearestToLine } from "./deck-focus";
+import { lineInView, nearestToLine, runwayFor } from "./deck-focus";
 
 test("기준선에 가장 가까운 카드의 인덱스를 고른다", () => {
   expect(nearestToLine([83, 149, 215], 90)).toBe(0);
@@ -16,4 +16,30 @@ test("정확히 두 카드 사이면 앞선 카드를 고른다", () => {
 
 test("카드가 없으면 -1", () => {
   expect(nearestToLine([], 10)).toBe(-1);
+});
+
+// 기준선은 맨 위에서 첫 카드 중심(start)에 있다가 스크롤만큼 내려가 화면 60% 지점(target)에 머문다(#184).
+test("기준선은 첫 카드에서 출발해 target까지 내려간 뒤 멈춘다", () => {
+  expect(lineInView(0, 107, 250)).toBe(107);
+  expect(lineInView(100, 107, 250)).toBe(207);
+  expect(lineInView(143, 107, 250)).toBe(250);
+  expect(lineInView(600, 107, 250)).toBe(250);
+  // 덱이 낮아 target이 출발점보다 위로 잡히면 출발점에 고정
+  expect(lineInView(50, 107, 80)).toBe(107);
+});
+
+// 끝까지 스크롤하면 마지막 카드 중심이 기준선에 닿아야 마지막 카드도 펼쳐진다.
+test("활주로는 끝까지 스크롤했을 때 마지막 카드를 기준선에 맞춘다", () => {
+  const reach = (lastCenter: number, bottom: number, clientH: number, start: number, target: number) => {
+    const runway = runwayFor(lastCenter, bottom, clientH, start, target);
+    const maxScroll = Math.max(0, bottom + runway - clientH);
+    return maxScroll + lineInView(maxScroll, start, target);
+  };
+  // 카드 15장: 선이 다 내려온 뒤 끝난다
+  expect(reach(1031, 1114, 427, 107, 246)).toBeCloseTo(1031, 0);
+  // 카드 3장: 선이 내려오는 도중에 끝난다
+  expect(reach(239, 322, 427, 107, 246)).toBeCloseTo(239, 0);
+  // 카드 1장: 활주로가 덱 높이를 채울 뿐 스크롤 범위는 0이다
+  expect(190 + runwayFor(107, 190, 427, 107, 246)).toBeLessThanOrEqual(427);
+  expect(reach(107, 190, 427, 107, 246)).toBe(107);
 });
