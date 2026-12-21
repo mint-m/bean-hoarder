@@ -8,18 +8,21 @@
 import {
   AI_ENDPOINT,
   AI_MODELS,
+  type AiInput,
   aiRequestBody,
   parseAiResponse,
   shouldTryNextModel,
 } from "@bnhd/autofill/ai";
 
-export async function geminiExtract(apiKey: string, text: string): Promise<Record<string, string>> {
+/** 입력은 페이지 텍스트 또는 사진(#1) — 요청 모양은 aiRequestBody가 입력 종류에 맞춰 만든다. */
+export async function geminiExtract(apiKey: string, input: AiInput): Promise<Record<string, string>> {
   let lastError = "알 수 없는 오류";
+  const requestBody = JSON.stringify(aiRequestBody(input)); // 사진은 수백 KB라 후보마다 다시 만들지 않는다
   for (const model of AI_MODELS) {
     const res = await fetch(`${AI_ENDPOINT}/${model}:generateContent`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify(aiRequestBody(text)),
+      body: requestBody,
     });
     const body = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
     if (res.ok) return parseAiResponse(body);

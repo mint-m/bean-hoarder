@@ -143,3 +143,41 @@ export function downscaleLogo(dataUrl: string): Promise<string> {
     img.src = dataUrl;
   });
 }
+
+/** 사진 인식에 보낼 긴 변 — 768px 타일 2×2에 맞는 크기. 더 키워도 토큰만 늘고 글자는 더 읽히지 않는다. */
+const PHOTO_MAX_SIDE = 1536;
+
+/**
+ * 인식용 사진 축소(#1) — 폰 원본(3~5MB)을 긴 변 1,536px JPEG로 줄여 base64로 돌려준다.
+ * 형식이 무엇이든(HEIC·PNG·캡처) JPEG 하나로 맞추므로 서버의 MIME 허용 목록과 바이트 상한 안에 든다.
+ * 투명 배경(PNG 캡처)은 흰 바탕에 그린다 — JPEG에는 알파가 없어 검게 나온다.
+ */
+export async function downscalePhoto(file: Blob): Promise<{ mimeType: string; data: string }> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("사진을 열 수 없습니다"));
+      el.src = url;
+    });
+    let w = img.naturalWidth;
+    let h = img.naturalHeight;
+    if (Math.max(w, h) > PHOTO_MAX_SIDE) {
+      const k = PHOTO_MAX_SIDE / Math.max(w, h);
+      w = Math.max(1, Math.round(w * k));
+      h = Math.max(1, Math.round(h * k));
+    }
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext("2d") as CanvasRenderingContext2D;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    const dataUrl = c.toDataURL("image/jpeg", 0.85);
+    return { mimeType: "image/jpeg", data: dataUrl.slice(dataUrl.indexOf(",") + 1) };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}

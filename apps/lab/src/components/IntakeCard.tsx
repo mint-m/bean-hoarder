@@ -4,8 +4,13 @@
 // 그 텍스트를 읽는다 — 사용자 입장에서 둘 다 "원두 정보가 있는 것을 붙여넣는" 같은 행동이라
 // 칸을 나눌 이유가 없다. (예전엔 링크 칸과 텍스트 칸이 따로 있었고, 텍스트 칸은 링크가 막혔을 때만
 // 쓰는 우회로라 평소엔 무엇에 쓰는 물건인지 알기 어려웠다.)
-import { useState } from "react";
+//
+// 사진(#1)은 같은 칸에 이미지를 붙여넣거나 "사진으로 채우기"로 고른다 — 원두 봉투 사진, 또는 상세 정보가
+// 통이미지인 상품 페이지의 저장본·캡처. 올리기 전에 긴 변 1,536px JPEG로 줄인다(downscalePhoto).
+import type { AiImage } from "@bnhd/autofill/ai";
+import { useRef, useState } from "react";
 import type { ApiResult } from "../lib/api";
+import { downscalePhoto } from "../lib/format";
 import type { StatusLine } from "../types";
 
 interface Props {
@@ -15,6 +20,8 @@ interface Props {
   setStatus: (s: StatusLine) => void;
   call: <T = Record<string, unknown>>(path: string, opts?: RequestInit) => Promise<ApiResult<T>>;
   recognizeText: (raw: string) => Promise<boolean>;
+  /** 사진 인식 — AI만 읽을 수 있어 규칙 기반 폴백이 없다 */
+  recognizeImage: (image: AiImage) => Promise<boolean>;
   sourceUrl: string;
   setSourceUrl: (v: string) => void;
   /** 같은 상품 페이지로 이미 등록된 원두의 KEY — 가져오기 전에 확인해 헛일을 막는다 */
@@ -44,6 +51,24 @@ function asUrl(raw: string): string | null {
 
 export default function IntakeCard(p: Props) {
   const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  async function runPhoto(file: Blob) {
+    if (busy) return;
+    setBusy(true);
+    p.setStatus({ msg: "사진을 준비하는 중…", cls: "" });
+    let image: AiImage;
+    try {
+      image = await downscalePhoto(file);
+    } catch (e) {
+      setBusy(false);
+      p.setStatus({ msg: `${(e as Error).message} — 다른 사진으로 해 보세요.`, cls: "error" });
+      return;
+    }
+    const filled = await p.recognizeImage(image);
+    setBusy(false);
+    if (filled) p.onStart();
+  }
 
   async function run() {
     const raw = p.autofillText.trim();
@@ -147,13 +172,24 @@ export default function IntakeCard(p: Props) {
   return (
     <div className="card intake">
       <h1 className="intake-title">원두 등록</h1>
-      <p className="intake-lede">붙여넣으면 채워 드립니다. 그다음은 순서대로 확인만 하면 됩니다.</p>
+      <p className="intake-lede">
+        붙여넣거나 사진을 올리면 채워 드립니다. 그다음은 순서대로 확인만 하면 됩니다.
+      </p>
 
       <textarea
         className="intake-input"
-        placeholder={"원두 [링크] 또는 [정보/노트] 붙여넣기"}
+        placeholder={"원두 [링크] · [정보/노트] · [사진] 붙여넣기"}
         value={p.autofillText}
         onChange={(e) => p.setAutofillText(e.target.value)}
+        onPaste={(e) => {
+          // 캡처를 붙여넣으면 글자 대신 이미지가 온다 — 그대로 사진 인식으로 보낸다.
+          // 글자와 이미지가 함께 오면(웹 페이지 복사) 글자를 붙여넣는 기본 동작을 따른다.
+          if (e.clipboardData.getData("text")) return;
+          const img = [...e.clipboardData.files].find((f) => f.type.startsWith("image/"));
+          if (!img) return;
+          e.preventDefault();
+          runPhoto(img);
+        }}
         onKeyDown={(e) => {
           // 링크 한 줄만 넣는 흔한 경우를 위해 Enter로 바로 실행 (줄바꿈이 필요하면 Shift+Enter)
           if (e.key === "Enter" && !e.shiftKey && asUrl(p.autofillText)) {
@@ -167,6 +203,21 @@ export default function IntakeCard(p: Props) {
         <button type="button" className="primary" onClick={run} disabled={busy}>
           {busy ? "읽는 중…" : "채우기"}
         </button>
+        <button type="button" onClick={() => fileRef.current?.click()} disabled={busy}>
+          사진으로 채우기
+        </button>
+        {/* accept="image/*"면 폰에서 카메라 촬영과 앨범 선택이 함께 뜬다 */}
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/*"
+          hidden
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = ""; // 같은 파일을 다시 골라도 change가 나게
+            if (f) runPhoto(f);
+          }}
+        />
         <button type="button" className="intake-manual" onClick={p.onStart}>
           직접 입력으로 시작하기 →
         </button>

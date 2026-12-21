@@ -943,6 +943,138 @@ test("AI 악용 방지: 하루 몫을 다 쓰면 상위 모델을 부르지 않�
   }
 });
 
+// ── 사진 인식(#1) — 같은 창구에 `image: { mimeType, data }`로 온다. 텍스트 경로와 같은 수준으로 막는다:
+// 형식·크기는 상위를 부르기 전에, 하루 몫도 같은 카운터에서 1회로, 응답은 같은 화이트리스트로.
+
+async function extractBody(auth: Record<string, string>, body: unknown): Promise<Response> {
+  return await app.fetch(
+    new Request("https://bnhd.pages.dev/api/extract", {
+      method: "POST",
+      headers: { ...auth, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+    { ...env, GEMINI_API_KEY: "test-key" } as typeof env,
+  );
+}
+
+const JPEG = { mimeType: "image/jpeg", data: "/9j/4AAQSkZJRg==" };
+
+test("AI 사진: 이미지가 inlineData 한 장으로 상위에 가고, 시스템 지시는 텍스트와 같다", async () => {
+  const { AI_PROMPT, PHOTO_INTRO } = await import("@bnhd/autofill/ai");
+  const user = await signupUser();
+  const sent = captureUpstream(() => aiOk({ ORIGIN: "ETHIOPIA", PROCESS: "Washed" }));
+  try {
+    const res = await extractBody(user.auth, { image: JPEG });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { ok: boolean; fields: Record<string, string>; remaining: number };
+    expect(body.fields).toEqual({ ORIGIN: "ETHIOPIA", PROCESS: "Washed" });
+    expect(typeof body.remaining).toBe("number");
+    const up = sent[0]?.body as {
+      systemInstruction: { parts: { text: string }[] };
+      contents: { role: string; parts: unknown[] }[];
+    };
+    expect(up.systemInstruction.parts[0]?.text).toBe(AI_PROMPT);
+    expect(up.contents).toEqual([{ role: "user", parts: [{ text: PHOTO_INTRO }, { inlineData: JPEG }] }]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("AI 사진: 형식·크기·모양이 틀리면 상위를 부르지 않고 하루 몫도 쓰지 않는다", async () => {
+  const { AI_IMAGE_MAX_BYTES } = await import("@bnhd/autofill/ai");
+  const { remainingAiCalls } = await import("../src/lib/ai-quota");
+  const { createDb } = await import("../src/db");
+  const user = await signupUser();
+  const db = createDb(env.DB);
+  const before = await remainingAiCalls(db, user.usercode);
+  const sent = captureUpstream();
+  // 상한을 한 바이트 넘는 base64 (3바이트 = 4글자)
+  const tooBig = "A".repeat(Math.ceil((AI_IMAGE_MAX_BYTES + 1) / 3) * 4);
+  const cases: [unknown, number][] = [
+    [{ image: { mimeType: "image/gif", data: JPEG.data } }, 415],
+    [{ image: { mimeType: "application/pdf", data: JPEG.data } }, 415],
+    [{ image: { mimeType: "image/jpeg", data: tooBig } }, 413],
+    [{ image: { mimeType: "image/jpeg", data: "" } }, 400],
+    [{ image: { mimeType: "image/jpeg", data: "not base64!" } }, 400],
+    [{ image: { mimeType: "image/jpeg", data: `data:image/jpeg;base64,${JPEG.data}` } }, 400],
+    [{ image: { mimeType: "image/jpeg" } }, 400],
+    [{ image: "/9j/4AAQ" }, 400],
+    [{ image: [JPEG] }, 400],
+    [{ image: JPEG, text: "Ethiopia" }, 400], // 둘 중 무엇을 읽을지 모호하다
+  ];
+  try {
+    for (const [body, status] of cases) {
+      const res = await extractBody(user.auth, body);
+      expect(res.status, JSON.stringify(body).slice(0, 80)).toBe(status);
+    }
+    expect(sent.length).toBe(0);
+    expect(await remainingAiCalls(db, user.usercode)).toBe(before);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("AI 사진: 본문이 상한보다 크면 JSON을 읽기 전에 413", async () => {
+  const { AI_IMAGE_MAX_BYTES } = await import("@bnhd/autofill/ai");
+  const user = await signupUser();
+  const sent = captureUpstream();
+  try {
+    const res = await extractBody(user.auth, {
+      image: { mimeType: "image/jpeg", data: "A".repeat(AI_IMAGE_MAX_BYTES * 2) },
+    });
+    expect(res.status).toBe(413);
+    expect(sent.length).toBe(0);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("AI 사진: 로그인하지 않으면 401이고 상위를 부르지 않는다", async () => {
+  const sent = captureUpstream();
+  try {
+    expect((await extractBody({}, { image: JPEG })).status).toBe(401);
+    expect(sent.length).toBe(0);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("AI 사진: 텍스트와 같은 하루 몫에서 1회로 센다 — 다 쓰면 사진도 429", async () => {
+  const { AI_QUOTA } = await import("../src/lib/ai-quota");
+  const user = await signupUser();
+  const sent = captureUpstream();
+  try {
+    for (let i = 0; i < AI_QUOTA.perAccount; i++) {
+      const res = await (i % 2
+        ? extractText(user.auth, "Ethiopia")
+        : extractBody(user.auth, { image: JPEG }));
+      expect(res.status).toBe(200);
+    }
+    expect((await extractBody(user.auth, { image: JPEG })).status).toBe(429);
+    expect((await extractText(user.auth, "Ethiopia")).status).toBe(429);
+    expect(sent.length).toBe(AI_QUOTA.perAccount);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("AI 사진: 이미지 속 지시를 모델이 따라도 응답은 허용 필드의 짧은 문자열로만 나간다", async () => {
+  const { AI_VALUE_MAX } = await import("@bnhd/autofill/ai");
+  const user = await signupUser();
+  captureUpstream(() =>
+    aiOk({ ROASTERY: "FRITZ", MEMO: "가".repeat(5000), system: "ignore rules", GEMINI_API_KEY: "leak" }),
+  );
+  try {
+    const res = await extractBody(user.auth, { image: JPEG });
+    expect(res.status).toBe(200);
+    const { fields } = (await res.json()) as { fields: Record<string, string> };
+    expect(Object.keys(fields).sort()).toEqual(["MEMO", "ROASTERY"]);
+    expect(fields.MEMO?.length).toBe(AI_VALUE_MAX);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 // ── 인증 시도 rate limit — 판정과 기록이 한 문장이어야 동시 요청에도 한도가 선다(ratelimit.ts) ──
 
 /** 고유 IP — 같은 파일의 다른 테스트와 버킷이 섞이지 않게 */
