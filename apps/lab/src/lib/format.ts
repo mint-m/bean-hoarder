@@ -148,9 +148,11 @@ export function downscaleLogo(dataUrl: string): Promise<string> {
 const PHOTO_MAX_SIDE = 1536;
 
 /**
- * 줄인 뒤 짧은 변이 이보다 작아지면 받지 않는다 — 세로로 아주 긴 통이미지 상세 페이지(860×6,000px 등)는
+ * 절반 아래로 줄이면서 짧은 변이 이보다 작아지면 받지 않는다 — 세로로 아주 긴 통이미지 상세 페이지(860×6,000px 등)는
  * 긴 변 1,536px에 맞추면 가로가 200px 안팎으로 뭉개져 글자를 읽을 수 없다. 하루 몫만 쓰고 빈손이 되므로
  * 보내기 전에 원두 정보 부분만 캡처하라고 안내한다. 폰 화면 캡처(약 1:2.2)는 700px 안팎이라 걸리지 않는다.
+ * 축소 비율도 함께 본다 — 원래 짧은 변이 작고 거의 줄지 않는 이미지(Retina 가로 캡처 1800×500 → 1536×427)는
+ * 글자가 그대로 선명하므로 막지 않는다.
  */
 const PHOTO_MIN_SHORT_SIDE = 480;
 
@@ -177,7 +179,7 @@ export async function downscalePhoto(file: Blob): Promise<{ mimeType: string; da
       const k = PHOTO_MAX_SIDE / Math.max(w, h);
       w = Math.max(1, Math.round(w * k));
       h = Math.max(1, Math.round(h * k));
-      if (Math.min(w, h) < PHOTO_MIN_SHORT_SIDE) {
+      if (k < 0.5 && Math.min(w, h) < PHOTO_MIN_SHORT_SIDE) {
         throw new Error("너무 긴 이미지는 줄이면 글자가 뭉개집니다 — 원두 정보 부분만 캡처해 올려 주세요");
       }
     }

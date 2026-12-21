@@ -51,12 +51,15 @@ function asUrl(raw: string): string | null {
 
 export default function IntakeCard(p: Props) {
   const [busy, setBusy] = useState(false);
+  // 상태(busy)는 다음 렌더에야 바뀐다 — 같은 틱에 두 번 불리면 둘 다 통과하므로 재진입은 ref로 막는다
+  const busyRef = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   // 읽는 동안(busy)에는 채우기·사진·직접 입력을 모두 잠근다 — 늦게 온 인식 결과가 그사이 시작한
   // 다른 인식이나 직접 입력한 값을 덮어쓰지 않게. 해제는 finally로, 예외가 새도 잠긴 채 남지 않게.
   async function locked(task: () => Promise<boolean>) {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     let filled = false;
     try {
@@ -64,6 +67,7 @@ export default function IntakeCard(p: Props) {
     } catch (e) {
       p.setStatus({ msg: `인식 중 오류가 났습니다 — ${(e as Error).message}`, cls: "error" });
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
     if (filled) p.onStart();
@@ -84,7 +88,7 @@ export default function IntakeCard(p: Props) {
   }
 
   async function run() {
-    if (busy) return;
+    if (busyRef.current) return;
     const raw = p.autofillText.trim();
     if (!raw) {
       p.setStatus({ msg: "상품 페이지 링크나 페이지 내용을 붙여넣어 주세요.", cls: "error" });
@@ -201,7 +205,8 @@ export default function IntakeCard(p: Props) {
             [...cd.files].find((f) => f.type.startsWith("image/"));
           if (!img) return;
           const text = cd.getData("text").trim();
-          if (text && text !== img.name) return;
+          // Finder가 주는 한글 이름은 NFD일 수 있다 — 양쪽을 NFC로 맞춰 비교한다
+          if (text && text.normalize("NFC") !== img.name.normalize("NFC")) return;
           e.preventDefault();
           runPhoto(img);
         }}

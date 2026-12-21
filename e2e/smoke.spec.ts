@@ -1529,6 +1529,26 @@ test("랩: 세로로 아주 긴 통이미지는 보내지 않고 부분 캡처�
   expect(calls).toBe(0);
 });
 
+test("랩: 조금만 줄이면 되는 가로 부분 캡처(Retina 1800×500)는 막지 않고 보낸다", async ({ page }) => {
+  let calls = 0;
+  await page.route("**/api/extract", (route) => {
+    calls++;
+    return route.fulfill({ json: { ok: true, fields: { ORIGIN: "KENYA" }, remaining: 9 } });
+  });
+  await labLogin(page);
+  const wide = await page.evaluate(() => {
+    const c = document.createElement("canvas");
+    c.width = 1800;
+    c.height = 500;
+    return c.toDataURL("image/png").split(",")[1] ?? "";
+  });
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles({ name: "label.png", mimeType: "image/png", buffer: Buffer.from(wide, "base64") });
+  await expect(page.getByPlaceholder("ETHIOPIA", { exact: true })).toHaveValue("KENYA");
+  expect(calls).toBe(1);
+});
+
 // 퇴역(#112) 값 통과·기본값 검증: UI에서 걷어 낸 용량·소분일이
 // ① 새 원두에는 빈 문자열로 저장되고 (숨겨진 "오늘"이 새 원두마다 찍히면 안 된다),
 // ② 옛 원두를 수정 저장할 때는 PUT 덮어쓰기로 조용히 지워지지 않고 원문이 보존된다.
