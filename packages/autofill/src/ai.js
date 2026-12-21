@@ -34,7 +34,7 @@ export const AI_MAX_CHARS = 30000;
  * 출력 토큰 상한 — 필드 19개짜리 JSON은 1,000토큰 안팎이지만, 생각(thinking)을 켠 모델은 생각한 토큰도 이 상한에서
  * 함께 쓴다. 2만 자 페이지를 읽다 생각이 길어지면 JSON을 쓰기도 전에 상한에 닿아(`MAX_TOKENS`) 인식이 통째로 실패하고,
  * `temperature: 0`이라 다시 해도 같다. 그래서 생각 몫까지 넉넉히 둔다. 범용 생성기 악용은 이 상한이 아니라
- * 응답 스키마·허용 키·값 길이 상한(AI_VALUE_MAX)이 막는다 — 길게 써도 폼에 남는 건 필드 19개 × 1,000자다.
+ * JSON 모드·허용 키 화이트리스트·값 길이 상한(AI_VALUE_MAX)이 막는다 — 길게 써도 폼에 남는 건 필드 19개 × 1,000자다.
  * (`thinkingConfig`로 생각을 끄는 쪽은 모델마다 받는 값이 달라, 맞지 않으면 400 — 후보를 넘기지 않는 오류 — 으로
  * 기능 전체가 죽는다. 실제 키로 재기 전에는 넣지 않는다.)
  */
@@ -76,17 +76,6 @@ export const AI_FIELD_KEYS = [
   "DECAF",
   "INFUSED",
 ];
-
-/**
- * 출력 구조는 문장이 아니라 스키마로 강제한다 — 허용 키 밖의 키·문자열이 아닌 값이 애초에 나오지
- * 않게. 모든 키가 선택이다(못 찾으면 생략). 스키마를 무시하는 모델이 있어도 parseAiResponse의
- * 화이트리스트가 한 번 더 거른다.
- */
-export const AI_RESPONSE_SCHEMA = {
-  type: "object",
-  properties: Object.fromEntries(AI_FIELD_KEYS.map((k) => [k, { type: "string" }])),
-  propertyOrdering: AI_FIELD_KEYS,
-};
 
 /**
  * 사진 입력(#1) — 원두 봉투 사진, 또는 상세 정보가 통이미지인 상품 페이지의 저장본·화면 캡처.
@@ -252,6 +241,11 @@ function userParts(input) {
  * 지시는 systemInstruction에, 데이터는 사용자 메시지에 — 지시와 데이터를 구조로 가른다.
  * 입력은 페이지 텍스트(문자열) 또는 사진(`{ image: { mimeType, data(base64) } }`). 지시·출력 설정은
  * 입력 종류와 무관하게 같다 — 텍스트든 사진이든 같은 필드 JSON이 나와야 하므로.
+ *
+ * 출력은 JSON 모드(responseMimeType)만 걸고 responseSchema는 걸지 않는다. 21개 키를 모두 선택으로 둔
+ * 스키마를 강제하면 flash-lite가 또렷이 보이는 품종·가공·노트까지 건너뛴 채 JSON을 닫았다
+ * (2026-12 실측, 라벨 사진 7장 66칸: 스키마 55% → 스키마 없이 97%, 응답도 더 빨랐다). 키 목록과 형식은
+ * 프롬프트가 정하고, 허용 키 밖의 키·문자열이 아닌 값은 parseAiResponse의 화이트리스트가 거른다.
  */
 export function aiRequestBody(input) {
   return {
@@ -259,7 +253,6 @@ export function aiRequestBody(input) {
     contents: [{ role: "user", parts: userParts(input) }],
     generationConfig: {
       responseMimeType: "application/json",
-      responseSchema: AI_RESPONSE_SCHEMA,
       temperature: 0,
       maxOutputTokens: AI_MAX_OUTPUT_TOKENS,
     },

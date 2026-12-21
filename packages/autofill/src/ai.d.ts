@@ -7,11 +7,6 @@ export declare const AI_MAX_CHARS: number;
 export declare const AI_MAX_OUTPUT_TOKENS: number;
 export declare const AI_VALUE_MAX: number;
 export declare const AI_FIELD_KEYS: string[];
-export declare const AI_RESPONSE_SCHEMA: {
-  type: "object";
-  properties: Record<string, { type: "string" }>;
-  propertyOrdering: string[];
-};
 export declare const AI_IMAGE_MIME: string[];
 export declare const AI_IMAGE_MAX_BYTES: number;
 export declare const PHOTO_INTRO: string;
@@ -33,7 +28,6 @@ export declare function aiRequestBody(input: AiInput): {
   contents: { role: "user"; parts: AiPart[] }[];
   generationConfig: {
     responseMimeType: string;
-    responseSchema: typeof AI_RESPONSE_SCHEMA;
     temperature: number;
     maxOutputTokens: number;
   };
