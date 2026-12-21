@@ -993,6 +993,10 @@ test("AI 사진: 형식·크기·모양이 틀리면 상위를 부르지 않고 
   const cases: [unknown, number][] = [
     [{ image: { mimeType: "image/gif", data: JPEG.data } }, 415],
     [{ image: { mimeType: "application/pdf", data: JPEG.data } }, 415],
+    // 선언 형식과 실제 바이트(매직 바이트)가 다르면 상위로 보내지 않는다
+    [{ image: { mimeType: "image/png", data: JPEG.data } }, 415],
+    [{ image: { mimeType: "image/webp", data: JPEG.data } }, 415],
+    [{ image: { mimeType: "image/jpeg", data: "AAAAAAAAAAAAAAAA" } }, 415],
     [{ image: { mimeType: "image/jpeg", data: tooBig } }, 413],
     [{ image: { mimeType: "image/jpeg", data: "" } }, 400],
     [{ image: { mimeType: "image/jpeg", data: "not base64!" } }, 400],
@@ -1014,16 +1018,69 @@ test("AI 사진: 형식·크기·모양이 틀리면 상위를 부르지 않고 
   }
 });
 
-test("AI 사진: 본문이 상한보다 크면 JSON을 읽기 전에 413", async () => {
+// 본문은 깨진 JSON이다 — 상한 검사가 JSON을 읽기 전에 서지 않으면 413이 아니라 파싱 실패 400이 난다.
+// Content-Length를 붙인 요청, 길이를 모르는 스트림(chunked·HTTP/2) 요청 양쪽에서 같아야 한다.
+test("AI 사진: 본문이 상한보다 크면 JSON을 읽기 전에 413 — Content-Length가 없어도", async () => {
   const { AI_IMAGE_MAX_BYTES } = await import("@bnhd/autofill/ai");
+  const { remainingAiCalls } = await import("../src/lib/ai-quota");
+  const { createDb } = await import("../src/db");
   const user = await signupUser();
+  const db = createDb(env.DB);
+  const before = await remainingAiCalls(db, user.usercode);
   const sent = captureUpstream();
-  try {
-    const res = await extractBody(user.auth, {
-      image: { mimeType: "image/jpeg", data: "A".repeat(AI_IMAGE_MAX_BYTES * 2) },
+  const huge = `{${"A".repeat(AI_IMAGE_MAX_BYTES * 2)}`;
+  const post = (body: BodyInit, headers: Record<string, string> = {}) =>
+    app.fetch(
+      new Request("https://bnhd.pages.dev/api/extract", {
+        method: "POST",
+        headers: { ...user.auth, "Content-Type": "application/json", ...headers },
+        body,
+        duplex: "half",
+      } as RequestInit),
+      { ...env, GEMINI_API_KEY: "test-key" } as typeof env,
+    );
+  const stream = () => {
+    const chunk = new TextEncoder().encode("A".repeat(64 * 1024));
+    let left = Math.ceil((AI_IMAGE_MAX_BYTES * 2) / chunk.byteLength);
+    return new ReadableStream<Uint8Array>({
+      pull(ctrl) {
+        if (left-- > 0) ctrl.enqueue(chunk);
+        else ctrl.close();
+      },
     });
-    expect(res.status).toBe(413);
+  };
+  try {
+    const withLength = await post(huge, { "Content-Length": String(huge.length) });
+    expect(withLength.status).toBe(413);
+    expect(((await withLength.json()) as { error: string }).error).toBe("요청이 너무 큽니다.");
+    expect((await post(stream())).status).toBe(413);
+    // 상한 안의 깨진 JSON은 여전히 400 — 413은 크기 때문에만 난다
+    expect((await post("{AAAA")).status).toBe(400);
     expect(sent.length).toBe(0);
+    expect(await remainingAiCalls(db, user.usercode)).toBe(before);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("AI 사진: 상위가 사진을 400으로 거절하면 몫을 되돌리지 않는다 — 깨진 사진 반복으로 공짜 호출을 막는다", async () => {
+  const { remainingAiCalls } = await import("../src/lib/ai-quota");
+  const { createDb } = await import("../src/db");
+  const user = await signupUser();
+  const db = createDb(env.DB);
+  const before = await remainingAiCalls(db, user.usercode);
+  const sent = captureUpstream(() =>
+    Response.json({ error: { message: "Unable to process input image" } }, { status: 400 }),
+  );
+  try {
+    const res = await extractBody(user.auth, { image: JPEG });
+    expect(res.status).toBe(502);
+    expect(sent.length).toBe(1); // 400은 다음 후보로 넘기지 않는다
+    expect(await remainingAiCalls(db, user.usercode)).toBe(before - 1);
+    // 텍스트는 그대로 — 우리 쪽 사정의 실패로 보고 되돌린다(기존 계약)
+    const t = await extractText(user.auth, "Ethiopia");
+    expect(t.status).toBe(502);
+    expect(await remainingAiCalls(db, user.usercode)).toBe(before - 1);
   } finally {
     vi.unstubAllGlobals();
   }
