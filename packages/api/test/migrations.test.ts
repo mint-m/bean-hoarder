@@ -2,7 +2,7 @@
 // 데이터를 바꾸는 마이그레이션은 의도한 대로 바꾸는지. 그런 검사는 마이그레이션 파일과 함께 넣고, 원격 적용이
 // 끝나 파일을 지울 때 함께 지운다(마지막 예: migrate_roastery_upper — #132·git 이력).
 import { env } from "cloudflare:test";
-import { test } from "vitest";
+import { expect, test } from "vitest";
 
 const MIGRATIONS = JSON.parse(env.TEST_MIGRATIONS) as Record<string, string>;
 
@@ -28,4 +28,38 @@ async function applySql(sql: string): Promise<void> {
 
 test("남아 있는 마이그레이션은 전부 지금 스키마 위에 순서대로 적용된다", async () => {
   for (const sql of Object.values(MIGRATIONS)) await applySql(sql);
+});
+
+test("migrate_bean_seq: 기존 원두의 유저코드·연도별 최대 순번으로 백필하고, 다시 돌려도 더 큰 값만 남는다", async () => {
+  const sql = MIGRATIONS["migrate_bean_seq.sql"];
+  if (!sql) throw new Error("migrate_bean_seq.sql이 없다 — 원격 적용 후 지웠다면 이 테스트도 지운다");
+  await env.DB.prepare(
+    "INSERT INTO users (usercode, pass_hash, recovery_hash) VALUES ('MIGA', 'x', 'x')",
+  ).run();
+  for (const key of ["MIGA26-003", "MIGA26-017", "MIGA26-009", "MIGA25-004"]) {
+    await env.DB.prepare("INSERT INTO beans (key, usercode, roastery) VALUES (?, 'MIGA', 'R')")
+      .bind(key)
+      .run();
+  }
+  const seqOf = async () =>
+    (
+      await env.DB.prepare("SELECT yy, last_seq FROM bean_seq WHERE usercode = 'MIGA' ORDER BY yy").all<{
+        yy: string;
+        last_seq: number;
+      }>()
+    ).results;
+
+  await applySql(sql);
+  expect(await seqOf()).toEqual([
+    { yy: "25", last_seq: 4 },
+    { yy: "26", last_seq: 17 },
+  ]);
+
+  // 이미 더 큰 번호를 쓴(지운) 기록은 재실행이 낮추지 않는다
+  await env.DB.prepare("UPDATE bean_seq SET last_seq = 40 WHERE usercode = 'MIGA' AND yy = '26'").run();
+  await applySql(sql);
+  expect(await seqOf()).toEqual([
+    { yy: "25", last_seq: 4 },
+    { yy: "26", last_seq: 40 },
+  ]);
 });
