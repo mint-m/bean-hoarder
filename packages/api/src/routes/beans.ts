@@ -1,4 +1,4 @@
-// 원두 CRUD — KEY 서버 채번, 소유권 검증, 숨기기(보관) 토글.
+// 원두 CRUD — KEY 서버 채번(지운 번호 재사용 없음), 소유권 검증, 숨기기(보관) 토글.
 import {
   archiveBodySchema,
   type BeanRow,
@@ -9,11 +9,12 @@ import {
   normalizeRoastery,
   pickFields,
 } from "@bnhd/schema";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Context } from "hono";
-import { createDb, type Db, schema } from "../db";
+import { createDb, type Db, isUniqueViolation, schema } from "../db";
 import type { AppEnv, AuthedUser } from "../env";
 import { json } from "../lib/http";
+import { allocateSeq, retireSeq } from "../lib/keyseq";
 
 type BeanBody = Record<string, unknown>;
 
@@ -66,10 +67,8 @@ export async function addBean(c: Context<AppEnv>): Promise<Response> {
 
   const db = createDb(c.env.DB);
   for (let attempt = 0; attempt < 3; attempt++) {
-    const row = await db.get<{ next: number }>(sql`
-      SELECT COALESCE(MAX(CAST(substr(key, 8, 3) AS INTEGER)), 0) + 1 AS next
-      FROM beans WHERE usercode = ${user.usercode} AND substr(key, 5, 2) = ${year}`);
-    const next = row?.next ?? 1;
+    // 지운 번호는 다시 내주지 않는다 — 인쇄된 라벨이 묶여 있다(lib/keyseq.ts)
+    const next = await allocateSeq(db, user.usercode, year);
     if (next > 999) return json({ ok: false, error: "연도 내 순번(999) 초과" }, 400);
     const key = `${user.usercode}${year}-${String(next).padStart(3, "0")}`;
     try {
@@ -78,8 +77,10 @@ export async function addBean(c: Context<AppEnv>): Promise<Response> {
         .values({ key, usercode: user.usercode, roastery, ...vals })
         .run();
       return json({ ok: true, key });
-    } catch (_e) {
-      /* 동시 등록 충돌 시 재채번 */
+    } catch (e) {
+      // 같은 번호가 이미 있을 때만(발급과 INSERT 사이의 CSV 복원 등) 재채번한다. 발급이 번호를 영구히
+      // 소비하므로, 다른 DB 오류까지 재시도하면 실패한 요청 하나가 번호를 셋씩 태운다.
+      if (!isUniqueViolation(e)) break;
     }
   }
   return json({ ok: false, error: "채번 충돌 반복 (재시도 요망)" }, 500);
@@ -131,6 +132,8 @@ export async function deleteBean(c: Context<AppEnv>): Promise<Response> {
   const existing = await ownedBean(db, user, key);
   if (!existing) return json({ ok: false, error: "내 소유의 등록된 KEY가 아닙니다." }, 404);
 
+  // 지우기 전에 번호를 퇴역시킨다 — 순서가 거꾸로면 그 사이 등록이 이 번호를 받을 수 있다
+  await retireSeq(db, key);
   await db
     .delete(schema.beans)
     .where(and(eq(schema.beans.key, key), eq(schema.beans.usercode, user.usercode)))

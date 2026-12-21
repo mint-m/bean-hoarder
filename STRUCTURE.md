@@ -35,6 +35,7 @@
 
 | 경로 | 역할 |
 |---|---|
+| `db/migrate_bean_seq.sql` | 원두 KEY 순번 테이블 추가 — 지운 원두의 KEY를 다시 발급하지 않게 한다(packages/api/src/lib/keyseq.ts). |
 | `db/schema.sql` | D1 스키마의 단일 소스 — 새 환경은 이 파일 하나로 만든다. |
 | `db/seed.sql` | 로컬·e2e 픽스처 — e2e 계정 하나와 조회 테스트용 원두 한 건. |
 
@@ -94,3 +95,4 @@
 | `r2_usage` | `id`, `month`, `write_count` |
 | `ai_usage` | `bucket`, `count`, `reset_at` |
 | `settings` | `key`, `value`, `updated_at` |
+| `bean_seq` | `usercode`, `yy`, `last_seq` |

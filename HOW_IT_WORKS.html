@@ -1205,6 +1205,10 @@ QR 크기는 203dpi 도트의 정수배로만 제시하고, 화면에는 dpi·�
 </tr>
 </thead>
 <tbody><tr>
+<td><code>db/migrate_bean_seq.sql</code></td>
+<td>원두 KEY 순번 테이블 추가 — 지운 원두의 KEY를 다시 발급하지 않게 한다(packages/api/src/lib/keyseq.ts).</td>
+</tr>
+<tr>
 <td><code>db/schema.sql</code></td>
 <td>D1 스키마의 단일 소스 — 새 환경은 이 파일 하나로 만든다.</td>
 </tr>
@@ -1419,6 +1423,10 @@ QR 크기는 203dpi 도트의 정수배로만 제시하고, 화면에는 dpi·�
 <tr>
 <td><code>settings</code></td>
 <td><code>key</code>, <code>value</code>, <code>updated_at</code></td>
+</tr>
+<tr>
+<td><code>bean_seq</code></td>
+<td><code>usercode</code>, <code>yy</code>, <code>last_seq</code></td>
 </tr>
 </tbody></table>
 </div></article>
