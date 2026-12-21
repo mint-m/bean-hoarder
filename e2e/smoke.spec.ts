@@ -1412,8 +1412,8 @@ test("랩: AI 대행을 쓰면 설정 서랍의 남은 횟수가 서버가 준 �
   await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
   await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
 
-  await page.getByPlaceholder("원두 [링크] 또는 [정보/노트] 붙여넣기").fill("MOCK ROASTERY Kenya AA washed");
-  await page.getByRole("button", { name: "채우기" }).click();
+  await page.getByPlaceholder("원두 [링크] · [정보/노트] · [사진] 붙여넣기").fill("MOCK ROASTERY Kenya AA washed");
+  await page.getByRole("button", { name: "채우기", exact: true }).click();
   await expect(page.getByPlaceholder("ETHIOPIA", { exact: true })).toHaveValue("KENYA");
 
   await page.getByRole("button", { name: "설정" }).click();
@@ -1443,8 +1443,8 @@ test("랩: /api/me가 AI 대행보다 늦게 와도 남은 횟수는 더 새 값
   await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
   await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
 
-  await page.getByPlaceholder("원두 [링크] 또는 [정보/노트] 붙여넣기").fill("MOCK ROASTERY Kenya AA washed");
-  await page.getByRole("button", { name: "채우기" }).click();
+  await page.getByPlaceholder("원두 [링크] · [정보/노트] · [사진] 붙여넣기").fill("MOCK ROASTERY Kenya AA washed");
+  await page.getByRole("button", { name: "채우기", exact: true }).click();
   await expect(page.getByPlaceholder("ETHIOPIA", { exact: true })).toHaveValue("KENYA");
 
   await page.getByRole("button", { name: "설정" }).click();
