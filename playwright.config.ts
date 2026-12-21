@@ -8,6 +8,12 @@ export default defineConfig({
   use: {
     baseURL: "http://127.0.0.1:8788",
   },
+  // 서버 전역 설정(가입 모드)을 바꾸는 스펙은 다른 스펙이 다 끝난 뒤 혼자 돈다 — 병렬로 돌면 다른 스펙의
+  // 가입이 바뀐 모드를 만나거나 열린 가입 한도를 나눠 쓴다. 이름이 global-state.spec.ts로 끝나면 여기로 간다.
+  projects: [
+    { name: "parallel", testIgnore: /\.global-state\.spec\.ts$/ },
+    { name: "global-state", testMatch: /\.global-state\.spec\.ts$/, dependencies: ["parallel"] },
+  ],
   webServer: {
     command: "npm run e2e:server",
     // 시드 픽스처가 조회되면 서버+DB 준비 완료 (데모는 정적이라 준비 신호가 되지 못한다)
