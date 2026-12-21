@@ -148,9 +148,17 @@ export function downscaleLogo(dataUrl: string): Promise<string> {
 const PHOTO_MAX_SIDE = 1536;
 
 /**
+ * 줄인 뒤 짧은 변이 이보다 작아지면 받지 않는다 — 세로로 아주 긴 통이미지 상세 페이지(860×6,000px 등)는
+ * 긴 변 1,536px에 맞추면 가로가 200px 안팎으로 뭉개져 글자를 읽을 수 없다. 하루 몫만 쓰고 빈손이 되므로
+ * 보내기 전에 원두 정보 부분만 캡처하라고 안내한다. 폰 화면 캡처(약 1:2.2)는 700px 안팎이라 걸리지 않는다.
+ */
+const PHOTO_MIN_SHORT_SIDE = 480;
+
+/**
  * 인식용 사진 축소(#1) — 폰 원본(3~5MB)을 긴 변 1,536px JPEG로 줄여 base64로 돌려준다.
- * 형식이 무엇이든(HEIC·PNG·캡처) JPEG 하나로 맞추므로 서버의 MIME 허용 목록과 바이트 상한 안에 든다.
- * 투명 배경(PNG 캡처)은 흰 바탕에 그린다 — JPEG에는 알파가 없어 검게 나온다.
+ * 브라우저가 여는 형식이면(JPEG·PNG·WebP·캡처, Safari라면 HEIC도) JPEG 하나로 맞추므로 서버의 MIME 허용
+ * 목록과 바이트 상한 안에 든다. 투명 배경(PNG 캡처)은 흰 바탕에 그린다 — JPEG에는 알파가 없어 검게 나온다.
+ * 실패는 모두 한국어 메시지의 Error로 던진다 — 호출부가 그대로 상태 줄에 보여 준다.
  */
 export async function downscalePhoto(file: Blob): Promise<{ mimeType: string; data: string }> {
   const url = URL.createObjectURL(file);
@@ -158,25 +166,35 @@ export async function downscalePhoto(file: Blob): Promise<{ mimeType: string; da
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("사진을 열 수 없습니다"));
+      el.onerror = () => reject(new Error("사진을 열 수 없습니다(이 브라우저가 못 여는 형식일 수 있습니다)"));
       el.src = url;
     });
     let w = img.naturalWidth;
     let h = img.naturalHeight;
+    // 크기 없는 SVG 등 — 0×0 캔버스는 빈 데이터("data:,")를 내 서버까지 헛걸음한다
+    if (!w || !h) throw new Error("사진 크기를 읽을 수 없습니다");
     if (Math.max(w, h) > PHOTO_MAX_SIDE) {
       const k = PHOTO_MAX_SIDE / Math.max(w, h);
       w = Math.max(1, Math.round(w * k));
       h = Math.max(1, Math.round(h * k));
+      if (Math.min(w, h) < PHOTO_MIN_SHORT_SIDE) {
+        throw new Error("너무 긴 이미지는 줄이면 글자가 뭉개집니다 — 원두 정보 부분만 캡처해 올려 주세요");
+      }
     }
     const c = document.createElement("canvas");
     c.width = w;
     c.height = h;
-    const ctx = c.getContext("2d") as CanvasRenderingContext2D;
+    const ctx = c.getContext("2d");
+    if (!ctx) throw new Error("사진을 처리할 메모리가 부족합니다");
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
     const dataUrl = c.toDataURL("image/jpeg", 0.85);
-    return { mimeType: "image/jpeg", data: dataUrl.slice(dataUrl.indexOf(",") + 1) };
+    const prefix = "data:image/jpeg;base64,";
+    if (!dataUrl.startsWith(prefix) || dataUrl.length === prefix.length) {
+      throw new Error("사진을 JPEG로 바꾸지 못했습니다");
+    }
+    return { mimeType: "image/jpeg", data: dataUrl.slice(prefix.length) };
   } finally {
     URL.revokeObjectURL(url);
   }

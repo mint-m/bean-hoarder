@@ -1455,6 +1455,80 @@ test("랩: /api/me가 AI 대행보다 늦게 와도 남은 횟수는 더 새 값
   await expect(page.getByText("오늘 7번 남음", { exact: false })).toBeVisible();
 });
 
+// 사진 인식(#1) — e2e 서버엔 서비스 키가 없으므로 /api/extract 응답만 가로챈다. 파일 선택 → 축소(JPEG) →
+// 대행 요청 → 폼 채움까지 한 줄로 이어지는지, 한도 소진 때 상태 줄과 배너가 서로 맞는 말을 하는지 본다.
+const PNG_1PX = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+async function labLogin(page: Page) {
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
+}
+
+test("랩: 사진으로 채우기 — JPEG로 줄여 대행에 보내고 폼을 채운다", async ({ page }) => {
+  const sent: { image?: { mimeType?: string; data?: string }; text?: unknown }[] = [];
+  await page.route("**/api/extract", (route) => {
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({
+      json: { ok: true, fields: { ROASTERY: "MOCK ROASTERY", ORIGIN: "KENYA" }, remaining: 7 },
+    });
+  });
+  await labLogin(page);
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles({ name: "bag.png", mimeType: "image/png", buffer: PNG_1PX });
+  await expect(page.getByPlaceholder("ETHIOPIA", { exact: true })).toHaveValue("KENYA");
+  // PNG로 골라도 JPEG(접두어 없는 base64)로 바꿔 보낸다 — 서버의 형식·매직 바이트 검사를 통과하는 모양
+  expect(sent.length).toBe(1);
+  expect(sent[0]?.text).toBeUndefined();
+  expect(sent[0]?.image?.mimeType).toBe("image/jpeg");
+  expect(sent[0]?.image?.data?.startsWith("/9j/")).toBe(true);
+});
+
+test("랩: 사진 인식 중 한도가 바닥나면 상태 줄과 배너가 같은 말을 한다", async ({ page }) => {
+  await page.route("**/api/extract", (route) =>
+    route.fulfill({
+      status: 429,
+      json: { ok: false, error: "오늘 AI 인식 한도를 다 썼습니다.", fallback: true },
+    }),
+  );
+  await labLogin(page);
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles({ name: "bag.png", mimeType: "image/png", buffer: PNG_1PX });
+  await expect(page.locator(".intake-status")).toContainText("사진은 읽을 수 없습니다");
+  // 사진은 규칙으로 채우지 않았다 — "규칙으로 채웁니다"만 말하는 배너가 같이 뜨면 모순이다
+  await expect(page.locator(".ai-nudge-msg")).toContainText("사진은 본인 키가 있어야 읽습니다");
+  // 입력 단계에 머문다 — 아무것도 못 채웠으니 검증 단계로 넘어가지 않는다
+  await expect(page.getByRole("button", { name: "사진으로 채우기" })).toBeEnabled();
+});
+
+test("랩: 세로로 아주 긴 통이미지는 보내지 않고 부분 캡처를 안내한다", async ({ page }) => {
+  let calls = 0;
+  await page.route("**/api/extract", (route) => {
+    calls++;
+    return route.fulfill({ json: { ok: true, fields: {}, remaining: 9 } });
+  });
+  await labLogin(page);
+  // 860×6,000px 같은 상세 페이지 통이미지 — 긴 변 1,536px로 줄이면 가로가 200px 남짓이 된다
+  const tall = await page.evaluate(() => {
+    const c = document.createElement("canvas");
+    c.width = 600;
+    c.height = 6000;
+    return c.toDataURL("image/png").split(",")[1] ?? "";
+  });
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles({ name: "detail.png", mimeType: "image/png", buffer: Buffer.from(tall, "base64") });
+  await expect(page.locator(".intake-status")).toContainText("원두 정보 부분만 캡처해");
+  expect(calls).toBe(0);
+});
+
 // 퇴역(#112) 값 통과·기본값 검증: UI에서 걷어 낸 용량·소분일이
 // ① 새 원두에는 빈 문자열로 저장되고 (숨겨진 "오늘"이 새 원두마다 찍히면 안 된다),
 // ② 옛 원두를 수정 저장할 때는 PUT 덮어쓰기로 조용히 지워지지 않고 원문이 보존된다.

@@ -6,7 +6,7 @@
 // 쓰는 우회로라 평소엔 무엇에 쓰는 물건인지 알기 어려웠다.)
 //
 // 사진(#1)은 같은 칸에 이미지를 붙여넣거나 "사진으로 채우기"로 고른다 — 원두 봉투 사진, 또는 상세 정보가
-// 통이미지인 상품 페이지의 저장본·캡처. 올리기 전에 긴 변 1,536px JPEG로 줄인다(downscalePhoto).
+// 통이미지인 상품 페이지에서 원두 정보 부분을 캡처한 것. 올리기 전에 긴 변 1,536px JPEG로 줄인다(downscalePhoto).
 import type { AiImage } from "@bnhd/autofill/ai";
 import { useRef, useState } from "react";
 import type { ApiResult } from "../lib/api";
@@ -53,24 +53,38 @@ export default function IntakeCard(p: Props) {
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  async function runPhoto(file: Blob) {
+  // 읽는 동안(busy)에는 채우기·사진·직접 입력을 모두 잠근다 — 늦게 온 인식 결과가 그사이 시작한
+  // 다른 인식이나 직접 입력한 값을 덮어쓰지 않게. 해제는 finally로, 예외가 새도 잠긴 채 남지 않게.
+  async function locked(task: () => Promise<boolean>) {
     if (busy) return;
     setBusy(true);
-    p.setStatus({ msg: "사진을 준비하는 중…", cls: "" });
-    let image: AiImage;
+    let filled = false;
     try {
-      image = await downscalePhoto(file);
+      filled = await task();
     } catch (e) {
+      p.setStatus({ msg: `인식 중 오류가 났습니다 — ${(e as Error).message}`, cls: "error" });
+    } finally {
       setBusy(false);
-      p.setStatus({ msg: `${(e as Error).message} — 다른 사진으로 해 보세요.`, cls: "error" });
-      return;
     }
-    const filled = await p.recognizeImage(image);
-    setBusy(false);
     if (filled) p.onStart();
   }
 
+  function runPhoto(file: Blob) {
+    return locked(async () => {
+      p.setStatus({ msg: "사진을 준비하는 중…", cls: "" });
+      let image: AiImage;
+      try {
+        image = await downscalePhoto(file);
+      } catch (e) {
+        p.setStatus({ msg: `${(e as Error).message} — 다른 사진으로 해 보세요.`, cls: "error" });
+        return false;
+      }
+      return await p.recognizeImage(image);
+    });
+  }
+
   async function run() {
+    if (busy) return;
     const raw = p.autofillText.trim();
     if (!raw) {
       p.setStatus({ msg: "상품 페이지 링크나 페이지 내용을 붙여넣어 주세요.", cls: "error" });
@@ -92,34 +106,29 @@ export default function IntakeCard(p: Props) {
         return;
       }
 
-      setBusy(true);
-      p.setStatus({ msg: "페이지를 가져오는 중…", cls: "" });
-      const { body } = await p.call<{ kind: string; text: string }>("/api/fetch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url }),
-      });
-      if (!body?.ok || body.kind !== "text") {
-        setBusy(false);
-        p.setStatus({
-          msg: `${body?.error || "이 사이트는 내용을 가져올 수 없습니다."} 페이지 내용을 붙여넣어 보세요.`,
-          cls: "error",
+      await locked(async () => {
+        p.setStatus({ msg: "페이지를 가져오는 중…", cls: "" });
+        const { body } = await p.call<{ kind: string; text: string }>("/api/fetch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url }),
         });
-        return;
-      }
-      p.setAutofillText(body.text); // 가져온 본문을 칸에 남겨 둔다 — 실패 시 사용자가 직접 다듬을 수 있게
-      if (!p.sourceUrl.trim()) p.setSourceUrl(url);
-      const filled = await p.recognizeText(body.text);
-      setBusy(false);
-      if (filled) p.onStart();
+        if (!body?.ok || body.kind !== "text") {
+          p.setStatus({
+            msg: `${body?.error || "이 사이트는 내용을 가져올 수 없습니다."} 페이지 내용을 붙여넣어 보세요.`,
+            cls: "error",
+          });
+          return false;
+        }
+        p.setAutofillText(body.text); // 가져온 본문을 칸에 남겨 둔다 — 실패 시 사용자가 직접 다듬을 수 있게
+        if (!p.sourceUrl.trim()) p.setSourceUrl(url);
+        return await p.recognizeText(body.text);
+      });
       return;
     }
 
     // 링크가 아니면 붙여넣은 본문 그대로 읽는다
-    setBusy(true);
-    const filled = await p.recognizeText(raw);
-    setBusy(false);
-    if (filled) p.onStart();
+    await locked(() => p.recognizeText(raw));
   }
 
   // AI 키 권유 — 규칙 기반이 부실했던 그 순간에만, 한 번의 클릭으로 끝나게.
@@ -130,7 +139,7 @@ export default function IntakeCard(p: Props) {
     p.aiQuotaLeft === null
       ? null
       : p.aiQuotaLeft === 0
-        ? "오늘 무료 AI 인식을 다 썼습니다 — 지금은 간단한 규칙으로 채웁니다."
+        ? "오늘 무료 AI 인식을 다 썼습니다 — 글은 간단한 규칙으로 채우고, 사진은 본인 키가 있어야 읽습니다."
         : `무료 AI 인식이 오늘 ${p.aiQuotaLeft}번 남았습니다.`;
   // 우선순위: 한도(내 몫을 다 씀) > 대행 장애(우리 쪽 사정) > 키 권유(규칙 기반이 부실했음).
   // 앞의 둘은 "왜 AI가 안 붙었는지"에 대한 답이라, 뒤의 일반 권유보다 먼저 말해야 한다.
@@ -182,11 +191,17 @@ export default function IntakeCard(p: Props) {
         value={p.autofillText}
         onChange={(e) => p.setAutofillText(e.target.value)}
         onPaste={(e) => {
-          // 캡처를 붙여넣으면 글자 대신 이미지가 온다 — 그대로 사진 인식으로 보낸다.
-          // 글자와 이미지가 함께 오면(웹 페이지 복사) 글자를 붙여넣는 기본 동작을 따른다.
-          if (e.clipboardData.getData("text")) return;
-          const img = [...e.clipboardData.files].find((f) => f.type.startsWith("image/"));
+          // 캡처·이미지 파일을 붙여넣으면 사진 인식으로 보낸다. 이미지는 브라우저에 따라 items에만
+          // 오기도 해서(일부 WebKit) items를 먼저 보고 files로 내려간다.
+          // 글자와 이미지가 함께 오면(웹 페이지 복사) 글자를 붙여넣는 기본 동작을 따른다 — 다만
+          // Finder 파일 복사처럼 글자가 그 파일 이름뿐이면 이미지로 본다.
+          const cd = e.clipboardData;
+          const img =
+            [...cd.items].find((it) => it.kind === "file" && it.type.startsWith("image/"))?.getAsFile() ??
+            [...cd.files].find((f) => f.type.startsWith("image/"));
           if (!img) return;
+          const text = cd.getData("text").trim();
+          if (text && text !== img.name) return;
           e.preventDefault();
           runPhoto(img);
         }}
@@ -218,7 +233,7 @@ export default function IntakeCard(p: Props) {
             if (f) runPhoto(f);
           }}
         />
-        <button type="button" className="intake-manual" onClick={p.onStart}>
+        <button type="button" className="intake-manual" onClick={p.onStart} disabled={busy}>
           직접 입력으로 시작하기 →
         </button>
       </div>

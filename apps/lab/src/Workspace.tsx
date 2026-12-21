@@ -925,6 +925,9 @@ export default function Workspace({
     pruneSelectionsAndAutoCheck(prev, next);
 
     const hasAiKey = !!(localStorage.getItem("bh_gemini_key") || "").trim();
+    // 키 권유는 규칙 기반(sourceLabel "")으로 채웠을 때만 — 서비스 키 AI가 이미 읽고도 적게 나온 것은
+    // 페이지에 정보가 적은 것이라, 본인 키를 넣어도 같은 모델·프롬프트라 달라지지 않는다.
+    const suggestKey = !hasAiKey && !sourceLabel;
 
     if (filled.length) {
       setAiFilled(filledKeys);
@@ -934,11 +937,11 @@ export default function Workspace({
       });
       // 규칙 기반이 몇 칸밖에 못 건졌다면 AI가 확실히 더 낫다 — 그 사실이 드러난 지금만 권한다.
       // (잘 채워졌으면 권하지 않는다. 매번 띄우면 그냥 소음이다.)
-      if (!hasAiKey && filled.length <= 3) setAiNudge(true);
+      if (suggestKey && filled.length <= 3) setAiNudge(true);
       return true;
     }
 
-    if (!hasAiKey) setAiNudge(true);
+    if (suggestKey) setAiNudge(true);
     setAutofillStatus({
       msg:
         recognized === 0
