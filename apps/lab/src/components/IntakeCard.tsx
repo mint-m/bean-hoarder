@@ -80,7 +80,9 @@ export default function IntakeCard(p: Props) {
       try {
         image = await downscalePhoto(file);
       } catch (e) {
-        p.setStatus({ msg: `${(e as Error).message} — 다른 사진으로 해 보세요.`, cls: "error" });
+        // 이미 할 일을 말하는 메시지(긴 이미지 → 부분 캡처)에는 "다른 사진으로"를 덧붙이지 않는다
+        const m = (e as Error).message;
+        p.setStatus({ msg: m.includes(" — ") ? `${m}.` : `${m} — 다른 사진으로 해 보세요.`, cls: "error" });
         return false;
       }
       return await p.recognizeImage(image);

@@ -1525,7 +1525,9 @@ test("랩: 세로로 아주 긴 통이미지는 보내지 않고 부분 캡처�
   await page
     .locator('input[type="file"]')
     .setInputFiles({ name: "detail.png", mimeType: "image/png", buffer: Buffer.from(tall, "base64") });
-  await expect(page.locator(".intake-status")).toContainText("원두 정보 부분만 캡처해");
+  await expect(page.locator(".intake-status")).toHaveText(
+    "너무 긴 이미지는 줄이면 글자가 뭉개집니다 — 원두 정보 부분만 캡처해 올려 주세요.",
+  );
   expect(calls).toBe(0);
 });
 
