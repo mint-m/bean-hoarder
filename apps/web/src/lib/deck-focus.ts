@@ -4,9 +4,11 @@
 // 않는 맨 아래 카드만 본문이 보였다 — 나머지는 눌러서 상세로 떠나는 것 말고는 볼 방법이 없었다.
 // 그래서 터치에서는 덱만 스크롤 영역으로 두고(deck.css), 기준선에 온 카드를 펼친다.
 //
-// 기준선은 덱 상단에서 카드 반 장 아래다. 처음엔 화면 한가운데로 잡았는데, 그러면 첫 카드를
-// 그 선까지 내리려고 위쪽에 카드 반 장만큼 빈 공간이 필요해 안내문과 첫 카드 사이가 떠 보였다.
-// 선을 위로 올리면 맨 위에서 첫 카드가 곧바로 선 위에 서므로 그 여백이 사라진다.
+// 기준선은 화면 위에서 60%(아래에서 40%) — 엄지가 닿는 중앙보다 살짝 아래다(#184). 예전엔 덱
+// 상단에서 카드 반 장 아래였는데, 펼친 카드가 화면 위쪽에 있어 한 손으로 다루기 어려웠다.
+// 다만 선을 그 자리에 박아 두면 맨 위에서 첫 카드를 선까지 내리려고 위쪽에 큰 빈 공간이 필요하다
+// (#79에서 선을 위로 올린 이유). 그래서 맨 위에서는 선이 첫 카드에서 출발해 스크롤을 따라
+// 60% 지점까지 내려간 뒤 그 자리에 머문다 — 빈 공간 없이 첫 카드부터 차례로 펼쳐진다.
 //
 // 내 원두 덱(/deck)과 정적 데모 덱(/demo)이 같은 카드(lib/wallet-card.ts)와 같은 스타일
 // (public/deck.css)을 쓰므로 인터랙션도 여기 한 벌만 둔다 — 한쪽만 고치면 데모가 실제와 달라진다.
@@ -19,6 +21,35 @@
  * 카드 간격이 66px(--w-card-h − --w-peek)이라 이 정도 여유는 조작감을 무디게 하지 않는다.
  */
 const SWITCH_MARGIN = 8;
+
+/** 기준선 높이 — 화면(뷰포트) 위에서부터의 비율. 0.6 = 아래에서 40%. */
+export const FOCUS_RATIO = 0.6;
+
+/**
+ * 덱 보이는 영역 안에서 기준선의 위치(px).
+ * 맨 위(scrollTop 0)에서는 첫 카드 중심(start)에 있고, 스크롤한 만큼 내려가 target에서 멈춘다.
+ */
+export function lineInView(scrollTop: number, start: number, target: number): number {
+  return Math.min(Math.max(start, target), start + Math.max(0, scrollTop));
+}
+
+/**
+ * 마지막 카드 중심이 끝까지 스크롤했을 때 기준선에 닿게 하는 활주로 높이(px).
+ * 선이 target까지 내려가기 전에 스크롤이 끝나는 짧은 덱이면 선이 스크롤의 두 배로 움직이는
+ * 구간 안에서 만나야 하므로 따로 계산한다.
+ */
+export function runwayFor(
+  lastCenter: number,
+  contentBottom: number,
+  clientHeight: number,
+  start: number,
+  target: number,
+): number {
+  const slide = Math.max(0, target - start);
+  // 끝까지 스크롤했을 때의 scrollTop — 선이 다 내려온 뒤면 lastCenter - target, 아니면 s + start + s = lastCenter
+  const maxScroll = lastCenter - start >= 2 * slide ? lastCenter - start - slide : (lastCenter - start) / 2;
+  return Math.max(0, Math.round(maxScroll + clientHeight - contentBottom));
+}
 
 /** 기준선에 가장 가까운 카드의 인덱스. 카드가 없으면 -1, 동률이면 앞선 것. */
 export function nearestToLine(centers: number[], line: number): number {
@@ -78,7 +109,8 @@ function attach(deck: HTMLElement): () => void {
   const cards = Array.from(deck.querySelectorAll<HTMLElement>(".wcard"));
   if (!cards.length) return noop;
 
-  let line = 0;
+  let start = 0;
+  let target = 0;
   let centers: number[] = [];
   let active = -1;
 
@@ -87,16 +119,27 @@ function attach(deck: HTMLElement): () => void {
    * 여백까지 다시 쓰면 브라우저가 스크롤 위치를 보정하면서 화면이 눈에 띄게 튄다.
    *
    * 카드 높이(--w-card-h)도 첫 카드 위 여백(padding-top)도 CSS가 정한다 — 여기 숫자를 다시
-   * 적으면 둘이 갈라지므로 실측해서 쓴다. 기준선은 "그 여백만큼 내려온 자리에 선 첫 카드의 중심"이다.
+   * 적으면 둘이 갈라지므로 실측해서 쓴다. 선의 출발점은 "그 여백만큼 내려온 자리에 선 첫 카드의
+   * 중심"이고, 도착점은 화면 FOCUS_RATIO 높이다(펼친 카드가 덱 아래로 잘리지 않게 덱 안으로 묶는다).
    */
   const measure = (): void => {
     const cardH = (cards[0] as HTMLElement).offsetHeight;
     const room = Number.parseFloat(getComputedStyle(deck).paddingTop) || 0;
-    line = room + cardH / 2;
-    // 마지막 카드도 기준선까지 올라오게 하는 활주로 — 이 높이가 곧 스크롤 범위다
-    const runway = Math.max(0, Math.round(deck.clientHeight - room - cardH));
-    deck.style.setProperty("--deck-runway", `${runway}px`);
+    start = room + cardH / 2;
+    const view = window.innerHeight * FOCUS_RATIO - deck.getBoundingClientRect().top - deck.clientTop;
+    target = Math.max(start, Math.min(view, deck.clientHeight - cardH / 2));
     centers = cards.map((c) => offsetTopWithin(c, deck) + c.offsetHeight / 2);
+    const last = cards[cards.length - 1] as HTMLElement;
+    const contentBottom = offsetTopWithin(last, deck) + last.offsetHeight;
+    // 마지막 카드도 기준선까지 올라오게 하는 활주로 — 이 높이가 곧 스크롤 범위다
+    const runway = runwayFor(
+      centers[centers.length - 1] as number,
+      contentBottom,
+      deck.clientHeight,
+      start,
+      target,
+    );
+    deck.style.setProperty("--deck-runway", `${runway}px`);
     // 순번은 CSS가 시차(transition-delay)를 계산하는 데 쓴다 — deck.css의 --w-stagger 참고
     for (let n = 0; n < cards.length; n++) {
       (cards[n] as HTMLElement).style.setProperty("--i", String(n));
@@ -105,7 +148,7 @@ function attach(deck: HTMLElement): () => void {
 
   /** 스크롤 경로에서 만지는 것은 scrollTop 하나뿐 — 바뀔 때만 클래스를 건드린다. */
   const paint = (): void => {
-    const pos = deck.scrollTop + line;
+    const pos = deck.scrollTop + lineInView(deck.scrollTop, start, target);
     const i = nearestToLine(centers, pos);
     if (i === active) return;
     if (active >= 0) {

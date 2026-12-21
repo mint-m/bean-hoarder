@@ -134,10 +134,8 @@ export default function AuthView({
   async function signup() {
     const invite = fields.invite.trim();
     const pin = fields.pin.trim();
-    if (!invite) {
-      setStatus({ msg: "초대코드를 입력하세요.", ok: false });
-      return;
-    }
+    // 초대코드는 여기서 검사하지 않는다 — 가입 모드(invite·open·closed)는 서버만 안다. open이면 비워도
+    // 가입되고, invite·closed면 서버의 403 메시지가 아래 status로 그대로 뜬다.
     if (!/^\d{4}$/.test(pin)) {
       setStatus({ msg: "암호는 숫자 4자리여야 합니다.", ok: false });
       return;
@@ -269,9 +267,14 @@ export default function AuthView({
           <div>
             <div className="row2">
               <div className="field">
-                <label>초대코드</label>
+                <label htmlFor="signup-invite">초대코드 (받은 경우)</label>
                 <input
-                  type="password"
+                  id="signup-invite"
+                  type="text"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   placeholder="운영자에게 받은 코드"
                   value={fields.invite}
                   onChange={set("invite")}
