@@ -10,7 +10,7 @@
 import type { AiImage } from "@bnhd/autofill/ai";
 import { useRef, useState } from "react";
 import type { ApiResult } from "../lib/api";
-import { downscalePhoto } from "../lib/format";
+import { downscalePhoto, PhotoError } from "../lib/format";
 import type { StatusLine } from "../types";
 
 interface Props {
@@ -80,9 +80,10 @@ export default function IntakeCard(p: Props) {
       try {
         image = await downscalePhoto(file);
       } catch (e) {
-        // 이미 할 일을 말하는 메시지(긴 이미지 → 부분 캡처)에는 "다른 사진으로"를 덧붙이지 않는다
-        const m = (e as Error).message;
-        p.setStatus({ msg: m.includes(" — ") ? `${m}.` : `${m} — 다른 사진으로 해 보세요.`, cls: "error" });
+        // PhotoError는 할 일까지 담은 완성된 문장이다. 그 밖의 예외(브라우저 내부 오류)는 원문 대신 일반 안내로.
+        const msg =
+          e instanceof PhotoError ? e.message : "사진을 준비하지 못했습니다 — 다른 사진으로 해 보세요.";
+        p.setStatus({ msg, cls: "error" });
         return false;
       }
       return await p.recognizeImage(image);

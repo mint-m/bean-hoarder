@@ -1551,6 +1551,69 @@ test("랩: 조금만 줄이면 되는 가로 부분 캡처(Retina 1800×500)는 
   expect(calls).toBe(1);
 });
 
+// 붙여넣기 경로 — 실제 클립보드 대신 paste 이벤트를 만들어 보낸다. times번을 **같은 틱에** 연달아 보내
+// React가 다시 그리기(busy 반영) 전에 두 번째가 들어오게 할 수 있다.
+const INTAKE_PLACEHOLDER = "원두 [링크] · [정보/노트] · [사진] 붙여넣기";
+async function pasteImage(page: Page, opts: { name: string; text?: string; times?: number }) {
+  await page.getByPlaceholder(INTAKE_PLACEHOLDER).evaluate(
+    (el, { b64, name, text, times }) => {
+      const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+      for (let i = 0; i < times; i++) {
+        const dt = new DataTransfer();
+        dt.items.add(new File([bytes], name, { type: "image/png" }));
+        if (text != null) dt.setData("text/plain", text);
+        el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      }
+    },
+    { b64: PNG_1PX.toString("base64"), name: opts.name, text: opts.text ?? null, times: opts.times ?? 1 },
+  );
+}
+
+test("랩: 붙여넣기 — Finder 파일 복사(한글 이름이 NFD로 와도)는 사진으로, 글이 섞이면 글로 둔다", async ({
+  page,
+}) => {
+  let calls = 0;
+  await page.route("**/api/extract", (route) => {
+    calls++;
+    return route.fulfill({ status: 502, json: { ok: false, error: "x", fallback: true } });
+  });
+  await labLogin(page);
+  // 웹 페이지 복사처럼 글과 이미지가 함께 오면 글을 붙여넣는 기본 동작을 따른다 — 사진 인식은 하지 않는다
+  await pasteImage(page, { name: "label.png", text: "Kenya AA Washed" });
+  await page.waitForTimeout(500);
+  expect(calls).toBe(0);
+  // Finder 복사: 글자는 파일 이름뿐이고, macOS는 한글 이름을 NFD로 줄 수 있다
+  const name = "스크린샷 라벨.png";
+  await pasteImage(page, { name, text: name.normalize("NFD") });
+  await expect.poll(() => calls).toBe(1);
+  await expect(page.getByPlaceholder(INTAKE_PLACEHOLDER)).toHaveValue("");
+});
+
+test("랩: 같은 순간 두 번 붙여넣어도 사진 인식은 한 번만 나가고, 끝나면 다시 할 수 있다", async ({
+  page,
+}) => {
+  let calls = 0;
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route("**/api/extract", async (route) => {
+    calls++;
+    await held;
+    // 실패로 답해 입력 화면에 머물게 한다 — 그래야 잠금이 풀렸는지 다시 붙여넣어 볼 수 있다
+    await route.fulfill({ status: 502, json: { ok: false, error: "x", fallback: true } });
+  });
+  await labLogin(page);
+  await pasteImage(page, { name: "a.png", times: 2 });
+  await expect.poll(() => calls).toBe(1);
+  await page.waitForTimeout(500);
+  expect(calls).toBe(1);
+  release();
+  await expect(page.getByRole("button", { name: "사진으로 채우기" })).toBeEnabled();
+  await pasteImage(page, { name: "b.png" });
+  await expect.poll(() => calls).toBe(2);
+});
+
 // 퇴역(#112) 값 통과·기본값 검증: UI에서 걷어 낸 용량·소분일이
 // ① 새 원두에는 빈 문자열로 저장되고 (숨겨진 "오늘"이 새 원두마다 찍히면 안 된다),
 // ② 옛 원두를 수정 저장할 때는 PUT 덮어쓰기로 조용히 지워지지 않고 원문이 보존된다.
