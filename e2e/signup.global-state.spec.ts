@@ -1,12 +1,14 @@
 // 랩 가입 탭과 가입 모드 — 초대코드를 화면이 아니라 서버가 판정하는지 본다.
 //
 // 화면이 초대코드를 필수로 막아서 "누구나(open)" 모드에서도 빈 칸이면 가입이 안 됐다. 모드는 서버만 알므로
-// 화면은 PIN 형식만 보고 보내며, invite 모드의 거절은 서버 메시지가 그대로 뜬다. 가입 모드는 서버 전역
-// 상태다 — open으로 바꾼 테스트는 끝나면 invite(e2e 기본)로 되돌린다. open 동안 다른 스펙의 가입도 열린
-// 가입 한도(IP당 3회)를 함께 쓰므로 여기서는 한 번만 가입한다. closed는 다른 스펙의 가입을 막아 다루지 않는다.
+// 화면은 PIN 형식만 보고 보내며, invite·closed 모드의 거절은 서버 메시지가 그대로 뜬다. 가입 모드는 서버
+// 전역 상태라 이 스펙은 global-state 프로젝트로 다른 스펙이 끝난 뒤 혼자 돈다(playwright.config.ts).
+// e2e D1은 실행 사이에 남으므로 테스트마다 invite(e2e 기본)로 되돌린다.
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 
 test.describe.configure({ mode: "serial" });
+
+type SignupMode = "invite" | "open" | "closed";
 
 async function openSignupTab(page: Page): Promise<void> {
   await page.goto("/lab/");
@@ -20,22 +22,31 @@ async function signup(page: Page, invite: string): Promise<void> {
 }
 
 /** 시드 관리자 TEST로 로그인하고 관리 잠금을 풀어 가입 모드를 바꾼다 */
-async function setSignupMode(request: APIRequestContext, mode: "invite" | "open"): Promise<void> {
+async function setSignupMode(request: APIRequestContext, mode: SignupMode): Promise<void> {
   const login = await request.post("/api/login", { data: { usercode: "TEST", password: "0000" } });
+  expect(login.ok(), `login ${login.status()}`).toBe(true);
   const { token } = (await login.json()) as { token: string };
   const auth = { Authorization: `Bearer ${token}` };
   const unlock = await request.post("/api/admin/unlock", { headers: auth, data: { key: "e2e-admin-key" } });
+  expect(unlock.ok(), `admin unlock ${unlock.status()}`).toBe(true);
   const { token: adminToken } = (await unlock.json()) as { token: string };
   const res = await request.put("/api/admin/settings", {
     headers: { ...auth, "X-Admin-Token": adminToken },
     data: { signup_mode: mode },
   });
-  expect(res.ok()).toBe(true);
+  expect(res.ok(), `settings ${res.status()}`).toBe(true);
 }
+
+// 본문이 시간 초과로 끊겨도 afterEach는 자기 시간과 픽스처로 돈다 — 모드를 바꾼 채 남기지 않는다
+test.afterEach(async ({ request }) => {
+  await setSignupMode(request, "invite");
+});
 
 test("가입(invite 모드): 초대코드를 비우면 서버의 거절 메시지가 뜨고, 맞는 코드면 가입된다", async ({
   page,
+  request,
 }) => {
+  await setSignupMode(request, "invite");
   await openSignupTab(page);
   await signup(page, "");
   await expect(page.getByText("초대코드가 올바르지 않습니다.")).toBeVisible();
@@ -47,11 +58,15 @@ test("가입(invite 모드): 초대코드를 비우면 서버의 거절 메시�
 
 test("가입(open 모드): 초대코드를 비워도 가입된다", async ({ page, request }) => {
   await setSignupMode(request, "open");
-  try {
-    await openSignupTab(page);
-    await signup(page, "");
-    await expect(page.locator("#recovery-box")).toBeVisible();
-  } finally {
-    await setSignupMode(request, "invite");
-  }
+  await openSignupTab(page);
+  await signup(page, "");
+  await expect(page.locator("#recovery-box")).toBeVisible();
+});
+
+test("가입(closed 모드): 서버의 거절 메시지가 뜬다", async ({ page, request }) => {
+  await setSignupMode(request, "closed");
+  await openSignupTab(page);
+  await signup(page, "");
+  await expect(page.getByText("지금은 가입을 받지 않습니다.")).toBeVisible();
+  await expect(page.locator("#recovery-box")).toHaveCount(0);
 });

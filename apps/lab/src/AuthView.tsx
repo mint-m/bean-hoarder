@@ -272,7 +272,10 @@ export default function AuthView({
                   id="signup-invite"
                   type="text"
                   autoComplete="off"
-                  placeholder="없으면 비워 두세요"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="운영자에게 받은 코드"
                   value={fields.invite}
                   onChange={set("invite")}
                 />
