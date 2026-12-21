@@ -11,20 +11,27 @@
 //
 // bean_seq가 아직 없는 DB(원격 마이그레이션보다 코드가 먼저 올라간 경우)에서는 종전 MAX+1로 내준다 —
 // 등록 전체가 500이 되는 것보다 낫고, 그 사이 동작은 마이그레이션 전 코드와 같다.
+import { KEY_RE } from "@bnhd/schema";
 import { sql } from "drizzle-orm";
 import { type Db, isMissingTable } from "../db";
 
-/** 다음 순번을 발급(기록)한다. 999를 넘은 값도 그대로 돌려준다 — 거절은 호출부가 한다. */
+/** 999를 넘는 번호는 없다 — 닿으면 bean_seq를 더 올리지 않고 이 값을 돌려준다(거절은 호출부가 한다). */
+export const SEQ_EXHAUSTED = 1000;
+
+/** 다음 순번을 발급(기록)한다. 이미 999에 닿았으면 SEQ_EXHAUSTED — 거절된 요청이 카운터를 올리지 않는다. */
 export async function allocateSeq(db: Db, usercode: string, yy: string): Promise<number> {
   const maxInBeans = sql`(SELECT COALESCE(MAX(CAST(substr(key, 8, 3) AS INTEGER)), 0) FROM beans
     WHERE usercode = ${usercode} AND substr(key, 5, 2) = ${yy})`;
   try {
+    // 행이 안 돌아오면 999에 닿은 것이다 — 새 행이면 SELECT의 WHERE가, 있는 행이면 DO UPDATE의 WHERE가 막는다
     const row = await db.get<{ last_seq: number }>(sql`
-      INSERT INTO bean_seq (usercode, yy, last_seq) VALUES (${usercode}, ${yy}, ${maxInBeans} + 1)
+      WITH m(v) AS (SELECT ${maxInBeans})
+      INSERT INTO bean_seq (usercode, yy, last_seq)
+        SELECT ${usercode}, ${yy}, v + 1 FROM m WHERE v < 999
       ON CONFLICT(usercode, yy) DO UPDATE SET last_seq = MAX(bean_seq.last_seq + 1, excluded.last_seq)
+        WHERE bean_seq.last_seq < 999
       RETURNING last_seq`);
-    if (!row) throw new Error("bean_seq 발급 결과 없음");
-    return row.last_seq;
+    return row?.last_seq ?? SEQ_EXHAUSTED;
   } catch (e) {
     if (!isMissingTable(e)) throw e;
     const row = await db.get<{ next: number }>(sql`SELECT ${maxInBeans} + 1 AS next`);
@@ -33,7 +40,9 @@ export async function allocateSeq(db: Db, usercode: string, yy: string): Promise
 }
 
 /** 지운 KEY의 번호를 마지막 순번에 반영한다 — 이후 그 번호와 그 아래는 다시 나가지 않는다. */
-export async function retireSeq(db: Db, key: string): Promise<void> {
+export async function retireSeq(db: Db, rawKey: string): Promise<void> {
+  const key = rawKey.trim().toUpperCase();
+  if (!KEY_RE.test(key)) throw new Error(`retireSeq: KEY 형식 오류 (${rawKey})`);
   const usercode = key.slice(0, 4);
   const yy = key.slice(4, 6);
   const n = Number(key.slice(7, 10));

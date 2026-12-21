@@ -392,16 +392,31 @@ test("순번은 유저·연도마다 따로 센다", async () => {
   expect((await addBean(a.auth, { YEAR: other })).data.key).toBe(seq(a.usercode, 2, other));
 });
 
-test("연도 내 순번 999를 넘으면 400 — 999를 지워도 다시 내주지 않는다", async () => {
+test("연도 내 순번 999를 넘으면 400 — 거절이 카운터를 올리지 않고, 999를 지워도 다시 내주지 않는다", async () => {
   const user = await signupUser();
   const other = YY === "20" ? "21" : "20";
-  await importCsv(user.auth, [seq(user.usercode, 999, other)]);
-  const over = await addBean(user.auth, { YEAR: other });
-  expect(over.res.status).toBe(400);
-  expect(over.data).toEqual({ ok: false, error: "연도 내 순번(999) 초과" });
+  const third = YY === "22" ? "23" : "22";
+  const lastSeq = async (yy: string) =>
+    (
+      await env.DB.prepare("SELECT last_seq FROM bean_seq WHERE usercode = ? AND yy = ?")
+        .bind(user.usercode, yy)
+        .first<{ last_seq: number }>()
+    )?.last_seq;
 
-  await deleteBean(user.auth, seq(user.usercode, 999, other));
-  expect((await addBean(user.auth, { YEAR: other })).res.status).toBe(400);
+  await importCsv(user.auth, [seq(user.usercode, 998, other)]);
+  expect((await addBean(user.auth, { YEAR: other })).data.key).toBe(seq(user.usercode, 999, other));
+  for (let i = 0; i < 2; i++) {
+    const over = await addBean(user.auth, { YEAR: other });
+    expect(over.res.status).toBe(400);
+    expect(over.data).toEqual({ ok: false, error: "연도 내 순번(999) 초과" });
+  }
+  expect(await lastSeq(other)).toBe(999);
+
+  // 등록을 한 번도 시도하지 않은 연도에서 복원한 999를 지운다 — 퇴역(retireSeq)만으로 막혀야 한다
+  await importCsv(user.auth, [seq(user.usercode, 999, third)]);
+  await deleteBean(user.auth, seq(user.usercode, 999, third));
+  expect(await lastSeq(third)).toBe(999);
+  expect((await addBean(user.auth, { YEAR: third })).res.status).toBe(400);
   expect((await addBean(user.auth)).data.key).toBe(seq(user.usercode, 1)); // 다른 연도는 그대로
 });
 

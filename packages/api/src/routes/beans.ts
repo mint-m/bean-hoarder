@@ -11,7 +11,7 @@ import {
 } from "@bnhd/schema";
 import { and, eq } from "drizzle-orm";
 import type { Context } from "hono";
-import { createDb, type Db, schema } from "../db";
+import { createDb, type Db, isUniqueViolation, schema } from "../db";
 import type { AppEnv, AuthedUser } from "../env";
 import { json } from "../lib/http";
 import { allocateSeq, retireSeq } from "../lib/keyseq";
@@ -77,8 +77,10 @@ export async function addBean(c: Context<AppEnv>): Promise<Response> {
         .values({ key, usercode: user.usercode, roastery, ...vals })
         .run();
       return json({ ok: true, key });
-    } catch (_e) {
-      /* 같은 번호가 이미 있으면(발급과 INSERT 사이의 CSV 복원 등) 재채번 */
+    } catch (e) {
+      // 같은 번호가 이미 있을 때만(발급과 INSERT 사이의 CSV 복원 등) 재채번한다. 발급이 번호를 영구히
+      // 소비하므로, 다른 DB 오류까지 재시도하면 실패한 요청 하나가 번호를 셋씩 태운다.
+      if (!isUniqueViolation(e)) break;
     }
   }
   return json({ ok: false, error: "채번 충돌 반복 (재시도 요망)" }, 500);

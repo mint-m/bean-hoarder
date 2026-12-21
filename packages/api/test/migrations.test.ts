@@ -34,32 +34,43 @@ test("migrate_bean_seq: 기존 원두의 유저코드·연도별 최대 순번�
   const sql = MIGRATIONS["migrate_bean_seq.sql"];
   if (!sql) throw new Error("migrate_bean_seq.sql이 없다 — 원격 적용 후 지웠다면 이 테스트도 지운다");
   await env.DB.prepare(
-    "INSERT INTO users (usercode, pass_hash, recovery_hash) VALUES ('MIGA', 'x', 'x')",
+    "INSERT INTO users (usercode, pass_hash, recovery_hash) VALUES ('MIGA', 'x', 'x'), ('MIGB', 'x', 'x')",
   ).run();
-  for (const key of ["MIGA26-003", "MIGA26-017", "MIGA26-009", "MIGA25-004"]) {
-    await env.DB.prepare("INSERT INTO beans (key, usercode, roastery) VALUES (?, 'MIGA', 'R')")
-      .bind(key)
+  const beans: [string, string][] = [
+    ["MIGA26-003", "MIGA"],
+    ["MIGA26-017", "MIGA"],
+    ["MIGA26-009", "MIGA"],
+    ["MIGA25-004", "MIGA"],
+    ["MIGB26-002", "MIGB"],
+    ["MIGB26-9XX", "MIGB"], // 형식에 안 맞는 KEY는 백필이 건너뛴다(GLOB)
+  ];
+  for (const [key, usercode] of beans) {
+    await env.DB.prepare("INSERT INTO beans (key, usercode, roastery) VALUES (?, ?, 'R')")
+      .bind(key, usercode)
       .run();
   }
   const seqOf = async () =>
     (
-      await env.DB.prepare("SELECT yy, last_seq FROM bean_seq WHERE usercode = 'MIGA' ORDER BY yy").all<{
-        yy: string;
-        last_seq: number;
-      }>()
+      await env.DB.prepare(
+        "SELECT usercode, yy, last_seq FROM bean_seq WHERE usercode IN ('MIGA', 'MIGB') ORDER BY usercode, yy",
+      ).all<{ usercode: string; yy: string; last_seq: number }>()
     ).results;
 
+  // schema.sql이 미리 만든 테이블을 내려, 운영 DB처럼 테이블이 없는 상태에서 CREATE TABLE + 백필을 검증한다
+  await env.DB.prepare("DROP TABLE IF EXISTS bean_seq").run();
   await applySql(sql);
   expect(await seqOf()).toEqual([
-    { yy: "25", last_seq: 4 },
-    { yy: "26", last_seq: 17 },
+    { usercode: "MIGA", yy: "25", last_seq: 4 },
+    { usercode: "MIGA", yy: "26", last_seq: 17 },
+    { usercode: "MIGB", yy: "26", last_seq: 2 },
   ]);
 
   // 이미 더 큰 번호를 쓴(지운) 기록은 재실행이 낮추지 않는다
   await env.DB.prepare("UPDATE bean_seq SET last_seq = 40 WHERE usercode = 'MIGA' AND yy = '26'").run();
   await applySql(sql);
   expect(await seqOf()).toEqual([
-    { yy: "25", last_seq: 4 },
-    { yy: "26", last_seq: 40 },
+    { usercode: "MIGA", yy: "25", last_seq: 4 },
+    { usercode: "MIGA", yy: "26", last_seq: 40 },
+    { usercode: "MIGB", yy: "26", last_seq: 2 },
   ]);
 });
