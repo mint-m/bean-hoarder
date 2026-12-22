@@ -1553,17 +1553,26 @@ test("랩: 조금만 줄이면 되는 가로 부분 캡처(Retina 1800×500)는 
 
 // 붙여넣기 경로 — 실제 클립보드 대신 paste 이벤트를 만들어 보낸다. times번을 **같은 틱에** 연달아 보내
 // React가 다시 그리기(busy 반영) 전에 두 번째가 들어오게 할 수 있다.
+// 만든 이벤트(isTrusted=false)는 막지 않아도 브라우저가 칸에 글자를 넣지 않는다 — 그래서 "칸이 비었다"로는
+// 기본 붙여넣기를 막았는지 알 수 없고, 이벤트마다 defaultPrevented를 돌려받아 직접 본다.
 const INTAKE_PLACEHOLDER = "원두 [링크] · [정보/노트] · [사진] 붙여넣기";
-async function pasteImage(page: Page, opts: { name: string; text?: string; times?: number }) {
-  await page.getByPlaceholder(INTAKE_PLACEHOLDER).evaluate(
+async function pasteImage(
+  page: Page,
+  opts: { name: string; text?: string; times?: number },
+): Promise<boolean[]> {
+  return await page.getByPlaceholder(INTAKE_PLACEHOLDER).evaluate(
     (el, { b64, name, text, times }) => {
       const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+      const prevented: boolean[] = [];
       for (let i = 0; i < times; i++) {
         const dt = new DataTransfer();
         dt.items.add(new File([bytes], name, { type: "image/png" }));
         if (text != null) dt.setData("text/plain", text);
-        el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+        const ev = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+        el.dispatchEvent(ev);
+        prevented.push(ev.defaultPrevented);
       }
+      return prevented;
     },
     { b64: PNG_1PX.toString("base64"), name: opts.name, text: opts.text ?? null, times: opts.times ?? 1 },
   );
@@ -1579,14 +1588,37 @@ test("랩: 붙여넣기 — Finder 파일 복사(한글 이름이 NFD로 와도)
   });
   await labLogin(page);
   // 웹 페이지 복사처럼 글과 이미지가 함께 오면 글을 붙여넣는 기본 동작을 따른다 — 사진 인식은 하지 않는다
-  await pasteImage(page, { name: "label.png", text: "Kenya AA Washed" });
+  expect(await pasteImage(page, { name: "label.png", text: "Kenya AA Washed" })).toEqual([false]);
   await page.waitForTimeout(500);
   expect(calls).toBe(0);
   // Finder 복사: 글자는 파일 이름뿐이고, macOS는 한글 이름을 NFD로 줄 수 있다
   const name = "스크린샷 라벨.png";
-  await pasteImage(page, { name, text: name.normalize("NFD") });
+  // 사진으로 가져가면 기본 붙여넣기를 막아야 한다 — 안 막으면 실제 브라우저에선 파일 이름이 칸에 들어간다
+  expect(await pasteImage(page, { name, text: name.normalize("NFD") })).toEqual([true]);
   await expect.poll(() => calls).toBe(1);
-  await expect(page.getByPlaceholder(INTAKE_PLACEHOLDER)).toHaveValue("");
+});
+
+// 사진 준비 중 브라우저 내부 예외(PhotoError가 아닌 것) — 영문 원문 대신 일반 안내를 보이고, 잠금도 풀린다.
+test("랩: 사진을 준비하다 예상 못 한 오류가 나면 일반 안내를 보이고 다시 고를 수 있다", async ({ page }) => {
+  await page.addInitScript(() => {
+    HTMLCanvasElement.prototype.toDataURL = () => {
+      throw new Error("SecurityError: The operation is insecure.");
+    };
+  });
+  let calls = 0;
+  await page.route("**/api/extract", (route) => {
+    calls++;
+    return route.fulfill({ json: { ok: true, fields: {}, remaining: 9 } });
+  });
+  await labLogin(page);
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles({ name: "bag.png", mimeType: "image/png", buffer: PNG_1PX });
+  await expect(page.locator(".intake-status")).toHaveText(
+    "사진을 준비하지 못했습니다 — 다른 사진으로 해 보세요.",
+  );
+  await expect(page.getByRole("button", { name: "사진으로 채우기" })).toBeEnabled();
+  expect(calls).toBe(0);
 });
 
 test("랩: 같은 순간 두 번 붙여넣어도 사진 인식은 한 번만 나가고, 끝나면 다시 할 수 있다", async ({
