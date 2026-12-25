@@ -12,11 +12,15 @@ import { createHash } from "node:crypto";
 // 상태가 된다 — 다음 라운드는 PR을 읽기만 하면 어디까지 했는지 안다.
 
 export const BOT_SIGNATURE = "<!-- ai-pr-review-bot -->";
-/** 지적 하나의 지문과 심각도 — 이미 올린 것을 다시 올리지 않고, status 계산에 심각도를 쓴다 */
-export const FINDING_TAG = (sig, sev) => `<!-- ai-finding:${sig}${sev ? ` sev=${sev}` : ""} -->`;
-// sev는 선택 — 이 표식을 도입하기 전의 코멘트(`<!-- ai-finding:abc… -->`)도 같은 정규식으로 읽힌다
-export const FINDING_TAG_RE = /<!-- ai-finding:([0-9a-f]{12})(?: sev=([a-z]+))? -->/g;
-const FINDING_TAIL_RE = /<!-- ai-finding:([0-9a-f]{12})(?: sev=([a-z]+))? -->\s*$/;
+/**
+ * 지적 하나의 지문·심각도·올린 라운드 — 이미 올린 것을 다시 올리지 않고, status 계산에 심각도와 라운드를
+ * 쓴다(라운드 상한 뒤에 올라온 지적은 HIGH 이상만 막는다 — computeStatus)
+ */
+export const FINDING_TAG = (sig, sev, round) =>
+  `<!-- ai-finding:${sig}${sev ? ` sev=${sev}` : ""}${sev && round ? ` round=${round}` : ""} -->`;
+// sev·round는 선택 — 이 표식들을 도입하기 전의 코멘트(`<!-- ai-finding:abc… -->`)도 같은 정규식으로 읽힌다
+export const FINDING_TAG_RE = /<!-- ai-finding:([0-9a-f]{12})(?: sev=([a-z]+))?(?: round=(\d+))? -->/g;
+const FINDING_TAIL_RE = /<!-- ai-finding:([0-9a-f]{12})(?: sev=([a-z]+))?(?: round=(\d+))? -->\s*$/;
 /** 라운드가 검토를 마친 커밋 — 다음 push는 여기서부터의 증분만 본다 */
 export const REVIEWED_TAG = (sha) => `<!-- ai-reviewed:${sha} -->`;
 // 표식은 본문 맨 끝에 붙는다 — 끝에 고정해, 요약·답글이 인용한 표식을 진짜로 읽지 않게
@@ -414,6 +418,8 @@ export function botThreads(nodes) {
     const m = String(head.body || "").match(FINDING_TAIL_RE);
     if (!m) continue;
     const badge = String(head.body).match(BADGE_RE);
+    // 검증 판정은 첫 줄 배지에 있다(renderFinding) — 가능성(PLAUSIBLE) 지적은 status를 막지 않는다
+    const headLine = String(head.body).split(/\r?\n/, 1)[0];
     const botReplies = comments.slice(1).filter((c) => isBotLogin(c.author?.login));
     // 분류에 밑줄이 들어갈 수 있다(test_gap) — 닫는 _ 뒤의 구분자(" ·" 또는 줄 끝)까지 읽는다
     const cat = String(head.body).match(/^\*\*[^*]+\*\* · _(.+?)_(?: ·|$)/m);
@@ -425,6 +431,12 @@ export function botThreads(nodes) {
       sig: m[1],
       severity: m[2] || (badge ? badge[1].toLowerCase() : "unknown"),
       category: cat ? cat[1] : "",
+      verifiedAs: headLine.endsWith(` · ${VERIFY_LABEL.PLAUSIBLE}`)
+        ? "PLAUSIBLE"
+        : headLine.endsWith(` · ${VERIFY_LABEL.CONFIRMED}`)
+          ? "CONFIRMED"
+          : null,
+      round: m[3] ? Number(m[3]) : null,
       text: stripTags(head.body),
       body: String(head.body),
       closed: Boolean(n.isResolved) || botReplies.some((c) => CLOSED_TAG_RE.test(String(c.body || ""))),
@@ -475,17 +487,42 @@ export function placeFindings(findings, lineMap, prFiles) {
   return { inline, file, body };
 }
 
+/** 이 라운드까지 올라온 지적은 failOn대로 막고, 그 뒤 라운드의 지적은 HIGH 이상만 막는다(#173) */
+export const DEFAULT_STRICT_ROUNDS = 3;
+
+/** AI_REVIEW_STRICT_ROUNDS 해석 — 양의 정수만 받고, 그 밖의 값은 기본값 */
+export function parseStrictRounds(v) {
+  const n = Number(v);
+  return Number.isInteger(n) && n > 0 ? n : DEFAULT_STRICT_ROUNDS;
+}
+
+/**
+ * 지적 하나가 status를 막는가.
+ *  - failOn 아래 등급은 막지 않는다. `none`이면 아무것도 막지 않는다.
+ *  - 검증이 가능성(PLAUSIBLE)으로 남긴 지적은 막지 않는다 — 스레드는 남겨 사람이 보게 하되, 검증자가 단정하지
+ *    못한 지적이 병합을 묶지 않게 한다(#173: 테스트 파일을 못 본 test-gap이 "가능성"으로 남아 failure에 묶였다).
+ *  - strictRounds 라운드 뒤에 올라온 지적은 HIGH 이상만 막는다 — 라운드마다 더 드문 경계 상황의 MEDIUM이 나와
+ *    루프가 끝나지 않았다. 올린 라운드를 모르는 지적(표식 도입 전)은 엄격하게 센다. 이미 막고 있던 지적이
+ *    라운드가 지났다고 풀리지는 않는다 — 올린 라운드로 판정한다.
+ */
+export function isBlocking(t, failOn = "medium", { strictRounds = DEFAULT_STRICT_ROUNDS } = {}) {
+  if (failOn === "none") return false;
+  if (t.verifiedAs === "PLAUSIBLE") return false;
+  let limit = sevRank(failOn);
+  if (Number(t.round) > strictRounds) limit = Math.min(limit, sevRank("high"));
+  return sevRank(t.severity) <= limit;
+}
+
 /**
  * 커밋 status — 루프의 수렴 신호.
  *
- * 열린 지적 중 `failOn` 이상이 하나라도 있으면 failure. 그 아래 등급은 남아 있어도 success로 두고
+ * 열린 지적 중 막는 지적(isBlocking)이 하나라도 있으면 failure. 그 밖의 것은 남아 있어도 success로 두고
  * 설명에만 센다 — nit까지 막으면 에이전트가 사소한 지적을 고치고, 그 수정에서 다시 nit이 나오는
  * 식으로 루프가 끝나지 않는다. `none`이면 언제나 success(알림만).
  */
-export function computeStatus(threads, failOn = "medium") {
+export function computeStatus(threads, failOn = "medium", policy = {}) {
   const open = threads.filter((t) => !t.closed);
-  const limit = failOn === "none" ? -1 : sevRank(failOn);
-  const blocking = open.filter((t) => sevRank(t.severity) <= limit);
+  const blocking = open.filter((t) => isBlocking(t, failOn, policy));
   if (blocking.length) {
     return {
       state: "failure",
@@ -519,9 +556,9 @@ export function partialStatus(status, skippedCount, label = "일부 파일 미�
   return { state: "error", description: `${head} — ${PARTIAL_HINT[label]} · ${status.description}` };
 }
 
-/** 차단 기준(failOn) 이상인 지적 수 — failOn이 none이면 아무것도 막지 않는다 */
-export const blockingCount = (list, failOn = "medium") =>
-  failOn === "none" ? 0 : list.filter((f) => sevRank(f.severity) <= sevRank(failOn)).length;
+/** status를 막는 지적 수(isBlocking) — failOn이 none이면 아무것도 막지 않는다 */
+export const blockingCount = (list, failOn = "medium", policy = {}) =>
+  list.filter((f) => isBlocking(f, failOn, policy)).length;
 
 /**
  * 스레드로 못 올린 차단 지적이 있는 라운드의 status — 일부를 못 본 라운드처럼 머리에 적는다. 남은 스레드만
@@ -529,8 +566,8 @@ export const blockingCount = (list, failOn = "medium") =>
  * 머리(PARTIAL_RE)가 있으면 `/gemini status`·대화의 재계산도 success로 덮지 않고 failure↔error를 오간다.
  * 이미 일부를 못 본 라운드면 그 머리가 같은 일을 하므로 그대로 둔다.
  */
-export function lostStatus(status, lost, failOn = "medium") {
-  const blocking = blockingCount(lost, failOn);
+export function lostStatus(status, lost, failOn = "medium", policy = {}) {
+  const blocking = blockingCount(lost, failOn, policy);
   if (!blocking || partialCount(status.description) != null) return status;
   return partialStatus(status, blocking, LOST_THREAD_LABEL);
 }
@@ -730,12 +767,15 @@ export function discussTarget(threads, commentId, maxReplies = MAX_BOT_REPLIES) 
 export function regradeFindingBody(body, newSev) {
   const sev = sevKey(newSev);
   // 배지는 첫 줄, 꼬리표는 마지막 것 — 본문이 표식을 인용해도 엉뚱한 곳을 고치지 않게
-  const tags = [...String(body).matchAll(/<!-- ai-finding:([0-9a-f]{12})(?: sev=[a-z]+)? -->/g)];
+  const tags = [
+    ...String(body).matchAll(/<!-- ai-finding:([0-9a-f]{12})(?: sev=[a-z]+)?(?: round=(\d+))? -->/g),
+  ];
   const last = tags.at(-1);
   const out = String(body).replace(/\*\*(?:🔴|🟠|🟡|🔵|⚪|⚫) [^*]+\*\*/, `**${SEV_LABEL[sev]}**`);
   if (!last) return out;
   const at = out.lastIndexOf(last[0]);
-  return `${out.slice(0, at)}<!-- ai-finding:${last[1]} sev=${sev} -->${out.slice(at + last[0].length)}`;
+  // 올린 라운드는 그대로 둔다 — 하향이 라운드 상한 판정을 바꾸지 않게
+  return `${out.slice(0, at)}${FINDING_TAG(last[1], sev, last[2])}${out.slice(at + last[0].length)}`;
 }
 
 // ── 모델 선택 ────────────────────────────────────────────────────
@@ -1087,7 +1127,8 @@ ${CHECKLIST.map((c, i) => `    ${i + 1}. ${c}`).join("\n")}`
       테이블을 읽는 곳)이 깨지는 결함도 file·line은 **원인이 된 이 PR의 diff 줄**에 걸고, 깨지는 바깥
       \`파일:줄\`은 description에 적는다 — 그래야 스레드로 추적되고 고쳐질 때까지 병합을 막는다.
     - severity: critical(데이터 손실·보안 사고·인쇄된 QR 파손) / high(사용자가 겪는 오동작) /
-      medium(특정 조건의 오동작·계약 위반 가능성·**바뀐 동작을 지키는 테스트가 없음**) / low(견고성·유지보수성) /
+      medium(특정 조건의 오동작·계약 위반 가능성·**핵심 불변식을 지키는 테스트가 없음**) / low(견고성·유지보수성·
+      그 밖의 **바뀐 동작을 지키는 테스트가 없음**) /
       nit(취향 — ${incremental ? "**증분 라운드에서는 쓰지 않는다**" : "꼭 필요할 때만"})
     - category: correctness, security, contract, ssot, bundle-size, xss, routing, concurrency, test-gap,
       design, maintainability, performance 등
@@ -1108,6 +1149,8 @@ ${CHECKLIST.map((c, i) => `    ${i + 1}. ${c}`).join("\n")}`
   옛 행은 그대로), **다른 기능과의 상호작용**(A의 변경이 B의 집계를 틀어지게 함), **응답 순서 경쟁**,
   **IME·브라우저 특이 동작**(한글 조합 중 Enter 등). 테스트 게이트가 못 잡는 것들이다.
 - 바뀐 동작을 지키는 테스트가 없으면 그것도 지적이다(test-gap) — 어떤 테스트가 필요한지까지 적는다.
+  test-gap은 **기본 low**다. 빠진 테스트가 핵심 불변식(저장된 데이터를 덮어쓰거나 잃음·인쇄 결과(라벨·QR)가
+  바뀜)을 지키는 것이고 그 근거(어느 줄이 그 불변식을 건드리는지)를 description에 적을 수 있을 때만 medium으로 둔다.
 - **diff와 실린 파일에 실제로 있는 코드만 근거로 삼는다.** 칭찬은 쓰지 않는다.
 - checklist와 findings를 채운 뒤 verdict를 정한다. FAIL·UNKNOWN이 있거나 high 이상 지적이 있으면
   APPROVE를 쓰지 않는다.
@@ -1143,6 +1186,9 @@ ${fileBodies}
 - reason: 판정 근거 한 줄 — **파일의 어느 줄이 근거인지** 짚는다.
 - line: 지적이 가리켜야 할 정확한 줄(1차 판단이 틀렸을 수 있다). 그대로면 null.
 - severity: 전문을 보고 조정해야 하면 적는다. 그대로면 null.
+- test-gap(빠진 테스트) 지적: 아래에 실린 테스트 파일에 그 동작을 지키는 테스트가 이미 있으면 REFUTED다.
+  severity는 기본 low — 핵심 불변식(저장된 데이터를 덮어쓰거나 잃음·인쇄 결과가 바뀜)을 지키는 테스트가 없음이
+  파일 전문으로 확인될 때만 medium 이상으로 둔다.
 - fixOk: 지적에 교체 코드(fix)가 있으면, 그 줄 범위가 정확하고 교체가 문제를 고치며 다른 것을 깨지
   않는지(문법·들여쓰기·같은 범위의 다른 코드 포함) 판정한다. 하나라도 의심스러우면 false. fix가 없으면 null.
 - 근거 없이 CONFIRMED를 주면 사람이 헛수고를 하고, 겁내서 전부 REFUTED로 버리면 리뷰가 빈손이 된다.
@@ -1242,7 +1288,7 @@ export function renderFinding(f) {
   out.push(
     "\n<sub>고쳤으면 push — 다음 라운드가 확인하고 닫습니다. 동의하지 않으면 이 스레드에 이유를 답하세요 — 봇이 코드를 다시 보고 수긍·하향·유지 중 하나로 답합니다. 사람이 resolve한 뒤 `/gemini status`로도 닫힙니다.</sub>",
   );
-  out.push(`\n${FINDING_TAG(fingerprint(f), sevKey(f.severity))}`);
+  out.push(`\n${FINDING_TAG(fingerprint(f), sevKey(f.severity), f.round)}`);
   return out.join("\n");
 }
 

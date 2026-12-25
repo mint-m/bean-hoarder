@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
 import { gitRepo, run } from "./ai-review.mjs";
 import {
   applyVerification,
+  bodyFingerprints,
   botThreads,
   CLOSED_FALLBACK_TAG,
   callSiteBlock,
@@ -25,12 +26,14 @@ import {
   FINDING_TAG,
   fingerprint,
   hasUnrecordedRound,
+  isBlocking,
   isHardQuota,
   isNearDuplicate,
   isNoiseFile,
   lostStatus,
   mergeReviews,
   packDiff,
+  parseStrictRounds,
   partialCount,
   placeFindings,
   REVIEWED_TAG,
@@ -3448,5 +3451,188 @@ describe("#180 라운드 2 지적 — 직전 커밋에만 있던 바깥 파일, 
     const verifies = gemini.prompts.filter((_, i) => gemini.calls[i] === "verify");
     expect(verifies).toHaveLength(1);
     expect(verifies[0]).toContain("outMarker");
+  });
+});
+
+describe("#173 수렴 — 가능성 지적·test-gap 검증 묶음·라운드 상한", () => {
+  const node = (body) => ({
+    id: `T${Math.random()}`,
+    isResolved: false,
+    path: "a.ts",
+    line: 3,
+    comments: { nodes: [{ databaseId: 1, body, author: { login: "github-actions" } }] },
+  });
+  const GAP = {
+    ...HIGH,
+    severity: "medium",
+    category: "test-gap",
+    description: "바뀐 한도 경계를 지키는 테스트가 없다",
+  };
+
+  it("PLAUSIBLE MEDIUM만 열려 있으면 status success — 확인된 지적만 막는다", () => {
+    const t = (severity, verifiedAs) => ({ severity, verifiedAs, closed: false });
+    expect(computeStatus([t("medium", "PLAUSIBLE")]).state).toBe("success");
+    expect(computeStatus([t("medium", "PLAUSIBLE")]).description).toBe("열린 지적 1건 (차단 수준 아님)");
+    expect(computeStatus([t("high", "PLAUSIBLE")]).state).toBe("success");
+    expect(computeStatus([t("medium", "PLAUSIBLE"), t("medium", "CONFIRMED")]).state).toBe("failure");
+    // 검증을 거치지 않은 지적(판정 없음)은 그대로 막는다 — 침묵은 반박이 아니다
+    expect(computeStatus([t("medium", null)]).state).toBe("failure");
+    // 스레드로 못 올린 가능성 지적도 "등록 실패" 머리를 달지 않는다
+    const ok = { state: "success", description: "열린 지적 없음" };
+    expect(lostStatus(ok, [{ severity: "high", verifiedAs: "PLAUSIBLE" }])).toEqual(ok);
+  });
+
+  it("스레드 첫 줄의 검증 배지와 꼬리표의 라운드를 읽는다 — 하향해도 라운드는 남는다", () => {
+    const body = renderFinding({ ...GAP, verifiedAs: "PLAUSIBLE", verifiedWhy: "테스트를 못 봄", round: 4 });
+    expect(body).toContain("sev=medium round=4");
+    const [t] = botThreads([node(body)]);
+    expect(t).toMatchObject({ verifiedAs: "PLAUSIBLE", round: 4, severity: "medium", category: "test-gap" });
+    expect(botThreads([node(renderFinding({ ...HIGH, verifiedAs: "CONFIRMED" }))])[0]).toMatchObject({
+      verifiedAs: "CONFIRMED",
+      round: null, // 라운드 표식 도입 전 지적
+    });
+    // 설명이 배지 문구로 끝나도 첫 줄만 본다
+    const quoted = renderFinding({ ...HIGH, description: "판정 예: · 🤔 가능성" });
+    expect(botThreads([node(quoted)])[0].verifiedAs).toBe(null);
+    const down = regradeFindingBody(body, "low");
+    expect(botThreads([node(down)])[0]).toMatchObject({ severity: "low", round: 4, verifiedAs: "PLAUSIBLE" });
+    // 지문 집계는 라운드가 붙은 표식도 읽는다
+    expect([...bodyFingerprints([body])]).toEqual([fingerprint(GAP)]);
+  });
+
+  it("라운드 상한 뒤에 올라온 지적은 HIGH 이상만 막고, 그 전 지적과 라운드 모르는 지적은 failOn대로 막는다", () => {
+    const t = (severity, round) => ({ severity, round, closed: false });
+    expect(isBlocking(t("medium", 3))).toBe(true);
+    expect(isBlocking(t("medium", 4))).toBe(false);
+    expect(isBlocking(t("high", 4))).toBe(true);
+    expect(isBlocking(t("critical", 9))).toBe(true);
+    expect(isBlocking(t("medium", null))).toBe(true);
+    expect(isBlocking(t("medium", 4), "medium", { strictRounds: 5 })).toBe(true);
+    expect(isBlocking(t("high", 4), "critical")).toBe(false); // failOn이 더 엄격하면 그쪽
+    expect(isBlocking(t("high", 1), "none")).toBe(false);
+    expect(computeStatus([t("medium", 4), t("low", 1)]).state).toBe("success");
+    expect(computeStatus([t("medium", 4), t("medium", 2)]).state).toBe("failure");
+    expect(parseStrictRounds(undefined)).toBe(3);
+    expect(parseStrictRounds("")).toBe(3);
+    expect(parseStrictRounds("5")).toBe(5);
+    expect(parseStrictRounds("0")).toBe(3);
+    expect(parseStrictRounds("2.5")).toBe(3);
+  });
+
+  it("검증이 가능성으로 남긴 MEDIUM 지적은 스레드로 남지만 status를 막지 않는다(재계산도 같다)", async () => {
+    const gh = fakeGitHub();
+    const gemini = fakeGemini({
+      review: [{ summary: "s", findings: [GAP], verdict: "COMMENT" }],
+      verify: [{ checks: [{ index: 0, verdict: "PLAUSIBLE", reason: "테스트 파일이 없어 단정 못 함" }] }],
+    });
+    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "a\nb\n" } });
+    const r = await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+
+    expect(r.status.state).toBe("success");
+    expect(gh.threads).toHaveLength(1);
+    expect(gh.threads[0].comments[0].body).toContain("🤔 가능성");
+    expect(gh.reviews.at(-1).body).toContain("✅ 수렴");
+    const again = await harness({ gh, gemini, repo }).go({
+      EVENT_NAME: "issue_comment",
+      REVIEW_COMMAND: "status",
+    });
+    expect(again.status.state).toBe("success");
+  });
+
+  it("리뷰 프롬프트는 test-gap을 기본 low로, 핵심 불변식의 테스트가 없을 때만 medium으로 둔다", async () => {
+    const gh = fakeGitHub();
+    const gemini = fakeGemini({ review: [{ summary: "s", findings: [], verdict: "APPROVE" }] });
+    await harness({ gh, gemini, repo: fakeRepo({ [SHA1]: {} }) }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "opened",
+    });
+    expect(gemini.prompts[0]).toContain("test-gap은 **기본 low**");
+    expect(gemini.prompts[0]).toContain("인쇄 결과");
+    expect(gemini.prompts[0]).not.toContain(
+      "medium(특정 조건의 오동작·계약 위반 가능성·**바뀐 동작을 지키는",
+    );
+  });
+
+  it("test-gap 지적은 PR이 바꾼 테스트 파일과 함께 검증하고, 테스트가 있으면 검증이 지적을 버린다", async () => {
+    const SRC = "packages/api/src/lib/limit.ts";
+    const TEST = "packages/api/test/limit.test.ts";
+    const E2E = "e2e/limit.spec.ts";
+    const diffOf = (f) => `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -1 +1,2 @@\n a\n+x\n`;
+    const gh = fakeGitHub({ diff: diffOf(SRC) + diffOf(TEST) + diffOf(E2E) });
+    const repo = fakeRepo({
+      [SHA1]: { [SRC]: "a\nx\n", [TEST]: 'a\nit("guardsLimitEdge")\n', [E2E]: 'a\ntest("e2eLimit")\n' },
+    });
+    const gap = { ...GAP, file: SRC, line: 2 };
+    const bug = {
+      ...HIGH,
+      file: SRC,
+      line: 2,
+      category: "correctness",
+      description: "한도를 넘겨도 통과한다",
+    };
+    const gemini = fakeGemini({
+      review: [{ summary: "s", findings: [gap, bug], verdict: "REQUEST_CHANGES" }],
+      verify: [
+        { checks: [{ index: 0, verdict: "CONFIRMED", reason: "2행" }] },
+        { checks: [{ index: 0, verdict: "REFUTED", reason: "limit.test.ts 2행이 경계를 지킨다" }] },
+      ],
+    });
+    const r = await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+
+    const verifies = gemini.prompts.filter((_, i) => gemini.calls[i] === "verify");
+    expect(verifies).toHaveLength(2);
+    const [plain, withTests] = verifies;
+    // 일반 지적의 묶음에는 테스트를 싣지 않는다 — test-gap만 테스트가 근거다
+    expect(plain).toContain("한도를 넘겨도 통과한다");
+    expect(plain).not.toContain("guardsLimitEdge");
+    expect(withTests).toContain(GAP.description);
+    expect(withTests).toContain("guardsLimitEdge");
+    expect(withTests).toContain("e2eLimit");
+    expect(withTests).toContain(`### ${SRC}`);
+    // 테스트가 있다고 판정된 test-gap은 버려지고, 확인된 결함만 스레드로 남는다
+    expect(gh.threads.map((t) => t.comments[0].body.match(/_(.+?)_/)[1])).toEqual(["correctness"]);
+    expect(r.status.state).toBe("failure");
+  });
+
+  it.each([
+    [{}, "success"], // 기본 상한 3 — 4라운드의 MEDIUM은 막지 않는다
+    [{ AI_REVIEW_STRICT_ROUNDS: "5" }, "failure"],
+  ])("라운드 3회 뒤 새 MEDIUM 지적의 status는 상한 설정 %j에서 %s", async (env, state) => {
+    const gh = fakeGitHub();
+    for (let i = 0; i < 3; i++) gh.reviews.push({ body: REVIEWED_TAG(SHA1) });
+    const gemini = fakeGemini({
+      review: [{ summary: "s", findings: [{ ...HIGH, severity: "medium" }], verdict: "COMMENT" }],
+      verify: [{ checks: [{ index: 0, verdict: "CONFIRMED", reason: "11행" }] }],
+    });
+    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "a\nb\n" } });
+    const r = await harness({ gh, gemini, repo, env }).go({
+      EVENT_NAME: "issue_comment",
+      REVIEW_COMMAND: "review",
+    });
+
+    expect(r.status.state).toBe(state);
+    expect(gh.threads[0].comments[0].body).toContain("sev=medium round=4");
+    // 재계산(/gemini status)도 스레드의 라운드로 같은 판정을 낸다
+    const again = await harness({ gh, gemini, repo, env }).go({
+      EVENT_NAME: "issue_comment",
+      REVIEW_COMMAND: "status",
+    });
+    expect(again.status.state).toBe(state);
+  });
+
+  it("라운드 상한 뒤라도 HIGH 지적은 막는다", async () => {
+    const gh = fakeGitHub();
+    for (let i = 0; i < 3; i++) gh.reviews.push({ body: REVIEWED_TAG(SHA1) });
+    const gemini = fakeGemini({
+      review: [{ summary: "s", findings: [HIGH], verdict: "REQUEST_CHANGES" }],
+      verify: [{ checks: [{ index: 0, verdict: "CONFIRMED", reason: "11행" }] }],
+    });
+    const repo = fakeRepo({ [SHA1]: { [HIGH.file]: "a\nb\n" } });
+    const r = await harness({ gh, gemini, repo }).go({
+      EVENT_NAME: "issue_comment",
+      REVIEW_COMMAND: "review",
+    });
+    expect(r.status.state).toBe("failure");
+    expect(gh.threads[0].comments[0].body).toContain("sev=high round=4");
   });
 });

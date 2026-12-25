@@ -19,7 +19,8 @@
 // 나눠 묶음마다 리뷰하고 지적을 모은다. 그런 커밋이 없으면 모델을 부르지 않는다. 못 본 커밋(diff 조회
 // 실패·커밋 하나가 한도 초과)이 하나라도 있으면 error — 결과는 요약 코멘트 한 건에.
 //
-// status가 루프의 손잡이다. 열린 지적 중 AI_REVIEW_FAIL_ON(기본 medium) 이상이 있으면 failure —
+// status가 루프의 손잡이다. 열린 지적 중 AI_REVIEW_FAIL_ON(기본 medium) 이상이 있으면 failure(검증이
+// 가능성으로 남긴 지적, AI_REVIEW_STRICT_ROUNDS(기본 3) 라운드 뒤에 올라온 HIGH 미만 지적은 빼고) —
 // 고치고 push하면 다음 라운드가 닫고, 반박하면 대화로, 사람이 resolve하고 `/gemini status`해도 닫힌다.
 // 순수 로직은 ai-review-lib.mjs에 있고 ai-review.test.mjs가 라운드 전체를 가짜 GitHub로 돌려 본다.
 
@@ -62,6 +63,7 @@ import {
   numbered,
   PROMOTION_TAG,
   packDiff,
+  parseStrictRounds,
   partialCount,
   partialLabel,
   partialStatus,
@@ -203,6 +205,8 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
   const [owner, name] = repoName.split("/");
   const api = `https://api.github.com/repos/${repoName}`;
   const failOn = (env.AI_REVIEW_FAIL_ON || "medium").toLowerCase();
+  // 이 라운드 뒤에 올라온 지적은 HIGH 이상만 status를 막는다(isBlocking) — 워크플로가 넘기지 않으면 기본값
+  const policy = { strictRounds: parseStrictRounds(env.AI_REVIEW_STRICT_ROUNDS) };
   const runUrl = env.GITHUB_RUN_ID
     ? `${env.GITHUB_SERVER_URL || "https://github.com"}/${repoName}/actions/runs/${env.GITHUB_RUN_ID}`
     : undefined;
@@ -312,7 +316,7 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
   // 일부 파일을 못 본 라운드가 찍은 failure는 차단 지적이 풀려도 success가 아니라 error로 두고, 그 error도
   // 지적이 다시 열리면 failure로 고쳐 쓴다
   const refreshStatus = async ({ force = false } = {}) => {
-    let status = computeStatus(await loadThreads(), failOn);
+    let status = computeStatus(await loadThreads(), failOn, policy);
     const prior = force ? null : await currentStatus();
     const cur = prior?.state ?? null;
     const skippedCount = partialCount(prior?.description);
@@ -472,7 +476,18 @@ export async function run({ env, fetch, repo, sleep, log = console.log, warn = c
     };
 
     const base = { env, pr, prNumber, headSha, rules, now, log, warn, repo };
-    const io = { gh, ghJson, post, loadThreads, closeThread, setStatus, refreshStatus, statusAt, failOn };
+    const io = {
+      gh,
+      ghJson,
+      post,
+      loadThreads,
+      closeThread,
+      setStatus,
+      refreshStatus,
+      statusAt,
+      failOn,
+      policy,
+    };
     if (promotion) return await promotionRound({ ...base, ...io, prepare, reviews, history });
     const ready = await prepare();
     if (mode === "discuss") return await discuss({ ...base, ...io, ...ready });
@@ -712,6 +727,9 @@ async function discuss(c) {
   return { mode: "discuss", decision, status, usage: gemini.usage };
 }
 
+/** 올리기 전 지적을 status 계산용 스레드로 — 심각도·검증 판정·올린 라운드만 본다(isBlocking) */
+const asThread = (f) => ({ severity: f.severity, verifiedAs: f.verifiedAs, round: f.round, closed: false });
+
 /** 리뷰 라운드 — 재확인 → 리뷰 → 검증 → 등록 → status */
 async function reviewRound(c) {
   const {
@@ -731,7 +749,7 @@ async function reviewRound(c) {
     post,
     gemini,
   } = c;
-  const { mode, reviews, history, failOn } = c;
+  const { mode, reviews, history, failOn, policy } = c;
   const { promo } = c;
   await c.setStatus(
     "pending",
@@ -1030,7 +1048,20 @@ async function reviewRound(c) {
   let refutedCount = 0;
   // 바깥 파일을 가리킨 지적은 그 파일과 한 묶음으로 검증한다 — 묶음이 갈리면 지적은 바깥 파일 없이 검증되고,
   // 바깥 파일만 실린 묶음은 검증할 지적 없이 모델을 부른다. 못 실은 파일에는 "단정하지 말 것" 안내를 붙인다.
-  const refsOfFinding = new Map(findings.map((f) => [f, refPaths(f.description, f.file, c.has)]));
+  // test-gap 지적은 PR이 바꾼 테스트 파일도 바깥 파일처럼 함께 싣는다 — 지적은 구현 파일에 걸리는데 근거는 테스트에
+  // 있어, 지적 파일만 실으면 검증이 "테스트를 못 봐 단정할 수 없음(가능성)"으로 남긴다(#173)
+  const prTests = [...prFiles].filter((p) => isTestPath(p) && c.has(p));
+  const refsOfFinding = new Map(
+    findings.map((f) => [
+      f,
+      [
+        ...new Set([
+          ...refPaths(f.description, f.file, c.has),
+          ...(isGap(f) ? prTests.filter((p) => p !== f.file) : []),
+        ]),
+      ],
+    ]),
+  );
   const plainFindings = findings.filter((f) => !refsOfFinding.get(f).length);
   const verifyJobs = (plainFindings.length ? c.bodyBatches(plainFindings.map((f) => f.file)) : []).map(
     (batch) => ({ batch, subset: plainFindings.filter((f) => batch.loadedPaths.has(f.file)) }),
@@ -1083,12 +1114,15 @@ async function reviewRound(c) {
   const botBodies = reviews.filter((r) => isBotLogin(r.user?.login)).map((r) => r.body);
   const seen = new Set([...threads.map((t) => t.sig), ...bodyFingerprints(botBodies)]);
   // 이번 라운드 안의 같은 지문도 거른다 — 검증이 줄을 보정해 두 지적이 한 지문이 될 수 있다
-  const fresh = findings.filter((f) => {
-    const sig = fingerprint(f);
-    if (seen.has(sig) || isNearDuplicate(f, open)) return false;
-    seen.add(sig);
-    return true;
-  });
+  // 올린 라운드를 지적에 적는다 — 라운드 상한(policy.strictRounds) 판정이 이것을 읽는다
+  const fresh = findings
+    .filter((f) => {
+      const sig = fingerprint(f);
+      if (seen.has(sig) || isNearDuplicate(f, open)) return false;
+      seen.add(sig);
+      return true;
+    })
+    .map((f) => ({ ...f, round: history.rounds + 1 }));
   const dupCount = findings.length - fresh.length;
   const placed = placeFindings(fresh, lineMap, prFiles);
   log(
@@ -1102,8 +1136,9 @@ async function reviewRound(c) {
     promo ? promo.decorate(s, packed.skipped) : partial ? partialStatus(s, packed.skipped.length) : s;
   // status는 올리기 전에 미리 계산한다 — 본문에 적어야 하므로. 올린 뒤 스레드로 다시 센 값과 같다.
   const projectedBase = computeStatus(
-    [...threads, ...[...placed.inline, ...placed.file].map((f) => ({ severity: f.severity, closed: false }))],
+    [...threads, ...[...placed.inline, ...placed.file].map((f) => asThread(f))],
     failOn,
+    policy,
   );
   // 승격 PR은 못 본 커밋을 finish(promo.decorate)가 센다 — 여기서 덮으면 열린 차단 지적의 failure가 error로 내려간다
   if (unreviewed && !promo) {
@@ -1200,24 +1235,20 @@ async function reviewRound(c) {
   if (lost.length) {
     // 고쳐 쓰는 본문은 실제로 올라간 지적과, 곧 찍힐 status에 맞춘다 — 못 올린 지적을 "스레드로 달았다"고 하지 않게.
     // 일부를 못 본 라운드·승격 PR(지적이 전부 파일 스레드)·비차단 지적의 실패도 마찬가지다.
-    const dropReviewed = blockingCount(lost, failOn) > 0;
+    const dropReviewed = blockingCount(lost, failOn, policy) > 0;
     const lostSet = new Set(lost);
     const postedOnly = { ...placed, file: placed.file.filter((f) => !lostSet.has(f)) };
     const fixedStatus = lostStatus(
       finish(
         computeStatus(
-          [
-            ...threads,
-            ...[...postedOnly.inline, ...postedOnly.file].map((f) => ({
-              severity: f.severity,
-              closed: false,
-            })),
-          ],
+          [...threads, ...[...postedOnly.inline, ...postedOnly.file].map(asThread)],
           failOn,
+          policy,
         ),
       ),
       lost,
       failOn,
+      policy,
     );
     const id = (await postRes.json().catch(() => null))?.id;
     const r = id
@@ -1246,7 +1277,9 @@ async function reviewRound(c) {
   threads = await c.loadThreads();
   // 스레드로 못 올린 차단 지적은 위 집계에서 빠진다 — 그것만으로 success가 되지 않게
   const status =
-    unreviewed && !promo ? projected : lostStatus(finish(computeStatus(threads, failOn)), lost, failOn);
+    unreviewed && !promo
+      ? projected
+      : lostStatus(finish(computeStatus(threads, failOn, policy)), lost, failOn, policy);
   await c.setStatus(status.state, status.description);
   log(
     `✅ 라운드 ${history.rounds + 1} 완료 — status ${status.state}: ${status.description} · ${usageLine(gemini.usage)}`,
@@ -1364,7 +1397,7 @@ async function promotionRound(c) {
     if (env.TRIGGER_COMMENT_ID) {
       await post(`/issues/comments/${env.TRIGGER_COMMENT_ID}/reactions`, { content: "eyes" }).catch(() => {});
     }
-    const status = decorate(computeStatus(await c.loadThreads(), c.failOn));
+    const status = decorate(computeStatus(await c.loadThreads(), c.failOn, c.policy));
     await c.setStatus(status.state, status.description);
     result = { status, skipped: [] };
   }
