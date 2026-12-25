@@ -90,14 +90,17 @@ function RecoveryModal({
 export default function AuthView({
   onSignedIn,
   notice = "",
+  initialUsercode = "",
 }: {
   onSignedIn: (account: Account) => void;
   /** 로그인 화면으로 돌아온 이유 (세션 만료 등) — 비어 있으면 표시하지 않는다 */
   notice?: string;
+  /** 세션이 만료된 계정 — 다시 로그인할 때 유저코드를 또 치지 않게 미리 채운다(#193) */
+  initialUsercode?: string;
 }) {
   const [tab, setTab] = useState<Tab>("login");
   const [status, setStatus] = useState<{ msg: string; ok: boolean }>({ msg: "", ok: true });
-  const [fields, setFields] = useState({ usercode: "", pin: "", invite: "", recovery: "" });
+  const [fields, setFields] = useState({ usercode: initialUsercode, pin: "", invite: "", recovery: "" });
   const [pending, setPending] = useState<{ account: Account; recoveryKey: string } | null>(null);
 
   const set = (k: keyof typeof fields) => (e: React.ChangeEvent<HTMLInputElement>) =>
