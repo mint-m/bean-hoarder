@@ -4,7 +4,7 @@
 // 그 텍스트를 읽는다 — 사용자 입장에서 둘 다 "원두 정보가 있는 것을 붙여넣는" 같은 행동이라
 // 칸을 나눌 이유가 없다. (예전엔 링크 칸과 텍스트 칸이 따로 있었고, 텍스트 칸은 링크가 막혔을 때만
 // 쓰는 우회로라 평소엔 무엇에 쓰는 물건인지 알기 어려웠다.)
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ApiResult } from "../lib/api";
 import type { StatusLine } from "../types";
 import { useConfirm } from "./ConfirmSheet";
@@ -46,8 +46,19 @@ function asUrl(raw: string): string | null {
 export default function IntakeCard(p: Props) {
   const [busy, setBusy] = useState(false);
   const { ask, sheet } = useConfirm();
+  // 확인 시트에 답을 기다리는 중 — 연타·Enter로 다시 들어와 시트를 겹쳐 열지 않는다
+  const asking = useRef(false);
+  // 묻는 중에 이 카드가 사라지면 답은 "취소"로 끝난다 — 그때는 부모 상태줄에 "멈췄습니다"를 찍지 않는다
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
 
   async function run() {
+    if (asking.current) return;
     const raw = p.autofillText.trim();
     if (!raw) {
       p.setStatus({ msg: "상품 페이지 링크나 페이지 내용을 붙여넣어 주세요.", cls: "error" });
@@ -58,17 +69,24 @@ export default function IntakeCard(p: Props) {
     if (url) {
       // 같은 페이지로 이미 등록했는지 **가져오기 전에** 본다 — 중복이면 페이지 fetch도 AI 호출도 헛일이다
       const dupKey = p.findByUrl(url);
-      if (
-        dupKey &&
-        !(await ask({
-          title: "이 상품 페이지로 등록한 원두가 있습니다",
-          body: `기존 원두: ${dupKey}\n다른 로스팅 배치를 새로 등록하는 경우라면 그대로 진행하세요.`,
-          confirmLabel: "계속 가져오기",
-          cancelLabel: "멈추기",
-        }))
-      ) {
-        p.setStatus({ msg: `가져오기를 멈췄습니다 — 기존 ${dupKey}를 덱에서 확인해 보세요.`, cls: "" });
-        return;
+      if (dupKey) {
+        asking.current = true;
+        let ok: boolean;
+        try {
+          ok = await ask({
+            title: "이 상품 페이지로 등록한 원두가 있습니다",
+            body: `기존 원두: ${dupKey}\n다른 로스팅 배치를 새로 등록하는 경우라면 그대로 진행하세요.`,
+            confirmLabel: "계속 가져오기",
+            cancelLabel: "멈추기",
+          });
+        } finally {
+          asking.current = false;
+        }
+        if (!mounted.current) return;
+        if (!ok) {
+          p.setStatus({ msg: `가져오기를 멈췄습니다 — 기존 ${dupKey}를 덱에서 확인해 보세요.`, cls: "" });
+          return;
+        }
       }
 
       setBusy(true);

@@ -6,7 +6,7 @@
 // 화면의 동작이 뒤늦게 이어지지 않는다. 모양은 theme.css의 .confirm-*로, 덱(src/lib/confirm-sheet.ts)과
 // 같은 클래스를 쓴다. 접근성: role="dialog"·aria-modal, 열 때 주 동작(되돌릴 수 없으면 취소)에 포커스,
 // Tab은 시트 안에서만 돌고, Esc·배경 누름은 취소, 닫으면 포커스를 연 버튼으로 돌려준다.
-import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 
 export interface ConfirmOptions {
   title: string;
@@ -20,6 +20,8 @@ export interface ConfirmOptions {
 }
 
 interface Pending extends ConfirmOptions {
+  /** 물음마다 새 번호 — 같은 제목으로 다시 물어도 시트를 새로 그려 처음 포커스를 다시 잡는다 */
+  id: number;
   resolve: (ok: boolean) => void;
   opener: HTMLElement | null;
 }
@@ -32,6 +34,7 @@ export function useConfirm(): {
 } {
   const [pending, setPending] = useState<Pending | null>(null);
   const pendingRef = useRef<Pending | null>(null);
+  const seqRef = useRef(0);
 
   const settle = useCallback((ok: boolean) => {
     const p = pendingRef.current;
@@ -43,11 +46,14 @@ export function useConfirm(): {
   }, []);
 
   const ask = useCallback((o: ConfirmOptions) => {
-    // 앞의 물음이 아직 열려 있으면 취소로 닫는다 — 답 없는 약속이 남지 않게
-    pendingRef.current?.resolve(false);
+    // 앞의 물음이 아직 열려 있으면 취소로 닫는다 — 답 없는 약속이 남지 않게. 포커스를 돌려줄 곳은 앞 물음의
+    // 것을 잇는다 — 지금 포커스는 곧 사라질 앞 시트 안의 버튼이다.
+    const prev = pendingRef.current;
+    prev?.resolve(false);
     return new Promise<boolean>((resolve) => {
-      const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      const p = { ...o, resolve, opener };
+      const opener =
+        prev?.opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+      const p = { ...o, id: ++seqRef.current, resolve, opener };
       pendingRef.current = p;
       setPending(p);
     });
@@ -64,7 +70,7 @@ export function useConfirm(): {
 
   const cancel = useCallback(() => settle(false), [settle]);
 
-  return { ask, cancel, sheet: pending ? <Sheet key={pending.title} p={pending} settle={settle} /> : null };
+  return { ask, cancel, sheet: pending ? <Sheet key={pending.id} p={pending} settle={settle} /> : null };
 }
 
 function Sheet({ p, settle }: { p: Pending; settle: (ok: boolean) => void }) {
@@ -77,25 +83,32 @@ function Sheet({ p, settle }: { p: Pending; settle: (ok: boolean) => void }) {
     (p.danger ? cancelRef : okRef).current?.focus();
   }, [p.danger]);
 
-  function onKeyDown(e: KeyboardEvent) {
-    // 위로 올려 보내지 않는다 — 설정 서랍의 Esc(서랍 닫기)까지 함께 돌면 묻던 서랍이 사라진다
-    e.stopPropagation();
-    if (e.key === "Escape") {
+  // 키는 document 캡처 단계에서 받는다 — 제목·설명을 눌러 포커스가 body로 빠져도 Esc·Tab이 시트에 닿아야 하고,
+  // 설정 서랍의 Esc(document 버블 단계, 서랍 닫기)까지 함께 돌면 묻던 서랍이 사라진다.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        settle(false);
+        return;
+      }
+      if (e.key !== "Tab") return;
+      // 포커스를 시트 안에 가둔다 — 뒤의 화면으로 빠져나가면 aria-modal이 거짓말이 된다
+      const list = [...(panelRef.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+      const i = list.indexOf(document.activeElement as HTMLButtonElement);
+      const next = e.shiftKey ? (i <= 0 ? list.length - 1 : i - 1) : i === list.length - 1 ? 0 : i + 1;
       e.preventDefault();
-      settle(false);
-      return;
+      list[next]?.focus();
     }
-    if (e.key !== "Tab") return;
-    const list = [...(panelRef.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
-    const i = list.indexOf(document.activeElement as HTMLButtonElement);
-    const next = e.shiftKey ? (i <= 0 ? list.length - 1 : i - 1) : i === list.length - 1 ? 0 : i + 1;
-    e.preventDefault();
-    list[next]?.focus();
-  }
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [settle]);
 
   return (
     // 배경막은 마우스 전용 닫기 수단이다 — 키보드는 Esc와 취소 버튼으로 같은 일을 한다
     // biome-ignore lint/a11y/noStaticElementInteractions: 배경 누름 = 취소 (키보드는 시트 안의 Esc·취소)
+    // biome-ignore lint/a11y/useKeyWithClickEvents: 키보드는 document 캡처 리스너(위 useEffect)가 받는다
     <div
       className="confirm-backdrop"
       onClick={(e) => {
@@ -103,7 +116,6 @@ function Sheet({ p, settle }: { p: Pending; settle: (ok: boolean) => void }) {
       }}
       // 설정 서랍은 바깥 mousedown에 닫힌다 — 시트를 누른 것이 서랍 바깥 누름으로 읽히지 않게 끊는다
       onMouseDown={(e) => e.stopPropagation()}
-      onKeyDown={onKeyDown}
     >
       <div
         ref={panelRef}

@@ -25,8 +25,11 @@ export interface ConfirmSheetOptions {
 }
 
 let seq = 0;
+/** 열려 있는 시트를 취소로 닫는다 — 시트는 한 번에 하나만 */
+let closeActive: (() => void) | null = null;
 
 export function confirmSheet(opts: ConfirmSheetOptions): Promise<string | null> {
+  closeActive?.();
   return new Promise((resolve) => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const id = `confirm-sheet-${++seq}`;
@@ -74,7 +77,7 @@ export function confirmSheet(opts: ConfirmSheetOptions): Promise<string | null> 
       if (e.key === "Escape") {
         // 캡처 단계에서 끊는다 — 덱의 Escape(카드 메뉴 닫기)까지 함께 돌지 않게
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         close(null);
         return;
       }
@@ -91,6 +94,7 @@ export function confirmSheet(opts: ConfirmSheetOptions): Promise<string | null> 
     function close(result: string | null) {
       if (closed) return;
       closed = true;
+      closeActive = null;
       document.removeEventListener("keydown", onKey, true);
       backdrop.remove();
       const target = opts.returnFocus ? opts.returnFocus() : opener;
@@ -102,6 +106,7 @@ export function confirmSheet(opts: ConfirmSheetOptions): Promise<string | null> 
       if (e.target === backdrop) close(null);
     });
     document.addEventListener("keydown", onKey, true);
+    closeActive = () => close(null);
     document.body.append(backdrop);
     (buttons.get(opts.focus ?? opts.actions[0]?.id ?? "cancel") ?? buttons.get("cancel"))?.focus();
   });
@@ -118,9 +123,17 @@ export function showToast(msg: string, ms = 5000): void {
     toastNode.setAttribute("role", "alert");
     document.body.append(toastNode);
   }
-  // 보이게 한 뒤 글을 바꾼다 — 숨김(visibility: hidden) 상태에서 바뀐 글은 스크린리더가 읽지 않는다
-  toastNode.classList.add("show");
-  toastNode.textContent = msg;
+  // 보이게 하고 비운 뒤 다음 프레임에 글을 넣는다 — 숨김(visibility: hidden) 상태에서 바뀐 글이나, 붙인 틱에 채운
+  // 글, 같은 문구의 반복은 스크린리더가 읽지 않는다
+  const node = toastNode;
+  node.classList.add("show");
+  node.textContent = "";
+  requestAnimationFrame(() => {
+    node.textContent = msg;
+  });
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastNode?.classList.remove("show"), ms);
+  toastTimer = setTimeout(() => {
+    node.classList.remove("show");
+    node.textContent = "";
+  }, ms);
 }

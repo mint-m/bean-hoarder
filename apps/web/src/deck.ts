@@ -112,9 +112,10 @@ function cardMenu(key: string): HTMLElement | null {
   return el("deck").querySelector<HTMLElement>(`.wcard[data-key="${CSS.escape(key)}"] .wcard-menu`);
 }
 
-async function toggleArchive(key: string): Promise<void> {
+/** 숨기기 토글 — 성공하면 true */
+async function toggleArchive(key: string): Promise<boolean> {
   const bean = allBeans.find((b) => b.KEY === key);
-  if (!bean) return;
+  if (!bean) return false;
   const nextArchived = !bean.ARCHIVED;
   const { body } = await apiCall(`/api/bean/${key}/archive`, {
     method: "PATCH",
@@ -123,9 +124,10 @@ async function toggleArchive(key: string): Promise<void> {
   if (body?.ok) {
     bean.ARCHIVED = nextArchived;
     applyFilter();
-  } else {
-    showToast(body?.error || "처리하지 못했습니다.");
+    return true;
   }
+  showToast(body?.error || "처리하지 못했습니다.");
+  return false;
 }
 
 // 삭제는 되돌릴 수 없고 인쇄된 라벨의 QR까지 죽인다. 라벨을 이미 붙였다면 대개 숨기기(덱 맨 아래로 접기,
@@ -150,8 +152,9 @@ async function deleteBeanFromDeck(key: string): Promise<void> {
     returnFocus: () => cardMenu(key),
   });
   if (choice === "archive") {
-    await toggleArchive(key);
-    cardMenu(key)?.focus(); // 다시 그려진 카드로 포커스를 옮긴다
+    // 다시 그리면 포커스가 있던 메뉴 버튼이 사라져 body로 떨어진다 — 그때만 다시 그려진 카드로 옮긴다.
+    // 요청을 기다리는 동안 사용자가 검색칸 등으로 옮겼다면 빼앗지 않는다.
+    if ((await toggleArchive(key)) && document.activeElement === document.body) cardMenu(key)?.focus();
     return;
   }
   if (choice !== "delete") return;

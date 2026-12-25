@@ -201,7 +201,8 @@ export default function Workspace({
   const restoreSyncPending = useRef(false);
   const applyRestoreList = useRef<(list: BeanPublicRow[] | null) => void>(() => {});
   const openSeq = useRef(0); // 처음부터·다른 원두 열기마다 오른다 — 늦게 온 저장 응답이 지금 화면의 것인지 가린다
-  const { ask, sheet: confirmSheet } = useConfirm();
+  const { ask, cancel: cancelConfirm, sheet: confirmSheet } = useConfirm();
+  const askingRef = useRef(false); // 저장 전 확인 시트에 답을 기다리는 중
   function isDirty(): boolean {
     const saved = savedFormRef.current;
     return (Object.keys(saved) as FormKey[]).some((k) => formRef.current[k] !== saved[k]);
@@ -642,6 +643,7 @@ export default function Workspace({
   // ── 저장 / 초기화 / 편집 / 삭제 ─────────────────────────────
   async function save() {
     if (savingRef.current) return; // 이미 보낸 저장의 응답을 기다리는 중이다 — 검사·확인 창도 다시 띄우지 않는다
+    if (askingRef.current) return; // 확인 시트에 답을 기다리는 중이다 — 연타로 시트를 다시 열지 않는다
     const missing: string[] = [];
     let firstMissing: FormKey | null = null;
     const need = (filled: string, key: FormKey, label: string) => {
@@ -672,55 +674,79 @@ export default function Workspace({
       setStatus({ msg: RESTORING_MSG, cls: "error" });
       return;
     }
-    // 확인 시트에 답하는 동안 다른 원두로 넘어갔다면 그 답으로 지금 화면을 저장하지 않는다
+    // 확인 시트는 confirm()과 달리 JS를 멈추지 않는다 — 답을 기다리는 동안에도 응답이 도착하고 화면이 바뀔 수
+    // 있다. 그래서 묻는 동안엔 다시 들어오지 않고, 답을 받으면 그사이 바뀐 것이 없는지 다시 본다.
+    // 다른 원두로 넘어갔다면(openSeq) 그 답으로는 아무것도 하지 않는다 — 취소 문구도 새 화면에 찍지 않는다.
     const askedSeq = openSeq.current;
+    const askSave = async (o: Parameters<typeof ask>[0]) => {
+      askingRef.current = true;
+      try {
+        return await ask(o);
+      } finally {
+        askingRef.current = false;
+      }
+    };
+    // 수정 저장을 지금 보내면 안 되는 이유 — 묻기 전에도, 답을 받은 뒤에도 같은 기준으로 본다
+    const editBlocked = (): string | null => {
+      if (mode !== "edit") return null;
+      // 복원한 값이 아직 화면에 오지 않았다 — 지금 저장하면 복원 전 폼으로 방금 복원한 값을 덮어쓴다
+      if (restoreLocked()) return SYNCING_MSG;
+      // 목록에 없는 원두는 저장할 곳이 없다 — 지워진 KEY로 보내지 않는다
+      if (staleRef.current === "missing") return staleMsg();
+      return null;
+    };
     if (mode === "new") {
       const dup = findDuplicate(beans || [], row);
-      if (
-        dup &&
-        !(await ask({
+      if (dup) {
+        const ok = await askSave({
           title: "이미 같은 원두가 등록돼 있습니다",
           body:
             `${dup.KEY} 와 산지·지역·농장·생산자·랏·품종·가공방식·로스팅일 등이 모두 같습니다.\n` +
             "같은 원두는 기존 KEY의 라벨을 다시 뽑으세요.",
           confirmLabel: "그래도 새로 등록",
           cancelLabel: "등록 취소",
-        }))
-      ) {
-        setStatus({
-          msg: `등록을 취소했습니다 — 기존 ${dup.KEY}는 덱의 카드 메뉴에서 다시 인쇄할 수 있습니다.`,
-          cls: "",
         });
-        return;
+        if (openSeq.current !== askedSeq) return;
+        if (!ok) {
+          setStatus({
+            msg: `등록을 취소했습니다 — 기존 ${dup.KEY}는 덱의 카드 메뉴에서 다시 인쇄할 수 있습니다.`,
+            cls: "",
+          });
+          return;
+        }
       }
     }
-    // 복원한 값이 아직 화면에 오지 않았다 — 지금 저장하면 복원 전 폼으로 방금 복원한 값을 덮어쓴다
-    if (mode === "edit" && restoreLocked()) {
-      setStatus({ msg: SYNCING_MSG, cls: "error" });
-      return;
-    }
-    // 목록에 없는 원두는 저장할 곳이 없다 — 지워진 KEY로 보내지 않는다
-    if (mode === "edit" && staleRef.current === "missing") {
-      setStatus({ msg: staleMsg(), cls: "error" });
+    const blocked = editBlocked();
+    if (blocked) {
+      setStatus({ msg: blocked, cls: "error" });
       return;
     }
     // 복원 뒤 다시 읽지 못했다면 이 폼은 복원 전 값일 수 있다 — 저장은 방금 복원한 서버 값을 덮어쓴다
-    if (
-      mode === "edit" &&
-      staleRef.current &&
-      !(await ask({
+    if (mode === "edit" && staleRef.current) {
+      const ok = await askSave({
         title: "복원한 값을 덮어쓸까요?",
         body:
           "복원 뒤 원두를 다시 읽지 못해, 이 화면이 복원 전 값일 수 있습니다.\n" +
           "지금 저장하면 방금 복원한 값을 이 화면의 값으로 덮어씁니다.",
         confirmLabel: "덮어쓰고 저장",
         danger: true,
-      }))
-    ) {
-      setStatus({ msg: STALE_MSG, cls: "error" });
+      });
+      if (openSeq.current !== askedSeq) return;
+      if (!ok) {
+        setStatus({ msg: STALE_MSG, cls: "error" });
+        return;
+      }
+      const after = editBlocked();
+      if (after) {
+        setStatus({ msg: after, cls: "error" });
+        return;
+      }
+    }
+    // 묻는 동안 폼이 바뀌었다(복원 맞추기 등) — 물어본 값이 아니니 보내지 않는다
+    if (formRef.current !== form) {
+      setStatus({ msg: "확인하는 동안 화면의 값이 바뀌었습니다 — 다시 눌러 주세요.", cls: "error" });
       return;
     }
-    if (openSeq.current !== askedSeq) return;
     const payload: Record<string, string> = { ...row, YEAR: YY };
     delete payload.KEY;
     const wasEdit = mode === "edit";
@@ -781,6 +807,7 @@ export default function Workspace({
 
   function startNew() {
     openSeq.current++;
+    cancelConfirm(); // 앞 원두에 대해 묻던 시트를 닫는다 — 그 답은 openSeq가 버린다
     const next = emptyForm();
     setForm(next);
     savedFormRef.current = next;
@@ -855,6 +882,7 @@ export default function Workspace({
     const g = (k: string) => String(b[k] || "");
     const { next, retyped } = rowToForm(b);
     openSeq.current++;
+    cancelConfirm();
     setForm(next);
     savedFormRef.current = next;
     setStale(false);

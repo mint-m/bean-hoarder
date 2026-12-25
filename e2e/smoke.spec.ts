@@ -1207,6 +1207,8 @@ test("랩: 복원 확인 시트에서 취소하거나 Esc를 누르면 복원하
 
   await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
   await expect(sheet).toBeVisible();
+  // 제목을 눌러 포커스가 버튼에서 빠져도 Esc는 시트만 닫는다 — 뒤의 서랍까지 닫히면 묻던 자리를 잃는다
+  await sheet.getByRole("heading").click();
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
   await expect(drawer).toBeVisible();

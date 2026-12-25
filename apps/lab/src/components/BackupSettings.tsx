@@ -47,13 +47,14 @@ export default function BackupSettings({
   const fileRef = useRef<HTMLInputElement>(null);
   // busy는 다음 렌더에야 바뀐다 — 같은 틱에 두 번 눌리거나 파일 선택과 내려받기가 겹쳐도 하나만 돌게 ref로 잠근다
   const running = useRef(false);
-  // 파일을 읽는 동안 "백업 복원" 버튼이 잠겨 포커스를 잃는다 — 확인 시트를 닫고 잠금이 풀리면 그 버튼으로 돌려준다
+  // 파일을 읽는 동안 "백업 복원" 버튼이 잠겨 포커스를 잃는다 — 확인 시트에서 취소하면 잠금이 풀린 뒤 그 버튼으로
+  // 돌려준다. 그사이 사용자가 다른 곳으로 포커스를 옮겼다면(body가 아니면) 빼앗지 않는다.
   const restoreBtn = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
   useEffect(() => {
     if (busy || !refocus.current) return;
     refocus.current = false;
-    restoreBtn.current?.focus();
+    if (!document.activeElement || document.activeElement === document.body) restoreBtn.current?.focus();
   }, [busy]);
 
   async function locked(task: () => Promise<void>) {
@@ -101,13 +102,13 @@ export default function BackupSettings({
         setStatus({ msg: SAVING_MSG, cls: "error" });
         return;
       }
-      refocus.current = true;
       const ok = await ask({
         title: "백업으로 복원할까요?",
         body: "백업 CSV의 내용으로 복원합니다. 같은 KEY가 이미 있으면 백업 내용으로 덮어씁니다.",
         confirmLabel: "복원",
         danger: true,
       });
+      refocus.current = !ok;
       // 묻는 동안 로그아웃·계정 전환이 있었다 — 이전 계정 토큰으로 보내지 않는다
       if (!ok || !isAlive()) return;
       await restore(text);
