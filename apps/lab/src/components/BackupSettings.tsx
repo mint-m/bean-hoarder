@@ -108,9 +108,12 @@ export default function BackupSettings({
         confirmLabel: "복원",
         danger: true,
       });
-      refocus.current = !ok;
-      // 묻는 동안 로그아웃·계정 전환이 있었다 — 이전 계정 토큰으로 보내지 않는다
-      if (!ok || !isAlive()) return;
+      // 묻는 동안 로그아웃·계정 전환이 있었다 — 이전 계정 토큰으로 보내지 않고, 포커스도 돌려주지 않는다
+      if (!isAlive()) return;
+      if (!ok) {
+        refocus.current = true;
+        return;
+      }
       await restore(text);
     });
   }

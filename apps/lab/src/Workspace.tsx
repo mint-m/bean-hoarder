@@ -733,7 +733,8 @@ export default function Workspace({
       });
       if (openSeq.current !== askedSeq) return;
       if (!ok) {
-        setStatus({ msg: STALE_MSG, cls: "error" });
+        // 묻는 동안 다시 읽기가 상태를 바꿨다면(목록에 없음·다시 읽음) 그쪽이 띄운 문구를 덮지 않는다
+        if (staleRef.current === "reread") setStatus({ msg: STALE_MSG, cls: "error" });
         return;
       }
       const after = editBlocked();

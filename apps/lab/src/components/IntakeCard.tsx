@@ -50,12 +50,12 @@ export default function IntakeCard(p: Props) {
   const asking = useRef(false);
   // 묻는 중에 이 카드가 사라지면 답은 "취소"로 끝난다 — 그때는 부모 상태줄에 "멈췄습니다"를 찍지 않는다
   const mounted = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true; // StrictMode의 setup → cleanup → setup 뒤에도 마운트로 남게
+    return () => {
       mounted.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
 
   async function run() {
     if (asking.current) return;

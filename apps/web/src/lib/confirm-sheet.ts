@@ -114,6 +114,7 @@ export function confirmSheet(opts: ConfirmSheetOptions): Promise<string | null> 
 
 let toastNode: HTMLDivElement | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
+let toastRaf = 0; // 글을 넣을 다음 프레임 — 새 토스트·숨김이 앞 것을 취소한다(백그라운드 탭에선 rAF가 늦게 돈다)
 
 /** 오류를 화면 아래 토스트로 잠깐 보인다 — alert()처럼 화면을 막지 않고, 스크린리더엔 바로 읽힌다 */
 export function showToast(msg: string, ms = 5000): void {
@@ -128,11 +129,15 @@ export function showToast(msg: string, ms = 5000): void {
   const node = toastNode;
   node.classList.add("show");
   node.textContent = "";
-  requestAnimationFrame(() => {
+  cancelAnimationFrame(toastRaf);
+  toastRaf = requestAnimationFrame(() => {
+    toastRaf = 0;
     node.textContent = msg;
   });
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
+    cancelAnimationFrame(toastRaf);
+    toastRaf = 0;
     node.classList.remove("show");
     node.textContent = "";
   }, ms);
