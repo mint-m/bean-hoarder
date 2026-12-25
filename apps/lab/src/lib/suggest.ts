@@ -145,19 +145,21 @@ export function packageDateChips(): { label: string; value: string }[] {
 
 /** 자주 쓰는 플레이버 중 아직 고르지 않은 것 — 이미 담은 노트를 다시 권하면 눌러도 아무 일이 없는 칩이 된다 */
 export function unpickedNotes(options: readonly string[], current: string): string[] {
-  // 옛 원두의 한글 표기(자스민)·다른 구분자도 collectMyNotes와 같은 기준(parseNotes·canonicalNote)으로 맞춰 견준다
-  const picked = new Set(parseNotes(current).map((s) => canonicalNote(s).toLowerCase()));
-  return options.filter((o) => !picked.has(canonicalNote(o).toLowerCase()));
+  const picked = pickedNoteKeys(current);
+  return options.filter((o) => !picked.has(noteKey(o)));
 }
 
-/** 콤마 목록에 항목을 덧붙인다 — 이미 있으면 그대로 둔다(중복 방지). */
+/**
+ * 같은 노트인지 견주는 열쇠 — 옛 원두의 한글 표기(자스민)도 어휘 영문(Jasmine)과 같게 본다.
+ * collectMyNotes와 같은 기준(parseNotes·canonicalNote)이다. 저장 형식의 구분자는 콤마뿐이다(parseNotes).
+ */
+const noteKey = (n: string): string => canonicalNote(n).toLowerCase();
+const pickedNoteKeys = (current: string): Set<string> => new Set(parseNotes(current).map(noteKey));
+
+/** 콤마 목록에 항목을 덧붙인다 — 이미 있으면(한글 표기로 있어도) 그대로 둔다(중복 방지). */
 export function appendNote(current: string, note: string): string {
-  const segs = current
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (segs.some((s) => s.toLowerCase() === note.toLowerCase())) return current;
-  return [...segs, note].join(", ");
+  if (pickedNoteKeys(current).has(noteKey(note))) return current;
+  return [...parseNotes(current), note].join(", ");
 }
 
 // ── 칩 줄 접기·정렬 ───────────────────────────────────────────
