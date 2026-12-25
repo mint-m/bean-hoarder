@@ -25,6 +25,12 @@ const FINDING_TAIL_RE = /<!-- ai-finding:([0-9a-f]{12})(?: sev=([a-z]+))?(?: rou
 export const REVIEWED_TAG = (sha) => `<!-- ai-reviewed:${sha} -->`;
 // 표식은 본문 맨 끝에 붙는다 — 끝에 고정해, 요약·답글이 인용한 표식을 진짜로 읽지 않게
 const REVIEWED_TAG_RE = /<!-- ai-reviewed:([0-9a-f]{40}) -->\s*$/;
+/**
+ * 소스 변경이 없어 모델을 부르지 않은 라운드(merge·rebase·lockfile·생성 문서만) — 검토 표식 바로 앞에 붙는다.
+ * 증분 커서는 옮기되 라운드 수에는 세지 않는다: 세면 그런 push 몇 번이 라운드 상한(strictRounds)을 소진한다.
+ */
+export const NOOP_ROUND_TAG = "<!-- ai-review-noop -->";
+const NOOP_ROUND_RE = /<!-- ai-review-noop -->\s*<!-- ai-reviewed:[0-9a-f]{40} -->\s*$/;
 /** 봇이 "고쳐졌다"고 확인한 답글 — 기록용이다. 닫혔는지는 GitHub의 resolve 상태가 정한다. */
 export const FIXED_TAG = (sha) => `<!-- ai-fixed:${sha} -->`;
 /** 봇이 작성자의 반박에 수긍한 답글 — 기록용 */
@@ -359,7 +365,7 @@ export function decideMode({ eventName, action, command, lastReviewedSha, headSh
   return "full";
 }
 
-/** 봇 리뷰 본문들에서 가장 최근 라운드가 검토한 커밋과 지금까지의 라운드 수 */
+/** 봇 리뷰 본문들에서 가장 최근 라운드가 검토한 커밋과 지금까지의 라운드 수(리뷰를 건너뛴 라운드는 빼고) */
 export function roundHistory(reviews) {
   let last = null;
   let rounds = 0;
@@ -367,7 +373,7 @@ export function roundHistory(reviews) {
     if (!isBotLogin(r.user?.login)) continue; // 남이 남긴 표식으로 라운드를 건너뛰게 하지 않는다
     const m = String(r.body || "").match(REVIEWED_TAG_RE);
     if (!m) continue;
-    rounds += 1;
+    if (!NOOP_ROUND_RE.test(String(r.body))) rounds += 1;
     last = m[1]; // reviews API는 오래된 것부터 준다
   }
   return { lastReviewedSha: last, rounds };
@@ -526,7 +532,7 @@ export function computeStatus(threads, failOn = "medium", policy = {}) {
   if (blocking.length) {
     return {
       state: "failure",
-      description: `열린 지적 ${open.length}건 — ${failOn.toUpperCase()} 이상 ${blocking.length}건. 고치고 push하거나, 틀린 지적이면 resolve 후 /gemini status`,
+      description: `열린 지적 ${open.length}건 — 차단 ${blocking.length}건(${failOn.toUpperCase()} 이상·가능성 제외). 고치고 push하거나, 틀린 지적이면 resolve 후 /gemini status`,
     };
   }
   return {
@@ -767,15 +773,13 @@ export function discussTarget(threads, commentId, maxReplies = MAX_BOT_REPLIES) 
 export function regradeFindingBody(body, newSev) {
   const sev = sevKey(newSev);
   // 배지는 첫 줄, 꼬리표는 마지막 것 — 본문이 표식을 인용해도 엉뚱한 곳을 고치지 않게
-  const tags = [
-    ...String(body).matchAll(/<!-- ai-finding:([0-9a-f]{12})(?: sev=[a-z]+)?(?: round=(\d+))? -->/g),
-  ];
+  const tags = [...String(body).matchAll(FINDING_TAG_RE)];
   const last = tags.at(-1);
   const out = String(body).replace(/\*\*(?:🔴|🟠|🟡|🔵|⚪|⚫) [^*]+\*\*/, `**${SEV_LABEL[sev]}**`);
   if (!last) return out;
   const at = out.lastIndexOf(last[0]);
   // 올린 라운드는 그대로 둔다 — 하향이 라운드 상한 판정을 바꾸지 않게
-  return `${out.slice(0, at)}${FINDING_TAG(last[1], sev, last[2])}${out.slice(at + last[0].length)}`;
+  return `${out.slice(0, at)}${FINDING_TAG(last[1], sev, last[3])}${out.slice(at + last[0].length)}`;
 }
 
 // ── 모델 선택 ────────────────────────────────────────────────────
@@ -1188,7 +1192,8 @@ ${fileBodies}
 - severity: 전문을 보고 조정해야 하면 적는다. 그대로면 null.
 - test-gap(빠진 테스트) 지적: 아래에 실린 테스트 파일에 그 동작을 지키는 테스트가 이미 있으면 REFUTED다.
   severity는 기본 low — 핵심 불변식(저장된 데이터를 덮어쓰거나 잃음·인쇄 결과가 바뀜)을 지키는 테스트가 없음이
-  파일 전문으로 확인될 때만 medium 이상으로 둔다.
+  파일 전문으로 확인될 때만 medium 이상으로 둔다. 이 PR이 바꾼 테스트 파일만 실리므로, 테스트가 실리지 않았거나
+  바뀌지 않은 기존 테스트에 있을 수 있어 누락을 단정할 수 없으면 CONFIRMED가 아니라 PLAUSIBLE이다.
 - fixOk: 지적에 교체 코드(fix)가 있으면, 그 줄 범위가 정확하고 교체가 문제를 고치며 다른 것을 깨지
   않는지(문법·들여쓰기·같은 범위의 다른 코드 포함) 판정한다. 하나라도 의심스러우면 false. fix가 없으면 null.
 - 근거 없이 CONFIRMED를 주면 사람이 헛수고를 하고, 겁내서 전부 REFUTED로 버리면 리뷰가 빈손이 된다.
@@ -1341,6 +1346,7 @@ export function renderBody({
   headSha,
   now,
   usage,
+  noop = false,
 }) {
   const findings = [...placed.inline, ...placed.file, ...placed.body];
   const out = [
@@ -1408,6 +1414,6 @@ export function renderBody({
     out.push(`> ⚠️ 1순위 \`${intendedModel}\`이 끝내 열리지 않아 아래 세대가 검토했습니다.`);
   }
   // 실제로 보지 못한 커밋에는 검토 표식을 남기지 않는다 — 남기면 다음 push가 증분만 보고 영영 건너뛴다
-  if (reviewed) out.push(REVIEWED_TAG(headSha));
+  if (reviewed) out.push(...(noop ? [NOOP_ROUND_TAG] : []), REVIEWED_TAG(headSha));
   return out.join("\n");
 }

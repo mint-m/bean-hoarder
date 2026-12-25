@@ -1050,7 +1050,10 @@ async function reviewRound(c) {
   // 바깥 파일만 실린 묶음은 검증할 지적 없이 모델을 부른다. 못 실은 파일에는 "단정하지 말 것" 안내를 붙인다.
   // test-gap 지적은 PR이 바꾼 테스트 파일도 바깥 파일처럼 함께 싣는다 — 지적은 구현 파일에 걸리는데 근거는 테스트에
   // 있어, 지적 파일만 실으면 검증이 "테스트를 못 봐 단정할 수 없음(가능성)"으로 남긴다(#173)
-  const prTests = [...prFiles].filter((p) => isTestPath(p) && c.has(p));
+  // 이번에 바뀐 테스트를 앞에 — 앞 라운드에 바뀐 큰 테스트가 예산을 채워 이번 push의 테스트가 밀리지 않게
+  const prTests = [...prFiles]
+    .filter((p) => isTestPath(p) && c.has(p))
+    .sort((a, b) => Number(deltaFiles.has(b)) - Number(deltaFiles.has(a)));
   const refsOfFinding = new Map(
     findings.map((f) => [
       f,
@@ -1066,14 +1069,17 @@ async function reviewRound(c) {
   const verifyJobs = (plainFindings.length ? c.bodyBatches(plainFindings.map((f) => f.file)) : []).map(
     (batch) => ({ batch, subset: plainFindings.filter((f) => batch.loadedPaths.has(f.file)) }),
   );
-  // 바깥 파일 지적은 다 실리면 한 번에 묻고(재확인의 refTargets와 같다), 넘칠 때만 지적별로 나눈다
+  // 바깥 파일 지적은 다 실리면 한 번에 묻고(재확인의 refTargets와 같다), 넘칠 때만 지적별로 나눈다.
+  // test-gap과 그 밖의 바깥 파일 지적은 따로 묶는다 — 섞으면 바깥 파일 지적에도 테스트가 실리고, 큰 테스트 하나가
+  // 두 무리를 함께 지적별 호출로 쪼갠다(재확인의 gapTargets·refTargets와 같다)
   const refFindings = findings.filter((x) => refsOfFinding.get(x).length);
-  if (refFindings.length) {
-    const paths = [...new Set(refFindings.flatMap((f) => [f.file, ...refsOfFinding.get(f)]))];
+  for (const pool of [refFindings.filter(isGap), refFindings.filter((f) => !isGap(f))]) {
+    if (!pool.length) continue;
+    const paths = [...new Set(pool.flatMap((f) => [f.file, ...refsOfFinding.get(f)]))];
     const all = loadBodies(paths, MAX_FULL_CONTEXT_CHARS, { notes: false });
-    if (paths.every((p) => all.loadedPaths.has(p))) verifyJobs.push({ batch: all, subset: refFindings });
+    if (paths.every((p) => all.loadedPaths.has(p))) verifyJobs.push({ batch: all, subset: pool });
     else
-      for (const f of refFindings) {
+      for (const f of pool) {
         const batch = loadBodies([f.file, ...refsOfFinding.get(f)], MAX_FULL_CONTEXT_CHARS);
         if (batch.loadedPaths.has(f.file)) verifyJobs.push({ batch, subset: [f] });
       }
@@ -1149,6 +1155,8 @@ async function reviewRound(c) {
   const incomplete = partial || blocked.length > 0;
   const renderArgs = {
     reviewed: !unreviewed && !incomplete,
+    // 소스 변경이 없어 리뷰를 건너뛴 라운드 — 증분 커서(검토 표식)는 옮기되 라운드 수에는 세지 않는다(roundHistory)
+    noop: !packed.text.trim() && !packed.skipped.length,
     // 일부 파일을 못 본 라운드는 승인 권고를 찍지 않는다 — 아래의 "미검토" 상태와 어긋난다
     review: incomplete && review.verdict === "APPROVE" ? { ...review, verdict: "COMMENT" } : review,
     mode: promo ? "promotion" : effectiveMode,

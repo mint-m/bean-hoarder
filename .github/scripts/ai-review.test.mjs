@@ -32,6 +32,7 @@ import {
   isNoiseFile,
   lostStatus,
   mergeReviews,
+  NOOP_ROUND_TAG,
   packDiff,
   parseStrictRounds,
   partialCount,
@@ -3634,5 +3635,94 @@ describe("#173 수렴 — 가능성 지적·test-gap 검증 묶음·라운드 �
     });
     expect(r.status.state).toBe("failure");
     expect(gh.threads[0].comments[0].body).toContain("sev=high round=4");
+  });
+});
+
+describe("#210 라운드 1 지적 — 건너뛴 라운드는 상한을 소진하지 않음, test-gap·바깥 파일 검증 묶음 분리", () => {
+  const bot = (body) => ({ body, user: { login: "github-actions[bot]" } });
+
+  it("소스 변경이 없어 건너뛴 라운드는 검토 커밋만 옮기고 라운드 수에는 세지 않는다", () => {
+    const h = roundHistory([
+      bot(REVIEWED_TAG(SHA1)),
+      bot(`리뷰할 소스 변경이 없습니다\n${NOOP_ROUND_TAG}\n${REVIEWED_TAG(SHA2)}`),
+      // 본문 중간에 인용된 표식은 건너뛴 라운드가 아니다
+      bot(`요약: ${NOOP_ROUND_TAG} 같은 표식\n---\n${REVIEWED_TAG(SHA1)}`),
+    ]);
+    expect(h).toEqual({ lastReviewedSha: SHA1, rounds: 2 });
+  });
+
+  it("lockfile만 바뀐 push는 건너뛴 라운드 표식을 남기고, 그 뒤 새 MEDIUM의 라운드를 올리지 않는다", async () => {
+    const gh = fakeGitHub({ headSha: SHA2 });
+    gh.reviews.push({ body: REVIEWED_TAG(SHA1) });
+    const lock =
+      'diff --git a/package-lock.json b/package-lock.json\n--- a/package-lock.json\n+++ b/package-lock.json\n@@ -1 +1 @@\n-{}\n+{"a":1}\n';
+    const repo = fakeRepo({
+      [SHA1]: { [HIGH.file]: "a\nb\n" },
+      [SHA2]: { [HIGH.file]: "a\nb\n" },
+      delta: lock,
+    });
+    const r = await harness({ gh, gemini: fakeGemini({}), repo }).go({
+      EVENT_NAME: "pull_request",
+      EVENT_ACTION: "synchronize",
+    });
+    expect(r.status.state).toBe("success");
+    const body = gh.reviews.at(-1).body;
+    expect(body).toContain(NOOP_ROUND_TAG);
+    expect(body.trimEnd().endsWith(REVIEWED_TAG(SHA2))).toBe(true);
+    expect(roundHistory(gh.reviews.map((x) => ({ user: { login: "github-actions[bot]" }, ...x })))).toEqual({
+      lastReviewedSha: SHA2,
+      rounds: 1,
+    });
+  });
+
+  it("바깥 파일을 가리킨 일반 지적의 검증 묶음에는 test-gap용 테스트를 싣지 않는다", async () => {
+    const SRC = "packages/api/src/lib/limit.ts";
+    const OUT = "packages/api/src/routes/beans.ts";
+    const TEST = "packages/api/test/limit.test.ts";
+    const diffOf = (f) => `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -1 +1,2 @@\n a\n+x\n`;
+    const gh = fakeGitHub({ diff: diffOf(SRC) + diffOf(TEST) });
+    const repo = fakeRepo({
+      [SHA1]: { [SRC]: "a\nx\n", [OUT]: "a\noutMarker\n", [TEST]: 'a\nit("guardsLimitEdge")\n' },
+    });
+    const gap = {
+      ...HIGH,
+      file: SRC,
+      line: 2,
+      severity: "low",
+      category: "test-gap",
+      description: "경계 테스트 없음",
+    };
+    const ref = {
+      ...HIGH,
+      file: SRC,
+      line: 2,
+      category: "correctness",
+      description: `${OUT}에서 한도가 깨진다`,
+    };
+    const gemini = fakeGemini({
+      review: [{ summary: "s", findings: [gap, ref], verdict: "REQUEST_CHANGES" }],
+      verify: [
+        { checks: [{ index: 0, verdict: "REFUTED", reason: "limit.test.ts 2행" }] },
+        { checks: [{ index: 0, verdict: "CONFIRMED", reason: "beans.ts 2행" }] },
+      ],
+    });
+    await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "opened" });
+
+    const verifies = gemini.prompts.filter((_, i) => gemini.calls[i] === "verify");
+    expect(verifies).toHaveLength(2);
+    const gapPrompt = verifies.find((v) => v.includes("경계 테스트 없음"));
+    const refPrompt = verifies.find((v) => v.includes("에서 한도가 깨진다"));
+    expect(gapPrompt).toContain("guardsLimitEdge");
+    expect(gapPrompt).not.toContain("에서 한도가 깨진다");
+    expect(refPrompt).toContain("outMarker");
+    expect(refPrompt).not.toContain("guardsLimitEdge");
+  });
+
+  it("status 설명은 차단 지적 수를 가능성 제외 기준으로 적는다", () => {
+    const s = computeStatus([
+      { severity: "medium", verifiedAs: "CONFIRMED", closed: false },
+      { severity: "medium", verifiedAs: "PLAUSIBLE", closed: false },
+    ]);
+    expect(s.description).toMatch(/^열린 지적 2건 — 차단 1건\(MEDIUM 이상·가능성 제외\)/);
   });
 });
