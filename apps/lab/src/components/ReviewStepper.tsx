@@ -20,6 +20,7 @@ import {
   optionValue,
   PROCESS_OPTIONS,
   ROASTPOINT_OPTIONS,
+  unpickedNotes,
   VARIETY_OPTIONS,
 } from "../lib/suggest";
 import type { FormKey, FormState } from "../types";
@@ -458,7 +459,8 @@ export default function ReviewStepper(p: Props) {
           </>
         );
 
-      case "flavor":
+      case "flavor": {
+        const noteOptions = unpickedNotes(NOTE_OPTIONS, p.form.TASTING_NOTE);
         return (
           <>
             {/* 문자열을 치는 대신 노트를 고른다 — 고른 것은 지울 수 있는 블록이 되고 콤마는
@@ -472,12 +474,15 @@ export default function ReviewStepper(p: Props) {
             </Field>
             {/* 검색은 포커스해야 보인다 — 무엇을 고를 수 있는지 한눈에 알리는 자리는 여기다.
                 누르면 교체가 아니라 누적(appendNote). */}
-            <SuggestChips
-              ariaLabel="자주 쓰는 플레이버 (누르면 추가)"
-              options={NOTE_OPTIONS}
-              limit={CHIP_LIMIT}
-              onPick={(v) => p.updateField("TASTING_NOTE", appendNote(p.form.TASTING_NOTE, v))}
-            />
+            {/* 추천을 다 골랐으면 줄째 뺀다 — 빈 칩 줄을 남기지 않는다(로스터리 추천과 같은 규칙) */}
+            {noteOptions.length > 0 && (
+              <SuggestChips
+                ariaLabel="자주 쓰는 플레이버 (누르면 추가)"
+                options={noteOptions}
+                limit={CHIP_LIMIT}
+                onPick={(v) => p.updateField("TASTING_NOTE", appendNote(p.form.TASTING_NOTE, v))}
+              />
+            )}
             <Field
               label="커피 이름"
               aux="시그니쳐·블렌드명 — 넣으면 라벨·카드 제목이 됩니다"
@@ -492,6 +497,7 @@ export default function ReviewStepper(p: Props) {
             </Field>
           </>
         );
+      }
 
       case "pack":
         return (
@@ -502,7 +508,7 @@ export default function ReviewStepper(p: Props) {
               <input
                 type="text"
                 autoComplete="off"
-                placeholder="#95 (Light) — 숫자 입력 or 선택"
+                placeholder="#95 (Light) — 숫자를 넣거나 아래에서 고르기"
                 {...bind("AGTRON")}
               />
             </Field>
@@ -677,10 +683,12 @@ export default function ReviewStepper(p: Props) {
               <div className="step-body">
                 {body(step)}
                 {/* 막힌 이유를 그 자리에서 말한다. 반복해서 눌러도 다시 흔들리도록 일련번호로 키잉한다 —
-                    클래스만 다시 붙이면 CSS 애니메이션이 재생되지 않아 "눌러도 아무 일이 없다"가 된다. */}
-                {attempted.has(step.id) && missing.length > 0 && (
+                    클래스만 다시 붙이면 CSS 애니메이션이 재생되지 않아 "눌러도 아무 일이 없다"가 된다.
+                    한 번 막힌 스텝은 칸을 다 채워도 줄 자리를 남긴다 — 문구가 사라지며 아래 버튼이 위로
+                    밀려 올라오면, 누르려던 손가락 밑에서 버튼이 움직인다(#204). */}
+                {attempted.has(step.id) && (
                   <p key={blockedSeq} className="step-blocked">
-                    필수 {missing.length}칸을 채워야 확인할 수 있습니다.
+                    {missing.length > 0 ? `필수 ${missing.length}칸을 채워야 확인할 수 있습니다.` : ""}
                   </p>
                 )}
                 <div className="step-foot">
