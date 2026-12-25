@@ -420,3 +420,25 @@ test("'인도'는 다른 낱말(인도양·인도하는·인도네시안)에 걸
   assert.equal(parseBeanText("인도산 로부스타").ORIGIN, "INDIA");
   assert.equal(parseBeanText("산지: 인도").ORIGIN, "INDIA");
 });
+
+// #212 리뷰 라운드 2
+test("단서 낱말 사이 줄바꿈은 단서가 아니다(…로스팅\\n날짜: · …Roast\\nDate:)", () => {
+  const ko = parseBeanText("로스터리: 프릳츠 로스팅\n날짜: 2026.12.15");
+  assert.equal(ko.ROAST_DATE, undefined);
+  assert.equal(ko.ROASTERY, "프릳츠 로스팅");
+  const en = parseBeanText("Roastery: Acme Roast\nDate: 2026-12-15");
+  assert.equal(en.ROAST_DATE, undefined);
+  assert.equal(en.ROASTERY, "Acme Roast");
+});
+
+test("괄호째 적힌 로스팅일을 떼어 내도 빈 괄호가 값에 남지 않는다", () => {
+  assert.equal(parseBeanText("산지: 에티오피아 (로스팅일: 2026.12.15)").ORIGIN, "ETHIOPIA");
+  assert.equal(parseBeanText("품종: Gesha (로스팅일: 2026.12.15)").VARIETY, "Gesha");
+  const own = parseBeanText("Origin\n(로스팅일: 2026.12.15)\nEthiopia");
+  assert.equal(own.ROAST_DATE, "26.12.15");
+  assert.equal(own.ORIGIN, "ETHIOPIA");
+  // 바깥 괄호는 짝이 맞게 남는다
+  const outer = parseBeanText("메모: (에티오피아, 로스팅일 2026.12.15)");
+  assert.equal(outer.ROAST_DATE, "26.12.15");
+  assert.match(outer.MEMO, /^\(에티오피아,\s+\)$/);
+});

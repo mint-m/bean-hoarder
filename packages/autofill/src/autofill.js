@@ -230,8 +230,10 @@ function normalizeHarvestMonths(s) {
 // ("Roastery"·"Unroasted") 단서가 아니다. 날짜를 뜻하는 단서(로스팅일·Roasted·Roast date·볶은 날)는
 // 다음 줄의 날짜도 받지만, 맨 "로스팅"·"roast"는 같은 줄만 본다 — 로스터리 이름 끝의 "로스팅"이 다음 줄의
 // 다른 날짜를 먹지 않게.
-const ROAST_CUE_DATE = String.raw`(?:로스팅\s*(?:일자|일|날짜|날)|볶은\s*날(?:짜)?|(?<![a-z])roast(?:ed|ing)?\s*(?:date|day)(?![a-z])|(?<![a-z])roasted(?![a-z])(?:\s+on)?)`;
-const ROAST_CUE_BARE = String.raw`(?:로스팅|(?<![a-z])roast(?:ing)?(?![a-z])(?:\s+on)?)`;
+// 단서 안의 띄어쓰기는 같은 줄만 받는다 — "…로스팅\n날짜: …"·"…Roast\nDate: …"가 한 단서가 되지 않게.
+// 단서와 날짜 사이의 줄바꿈은 아래 ROAST_RE의 구분자가 날짜 단서에만 허용한다.
+const ROAST_CUE_DATE = String.raw`(?:로스팅[ \t]*(?:일자|일|날짜|날)|볶은[ \t]*날(?:짜)?|(?<![a-z])roast(?:ed|ing)?[ \t]*(?:date|day)(?![a-z])|(?<![a-z])roasted(?![a-z])(?:[ \t]+on)?)`;
+const ROAST_CUE_BARE = String.raw`(?:로스팅|(?<![a-z])roast(?:ing)?(?![a-z])(?:[ \t]+on)?)`;
 const ROAST_DATE_FORMS = [
   // 2026년 12월 3일
   [String.raw`(20\d{2})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일?`, (m) => [m[0], m[1], m[2]]],
@@ -285,9 +287,16 @@ function extractRoastDate(text) {
     }
     if (!dot) continue;
     value ??= dot;
-    // 괄호는 연 것을 먹었을 때만 닫는 것도 지운다 — "(로스팅일 2026.12.15)"의 앞 괄호는 단서 밖이라 남는다
-    const cut = hit[0].endsWith(")") && !hit[0].includes("(") ? hit[0].slice(0, -1) : hit[0];
-    rest += `${text.slice(pos, hit.index)}${cut.includes("\n") ? "\n" : " "}`;
+    // 괄호는 짝을 이룰 때만 함께 지운다 — "(로스팅일: 2026.12.15)"처럼 단서 바로 앞의 '('와 짝이면 둘 다
+    // 지워 빈 "( )"가 값에 남지 않게 하고, "(에티오피아, 로스팅일 2026.12.15)"처럼 바깥 괄호면 ')'를 남긴다
+    let start = hit.index;
+    let cut = hit[0];
+    if (cut.endsWith(")") && !cut.includes("(")) {
+      const open = /\([ \t]*$/.exec(text.slice(pos, start));
+      if (open) start -= open[0].length;
+      else cut = cut.slice(0, -1);
+    }
+    rest += `${text.slice(pos, start)}${cut.includes("\n") ? "\n" : " "}`;
     pos = hit.index + cut.length;
   }
   return value ? { value, rest: rest + text.slice(pos) } : null;

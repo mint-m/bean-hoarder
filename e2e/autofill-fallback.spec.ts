@@ -69,3 +69,26 @@ test("랩: 추정값 로스팅일을 그대로 '확인하고 다음'으로 넘�
   await expect(datesHead(page)).not.toContainText("(추정)");
   await expect(datesHead(page)).toContainText("✓");
 });
+
+// AI가 달력에 없는 로스팅일을 주면 채우지 않는다 — 채우면 date 칸은 빈 채로 추정 표시만 꺼진다(#212 리뷰)
+test("랩: AI가 준 로스팅일이 달력에 없는 날짜면 버리고 추정값 표시를 유지한다", async ({ page }) => {
+  await page.route("**/api/extract", (route) =>
+    route.fulfill({
+      json: {
+        ok: true,
+        fields: { ROASTERY: "MOCK ROASTERY", ORIGIN: "ETHIOPIA", ROAST_DATE: "2026-02-30" },
+        remaining: 5,
+      },
+    }),
+  );
+  await login(page);
+  await page.getByPlaceholder("원두 [링크] 또는 [정보/노트] 붙여넣기").fill("MOCK ROASTERY Ethiopia");
+  await page.getByRole("button", { name: "채우기" }).click();
+  await expect(page.getByPlaceholder("ETHIOPIA", { exact: true })).toHaveValue("ETHIOPIA");
+  await expect(page.locator(".ai-tag").first()).toHaveText("AI 채움 — 확인");
+
+  await datesHead(page).click();
+  await expect(page.locator(".ai-tag.estimate")).toHaveText("추정값 — 확인");
+  await expect(page.locator('input[type="date"]').first()).not.toHaveValue("");
+  await expect(page.locator('input[type="date"]').first()).not.toHaveValue("2026-02-30");
+});
