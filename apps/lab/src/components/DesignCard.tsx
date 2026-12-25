@@ -5,6 +5,7 @@ import { addSubField, insertByPriority } from "../lib/design";
 import { downscaleLogo } from "../lib/format";
 import type { FormKey, FormState, StatusLine } from "../types";
 import type { LogoState } from "../Workspace";
+import { useConfirm } from "./ConfirmSheet";
 
 interface Props {
   design: LabelDesign;
@@ -28,6 +29,7 @@ interface Props {
 export default function DesignCard(p: Props) {
   const { design, setDesign } = p;
   const roasteryUpper = p.form.ROASTERY.trim().toUpperCase();
+  const { ask, sheet } = useConfirm();
 
   const hasVal = (key: string) => !!(p.form[key as FormKey] || "").trim();
 
@@ -98,7 +100,13 @@ export default function DesignCard(p: Props) {
       p.setLogoStatus({ msg: `${roasteryUpper}에 저장된 로고가 없습니다.`, cls: "error" });
       return;
     }
-    if (!confirm(`${roasteryUpper}에 저장된 로고를 삭제할까요?`)) return;
+    const ok = await ask({
+      title: "저장된 로고를 삭제할까요?",
+      body: `${roasteryUpper}에 저장된 로고를 지웁니다. 되돌릴 수 없습니다.`,
+      confirmLabel: "삭제",
+      danger: true,
+    });
+    if (!ok) return;
     const { body } = await p.call("/api/logos", {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
@@ -353,6 +361,7 @@ export default function DesignCard(p: Props) {
           </div>
         </details>
       )}
+      {sheet}
     </>
   );
 }

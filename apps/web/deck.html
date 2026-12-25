@@ -59,6 +59,16 @@
   .sheet-btn:hover, .sheet-btn:focus-visible { background: var(--hover); }
   .sheet-btn.danger { color: var(--bad); }
   .sheet-btn.cancel { color: var(--sub); margin-top: 4px; border-top: 1px solid var(--line); border-radius: 0; }
+
+  /* ── 오류 토스트 — alert() 대신 화면 아래에 잠깐 (src/lib/confirm-sheet.ts showToast) ── */
+  .toast {
+    position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + var(--sp-5));
+    transform: translateX(-50%); width: max-content; max-width: calc(100% - var(--sp-6));
+    background: var(--ink); color: var(--bg); font-size: 13.5px; padding: 10px 16px;
+    border-radius: var(--radius-sm); box-shadow: var(--shadow); z-index: 400;
+    visibility: hidden; opacity: 0; transition: opacity var(--t), visibility var(--t);
+  }
+  .toast.show { visibility: visible; opacity: 1; }
 </style>
 </head>
 <body>

@@ -323,6 +323,12 @@ overflow-wrap: break-word; /* 단, 한 덩어리가 줄보다 길면(긴 URL 등
   성공했는지 몰라 같은 버튼을 여러 번 누르게 된다. 구현은 `CopyButton`([FormBits](apps/lab/src/components/FormBits.tsx)).
 - **설정 서랍** — 테마·AI 키·CSV 백업처럼 **지금 할 일과 무관한 것**은 우측 상단의 작은 버튼 뒤로 치운다
   ([SettingsMenu](apps/lab/src/components/SettingsMenu.tsx)). 본 화면에 늘 펼쳐 두면 주 동선이 흐려진다.
+- **확인 시트** — 되돌리기 어려운 동작(삭제·복원·덮어쓰기·중복 등록)은 브라우저 기본 `confirm()` 대신 덱 카드
+  메뉴와 같은 바텀시트로 묻는다(#197): 제목은 질문, 설명은 결과, 주 동작 버튼은 무엇이 일어나는지 동사로
+  ("복원", "삭제"). 되돌릴 수 없는 동작이면 붉게 그리고 처음 포커스를 취소에 둔다. 더 가벼운 대안이 있으면
+  같은 시트에 함께 권한다 — 덱 삭제 시트의 "숨기기"(라벨을 이미 붙였다면 대개 그쪽이 맞다). 오류는 `alert()`
+  대신 토스트나 그 자리의 상태 문구로. 모양은 theme.css `.confirm-*`, 구현은 덱
+  [confirm-sheet.ts](apps/web/src/lib/confirm-sheet.ts) · 랩 [ConfirmSheet](apps/lab/src/components/ConfirmSheet.tsx).
 
 ### 필요할 때만 보여준다 (점진적 노출)
 

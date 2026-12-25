@@ -223,3 +223,48 @@ summary:focus-visible {
   /* biome-ignore lint/complexity/noImportantStyles: .hidden은 컴포넌트 표시 규칙을 이겨야 하는 유틸리티라 의도된 것 */
   display: none !important;
 }
+
+/* ── 확인 시트(#197) — 브라우저 기본 confirm() 대신 쓰는 서비스 확인 창 (덱·랩 공용) ──
+   덱 카드 메뉴와 같은 바텀시트 결: 제목 · 설명 · 동작 버튼(세로로 쌓음) · 취소.
+   마크업은 덱 src/lib/confirm-sheet.ts와 랩 components/ConfirmSheet.tsx가 같은 클래스로 만든다. */
+.confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim);
+  z-index: 300; /* 덱 카드 메뉴(100)·랩 설정 서랍(200) 위 */
+}
+.confirm-panel {
+  position: fixed;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  width: 100%;
+  max-width: 460px;
+  background: var(--surface);
+  border-radius: var(--radius) var(--radius) 0 0;
+  box-shadow: 0 -8px 30px rgba(16, 16, 18, 0.25);
+  padding: var(--sp-5) var(--sp-4) calc(env(safe-area-inset-bottom, 0px) + var(--sp-4));
+}
+.confirm-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.confirm-desc {
+  margin: var(--sp-2) 0 0;
+  font-size: 13.5px;
+  color: var(--sub);
+  white-space: pre-line; /* 설명의 줄바꿈(\n)을 그대로 */
+}
+.confirm-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-top: var(--sp-4);
+}
+.confirm-actions button {
+  width: 100%;
+  min-height: 44px;
+  font-size: 14px;
+}
