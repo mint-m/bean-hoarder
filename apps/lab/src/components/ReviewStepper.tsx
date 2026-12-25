@@ -20,6 +20,7 @@ import {
   optionValue,
   PROCESS_OPTIONS,
   ROASTPOINT_OPTIONS,
+  unpickedNotes,
   VARIETY_OPTIONS,
 } from "../lib/suggest";
 import type { FormKey, FormState } from "../types";
@@ -474,7 +475,7 @@ export default function ReviewStepper(p: Props) {
                 누르면 교체가 아니라 누적(appendNote). */}
             <SuggestChips
               ariaLabel="자주 쓰는 플레이버 (누르면 추가)"
-              options={NOTE_OPTIONS}
+              options={unpickedNotes(NOTE_OPTIONS, p.form.TASTING_NOTE)}
               limit={CHIP_LIMIT}
               onPick={(v) => p.updateField("TASTING_NOTE", appendNote(p.form.TASTING_NOTE, v))}
             />
@@ -502,7 +503,7 @@ export default function ReviewStepper(p: Props) {
               <input
                 type="text"
                 autoComplete="off"
-                placeholder="#95 (Light) — 숫자 입력 or 선택"
+                placeholder="#95 (Light) — 숫자를 넣거나 아래에서 고르기"
                 {...bind("AGTRON")}
               />
             </Field>
@@ -677,10 +678,12 @@ export default function ReviewStepper(p: Props) {
               <div className="step-body">
                 {body(step)}
                 {/* 막힌 이유를 그 자리에서 말한다. 반복해서 눌러도 다시 흔들리도록 일련번호로 키잉한다 —
-                    클래스만 다시 붙이면 CSS 애니메이션이 재생되지 않아 "눌러도 아무 일이 없다"가 된다. */}
-                {attempted.has(step.id) && missing.length > 0 && (
+                    클래스만 다시 붙이면 CSS 애니메이션이 재생되지 않아 "눌러도 아무 일이 없다"가 된다.
+                    한 번 막힌 스텝은 칸을 다 채워도 줄 자리를 남긴다 — 문구가 사라지며 아래 버튼이 위로
+                    밀려 올라오면, 누르려던 손가락 밑에서 버튼이 움직인다(#204). */}
+                {attempted.has(step.id) && (
                   <p key={blockedSeq} className="step-blocked">
-                    필수 {missing.length}칸을 채워야 확인할 수 있습니다.
+                    {missing.length > 0 ? `필수 ${missing.length}칸을 채워야 확인할 수 있습니다.` : ""}
                   </p>
                 )}
                 <div className="step-foot">

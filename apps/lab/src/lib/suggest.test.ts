@@ -11,6 +11,7 @@ import {
   fitChipCount,
   isBlend,
   optionValue,
+  unpickedNotes,
   visibleChips,
 } from "./suggest";
 
@@ -253,4 +254,13 @@ test("같은 수면 이름순, 빈 목록은 빈 배열", () => {
   expect(collectMyNotes([bean("Zeta, Alpha")])).toEqual(["Alpha", "Zeta"]);
   expect(collectMyNotes(null)).toEqual([]);
   expect(collectMyNotes([bean("")])).toEqual([]);
+});
+
+// 이미 담은 노트(Jasmine, Peach)가 추천 칩에 다시 나와, 눌러도 아무 일이 없는 칩이 됐다(#204).
+test("추천 플레이버 칩은 이미 고른 노트를 대소문자 무시하고 뺀다", () => {
+  expect(unpickedNotes(["Jasmine", "Bergamot", "Peach", "Black Tea"], "jasmine, Peach")).toEqual([
+    "Bergamot",
+    "Black Tea",
+  ]);
+  expect(unpickedNotes(["Jasmine"], "")).toEqual(["Jasmine"]);
 });

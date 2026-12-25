@@ -63,6 +63,8 @@ test("랜딩: 데모 링크와 소개 문구가 없고, DEMO26-001·빈 칸 조�
   await expect(page.getByRole("link", { name: "내 원두 덱" })).toBeVisible();
   await expect(page.getByRole("link", { name: /랩/ })).toBeVisible();
 
+  // 입력칸의 스크린리더 이름이 placeholder("DEMO26-001")가 아니라 하는 일이어야 한다(#204)
+  await expect(page.getByRole("textbox", { name: "원두 KEY로 조회" })).toBeVisible();
   await page.locator("#code-input").fill("DEMO26-001");
   await page.getByRole("button", { name: "조회" }).click();
   await expect(page).toHaveURL(/\/DEMO26-001$/);
@@ -270,6 +272,23 @@ test("재인쇄: 덱 카드 메뉴에서 인쇄 화면으로 바로 가고, 뒤�
 
   await page.goBack();
   await expect(page).toHaveURL(/\/deck$/);
+});
+
+// 필수칸 오류가 사라질 때 아래 버튼이 위로 밀려, 누르려던 손가락 밑에서 버튼이 움직였다(#204).
+test("랩: 막힌 스텝의 필수칸 문구는 칸을 채워 사라져도 자리를 지켜 버튼이 움직이지 않는다", async ({
+  page,
+}) => {
+  await login(page);
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  const next = page.getByRole("button", { name: /확인하고 다음/ });
+  await next.click();
+  const blocked = page.locator(".step-blocked");
+  await expect(blocked).toContainText("필수");
+  const before = await next.boundingBox();
+  await page.getByPlaceholder("SEY", { exact: true }).fill("LAYOUT ROASTERY");
+  await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("KENYA");
+  await expect(blocked).toHaveText("");
+  expect((await next.boundingBox())?.y).toBe(before?.y);
 });
 
 // 정보 수정도 덱에서 시작한다 — 이미 입력 칸으로 열리므로 기록을 더 쌓지 않아, 뒤로가기 한 번에 덱으로 돌아간다.

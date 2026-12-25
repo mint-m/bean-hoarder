@@ -51,3 +51,16 @@ test("등록 폼과 같은 필수 항목 규칙을 지킨다", () => {
     expect(missing, `${b.KEY}: 필수 항목 누락`).toEqual([]);
   }
 });
+
+// 랩은 향미 노트를 콤마 조각마다 첫 글자를 대문자로 맞춘다(apps/lab capitalizeNoteSegments). 데모는 손으로 써서
+// 그 규칙을 거치지 않아 한 카드 안에 "Blackcurrant / grapefruit"처럼 섞였다(#204) — 같은 규칙을 여기서 건다.
+test("향미 노트는 콤마 조각마다 대문자로 시작한다 (랩 입력과 같은 표기)", () => {
+  for (const b of beans) {
+    for (const seg of (b.TASTING_NOTE ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)) {
+      expect(/^[a-z]/.test(seg), `${b.KEY}: "${seg}"`).toBe(false);
+    }
+  }
+});

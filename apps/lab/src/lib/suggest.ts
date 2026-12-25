@@ -143,6 +143,17 @@ export function packageDateChips(): { label: string; value: string }[] {
   ];
 }
 
+/** 자주 쓰는 플레이버 중 아직 고르지 않은 것 — 이미 담은 노트를 다시 권하면 눌러도 아무 일이 없는 칩이 된다 */
+export function unpickedNotes(options: readonly string[], current: string): string[] {
+  const picked = new Set(
+    current
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  return options.filter((o) => !picked.has(o.toLowerCase()));
+}
+
 /** 콤마 목록에 항목을 덧붙인다 — 이미 있으면 그대로 둔다(중복 방지). */
 export function appendNote(current: string, note: string): string {
   const segs = current
