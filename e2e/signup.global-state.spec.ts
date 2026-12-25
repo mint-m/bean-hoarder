@@ -12,7 +12,7 @@ type SignupMode = "invite" | "open" | "closed";
 
 async function openSignupTab(page: Page): Promise<void> {
   await page.goto("/lab/");
-  await page.getByRole("button", { name: "가입", exact: true }).click();
+  await page.getByRole("tab", { name: "가입", exact: true }).click();
 }
 
 async function signup(page: Page, invite: string): Promise<void> {

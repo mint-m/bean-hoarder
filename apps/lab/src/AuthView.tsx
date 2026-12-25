@@ -1,7 +1,7 @@
 // 인증 화면 — 로그인 / 가입 / 계정 복구 + 복구키 1회 표시 모달.
 
 import { type Account, saveSession } from "@bnhd/session";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { CopyButton } from "./components/FormBits";
 import { copyText, download } from "./lib/format";
 
@@ -87,6 +87,49 @@ function RecoveryModal({
   );
 }
 
+const TABS: [Tab, string][] = [
+  ["login", "로그인"],
+  ["signup", "가입"],
+  ["recover", "계정 복구"],
+];
+
+// 비밀번호 관리자의 "강력한 암호 생성"이 숫자 4자리만 만들게 한다(Safari 등 passwordrules를 읽는 곳).
+// React 타입에 없는 속성이라 펼쳐서 넘긴다 — DOM에는 그대로 붙는다.
+const PIN_RULES = { passwordrules: "minlength: 4; maxlength: 4; required: digit;" } as Record<string, string>;
+
+/** 숫자 4자리 PIN 입력칸 — 세 탭이 같은 모양을 쓰되 값과 autocomplete는 탭마다 따로다 */
+function PinField({
+  id,
+  label,
+  autoComplete,
+  value,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  autoComplete: "current-password" | "new-password";
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <input
+        id={id}
+        name={autoComplete === "current-password" ? "password" : "new-password"}
+        type="password"
+        maxLength={4}
+        inputMode="numeric"
+        placeholder="0000"
+        autoComplete={autoComplete}
+        {...(autoComplete === "new-password" ? PIN_RULES : {})}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </div>
+  );
+}
+
 export default function AuthView({
   onSignedIn,
   notice = "",
@@ -97,15 +140,66 @@ export default function AuthView({
 }) {
   const [tab, setTab] = useState<Tab>("login");
   const [status, setStatus] = useState<{ msg: string; ok: boolean }>({ msg: "", ok: true });
-  const [fields, setFields] = useState({ usercode: "", pin: "", invite: "", recovery: "" });
+  // PIN은 탭마다 따로 둔다 — 하나를 같이 쓰면 로그인에서 틀린 PIN이 가입 "사용할 암호"·복구 "새 암호"에
+  // 그대로 남아, 그냥 누르면 의도하지 않은 PIN이 설정된다(#194).
+  const [fields, setFields] = useState({
+    usercode: "",
+    loginPin: "",
+    signupPin: "",
+    recoverPin: "",
+    invite: "",
+    recovery: "",
+  });
   const [pending, setPending] = useState<{ account: Account; recoveryKey: string } | null>(null);
+  // 만료 안내는 왜 여기 왔는지 알려 줄 뿐이다 — 탭을 바꾸거나 다른 오류가 나면 그 오류와 섞이지 않게 지운다
+  const [noticeDismissed, setNoticeDismissed] = useState(false);
+  // Enter로도 보내므로 연타가 쉽다 — 응답 전 두 번째 제출은 시도 한도만 깎으니 막는다
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const tabRefs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
 
-  const set = (k: keyof typeof fields) => (e: React.ChangeEvent<HTMLInputElement>) =>
-    setFields((f) => ({ ...f, [k]: e.target.value }));
+  const setField = (k: keyof typeof fields) => (v: string) => setFields((f) => ({ ...f, [k]: v }));
 
   /** 유저코드·복구키는 대문자 체계다 — 소문자로 쳐도 대문자로 들어가게 해 "안 맞는다"는 혼란을 없앤다 */
   const setUpper = (k: keyof typeof fields) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setFields((f) => ({ ...f, [k]: e.target.value.toUpperCase() }));
+
+  function fail(msg: string) {
+    setStatus({ msg, ok: false });
+    setNoticeDismissed(true);
+  }
+
+  function selectTab(t: Tab, focus = false) {
+    // 보낸 요청의 결과(오류 문구)는 보낸 탭의 것이다 — 응답 전에 탭을 바꾸면 다른 탭에 엉뚱한 오류가 뜬다
+    if (busyRef.current) return;
+    if (t !== tab) {
+      setTab(t);
+      setStatus({ msg: "", ok: true });
+      setNoticeDismissed(true);
+    }
+    if (focus) tabRefs.current[t]?.focus();
+  }
+
+  /** WAI-ARIA 탭 패턴 — 좌우 화살표·Home·End로 탭을 옮긴다(선택된 탭만 Tab 키로 들어온다) */
+  function onTabKeyDown(e: React.KeyboardEvent<HTMLButtonElement>) {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return; // Alt/Cmd+← 같은 브라우저 단축키는 그대로 둔다
+    const i = TABS.findIndex(([t]) => t === tab);
+    const last = TABS.length - 1;
+    const next =
+      e.key === "ArrowRight"
+        ? (i + 1) % TABS.length
+        : e.key === "ArrowLeft"
+          ? (i - 1 + TABS.length) % TABS.length
+          : e.key === "Home"
+            ? 0
+            : e.key === "End"
+              ? last
+              : -1;
+    const target = TABS[next];
+    if (!target) return;
+    e.preventDefault();
+    selectTab(target[0], true);
+  }
 
   function finish(body: AuthResponse, withRecovery: boolean) {
     if (!body.usercode || !body.token) return;
@@ -119,46 +213,60 @@ export default function AuthView({
     }
   }
 
+  /** 제출 하나를 감싼다 — 기본 제출(페이지 이동)을 막고, 응답이 올 때까지 다음 제출을 받지 않는다 */
+  const submit = (run: () => Promise<void>) => async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      await run();
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
   async function login() {
     const uc = fields.usercode.trim().toUpperCase();
-    const pin = fields.pin.trim();
+    const pin = fields.loginPin.trim();
     if (!/^[A-Z0-9]{4}$/.test(uc) || !/^\d{4}$/.test(pin)) {
-      setStatus({ msg: "유저코드 4자리와 숫자 암호 4자리를 입력하세요.", ok: false });
+      fail("유저코드 4자리와 숫자 암호 4자리를 입력하세요.");
       return;
     }
     const body = await postJson("/api/login", { usercode: uc, password: pin });
     if (body?.ok && body.token) finish(body, false);
-    else setStatus({ msg: body?.error || "유저코드 또는 암호가 올바르지 않습니다.", ok: false });
+    else fail(body?.error || "유저코드 또는 암호가 올바르지 않습니다.");
   }
 
   async function signup() {
     const invite = fields.invite.trim();
-    const pin = fields.pin.trim();
+    const pin = fields.signupPin.trim();
     // 초대코드는 여기서 검사하지 않는다 — 가입 모드(invite·open·closed)는 서버만 안다. open이면 비워도
     // 가입되고, invite·closed면 서버의 403 메시지가 아래 status로 그대로 뜬다.
     if (!/^\d{4}$/.test(pin)) {
-      setStatus({ msg: "암호는 숫자 4자리여야 합니다.", ok: false });
+      fail("암호는 숫자 4자리여야 합니다.");
       return;
     }
     const body = await postJson("/api/signup", { invite, password: pin });
     if (body?.ok) finish(body, true);
-    else setStatus({ msg: body?.error || "가입 실패", ok: false });
+    else fail(body?.error || "가입 실패");
   }
 
   async function recover() {
     const key = fields.recovery.trim();
-    const pin = fields.pin.trim();
+    const pin = fields.recoverPin.trim();
     if (!key) {
-      setStatus({ msg: "복구키를 입력하세요.", ok: false });
+      fail("복구키를 입력하세요.");
       return;
     }
     if (!/^\d{4}$/.test(pin)) {
-      setStatus({ msg: "새 암호는 숫자 4자리여야 합니다.", ok: false });
+      fail("새 암호는 숫자 4자리여야 합니다.");
       return;
     }
     const body = await postJson("/api/recover", { recovery_key: key, password: pin });
     if (body?.ok) finish(body, true);
-    else setStatus({ msg: body?.error || "복구 실패", ok: false });
+    else fail(body?.error || "복구 실패");
   }
 
   if (pending) {
@@ -201,25 +309,25 @@ export default function AuthView({
           QR 스캔 조회는 로그인 없이 누구나 가능합니다.
         </p>
       </div>
-      {/* 탭 전환·입력 오류로 지워지는 status-line과 달리, 여기 온 이유는 로그인에 성공할 때까지 남긴다 */}
-      {notice && <p className="auth-notice">{notice}</p>}
+      {/* 여기 온 이유 — 탭을 바꾸거나 다른 오류가 나면 지운다(그 오류 위에 남으면 원인을 헷갈린다) */}
+      {notice && !noticeDismissed && <p className="auth-notice">{notice}</p>}
       <div className="card">
-        <div className="tabs" id="auth-tabs">
-          {(
-            [
-              ["login", "로그인"],
-              ["signup", "가입"],
-              ["recover", "계정 복구"],
-            ] as [Tab, string][]
-          ).map(([t, label]) => (
+        <div className="tabs" id="auth-tabs" role="tablist" aria-label="인증 방법">
+          {TABS.map(([t, label]) => (
             <button
               key={t}
-              type="button"
-              className={tab === t ? "active" : ""}
-              onClick={() => {
-                setTab(t);
-                setStatus({ msg: "", ok: true });
+              ref={(el) => {
+                tabRefs.current[t] = el;
               }}
+              type="button"
+              role="tab"
+              id={`auth-tab-${t}`}
+              aria-selected={tab === t}
+              aria-controls={`auth-panel-${t}`}
+              tabIndex={tab === t ? 0 : -1}
+              className={tab === t ? "active" : ""}
+              onClick={() => selectTab(t)}
+              onKeyDown={onTabKeyDown}
             >
               {label}
             </button>
@@ -227,73 +335,81 @@ export default function AuthView({
         </div>
 
         {tab === "login" && (
-          <div>
+          <form
+            role="tabpanel"
+            id="auth-panel-login"
+            aria-labelledby="auth-tab-login"
+            onSubmit={submit(login)}
+            noValidate
+          >
             <div className="row2">
               <div className="field">
-                <label>유저코드</label>
+                <label htmlFor="login-usercode">유저코드</label>
                 <input
+                  id="login-usercode"
+                  name="username"
                   type="text"
                   className="upper"
                   maxLength={4}
                   placeholder="ABCD"
-                  autoComplete="off"
+                  autoComplete="username"
                   autoCapitalize="characters"
                   spellCheck={false}
                   value={fields.usercode}
                   onChange={setUpper("usercode")}
                 />
               </div>
-              <div className="field">
-                <label>암호 (숫자 4자리)</label>
-                <input
-                  type="password"
-                  maxLength={4}
-                  inputMode="numeric"
-                  placeholder="0000"
-                  value={fields.pin}
-                  onChange={set("pin")}
-                />
-              </div>
+              <PinField
+                id="login-pin"
+                label="암호 (숫자 4자리)"
+                autoComplete="current-password"
+                value={fields.loginPin}
+                onChange={setField("loginPin")}
+              />
             </div>
             <div className="btnrow">
-              <button type="button" className="primary" onClick={login}>
+              <button type="submit" className="primary" disabled={busy}>
                 이 브라우저에 로그인
               </button>
             </div>
-          </div>
+          </form>
         )}
 
         {tab === "signup" && (
-          <div>
+          <form
+            role="tabpanel"
+            id="auth-panel-signup"
+            aria-labelledby="auth-tab-signup"
+            onSubmit={submit(signup)}
+            noValidate
+          >
             <div className="row2">
               <div className="field">
                 <label htmlFor="signup-invite">초대코드 (받은 경우)</label>
+                {/* 암호 칸이 있는 form에선 비밀번호 관리자가 off를 무시하고 앞 텍스트 칸을 아이디로 저장한다 —
+                    초대코드·복구키는 1회용 값이라 one-time-code로 둬 아이디로 묶이지 않게 한다 */}
                 <input
                   id="signup-invite"
                   type="text"
-                  autoComplete="off"
+                  autoComplete="one-time-code"
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
                   placeholder="운영자에게 받은 코드"
                   value={fields.invite}
-                  onChange={set("invite")}
+                  onChange={(e) => setField("invite")(e.target.value)}
                 />
               </div>
-              <div className="field">
-                <label>사용할 암호 (숫자 4자리)</label>
-                <input
-                  type="password"
-                  maxLength={4}
-                  inputMode="numeric"
-                  placeholder="0000"
-                  value={fields.pin}
-                  onChange={set("pin")}
-                />
-              </div>
+              <PinField
+                id="signup-pin"
+                label="사용할 암호 (숫자 4자리)"
+                autoComplete="new-password"
+                value={fields.signupPin}
+                onChange={setField("signupPin")}
+              />
             </div>
             <div className="btnrow">
-              <button type="button" className="primary" onClick={signup}>
+              <button type="submit" className="primary" disabled={busy}>
                 가입 — 유저코드 발급
               </button>
             </div>
@@ -301,46 +417,49 @@ export default function AuthView({
               가입 직후 표시되는 <b>복구키가 계정을 되찾을 수 있는 유일한 수단</b>이니 오프라인에 꼭
               보관하세요.
             </p>
-          </div>
+          </form>
         )}
 
         {tab === "recover" && (
-          <div>
+          <form
+            role="tabpanel"
+            id="auth-panel-recover"
+            aria-labelledby="auth-tab-recover"
+            onSubmit={submit(recover)}
+            noValidate
+          >
             <p className="hint" style={{ margin: "0 0 10px" }}>
               가입 시 저장해둔 복구키로 새 암호를 설정하세요. 성공하면 복구키가 새로 발급됩니다.
             </p>
             <div className="row2">
               <div className="field">
-                <label>복구키</label>
+                <label htmlFor="recover-key">복구키</label>
                 <input
+                  id="recover-key"
                   type="text"
                   className="upper"
                   placeholder="XXXX-XXXX-XXXX-XXXX-XXXX"
-                  autoComplete="off"
+                  autoComplete="one-time-code"
                   autoCapitalize="characters"
                   spellCheck={false}
                   value={fields.recovery}
                   onChange={setUpper("recovery")}
                 />
               </div>
-              <div className="field">
-                <label>새 암호 (숫자 4자리)</label>
-                <input
-                  type="password"
-                  maxLength={4}
-                  inputMode="numeric"
-                  placeholder="0000"
-                  value={fields.pin}
-                  onChange={set("pin")}
-                />
-              </div>
+              <PinField
+                id="recover-pin"
+                label="새 암호 (숫자 4자리)"
+                autoComplete="new-password"
+                value={fields.recoverPin}
+                onChange={setField("recoverPin")}
+              />
             </div>
             <div className="btnrow">
-              <button type="button" className="primary" onClick={recover}>
+              <button type="submit" className="primary" disabled={busy}>
                 복구키로 재설정
               </button>
             </div>
-          </div>
+          </form>
         )}
 
         <div role="status" className={`status-line ${status.ok ? "ok" : "error"}`}>
