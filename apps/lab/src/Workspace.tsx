@@ -3,6 +3,7 @@
 // 화면은 둘이다: ① 입력(IntakeCard → ReviewStepper) ② 인쇄(PrintPanel). 랩은 등록하고 찍는 곳이고,
 // 원두를 찾고 관리하는 일은 덱(/deck)이 맡는다(#141). 덱의 카드 메뉴가 `?edit=KEY`·`?print=KEY`로 여기를 연다.
 import { FIELD_LABELS_KO, parseBeanText } from "@bnhd/autofill";
+import type { AiImage, AiInput } from "@bnhd/autofill/ai";
 import { buildLabelSVG, buildQrSVG, type LabelDesign, SPEC_POOL, SUB_POOL, verifyQr } from "@bnhd/label";
 import { canonicalizeNotes, parseNotes, serializeNotes } from "@bnhd/schema/flavor";
 import { canonicalRoast } from "@bnhd/schema/roast";
@@ -924,6 +925,9 @@ export default function Workspace({
     pruneSelectionsAndAutoCheck(prev, next);
 
     const hasAiKey = !!(localStorage.getItem("bh_gemini_key") || "").trim();
+    // 키 권유는 규칙 기반(sourceLabel "")으로 채웠을 때만 — 서비스 키 AI가 이미 읽고도 적게 나온 것은
+    // 페이지에 정보가 적은 것이라, 본인 키를 넣어도 같은 모델·프롬프트라 달라지지 않는다.
+    const suggestKey = !hasAiKey && !sourceLabel;
 
     if (filled.length) {
       setAiFilled(filledKeys);
@@ -933,11 +937,11 @@ export default function Workspace({
       });
       // 규칙 기반이 몇 칸밖에 못 건졌다면 AI가 확실히 더 낫다 — 그 사실이 드러난 지금만 권한다.
       // (잘 채워졌으면 권하지 않는다. 매번 띄우면 그냥 소음이다.)
-      if (!hasAiKey && filled.length <= 3) setAiNudge(true);
+      if (suggestKey && filled.length <= 3) setAiNudge(true);
       return true;
     }
 
-    if (!hasAiKey) setAiNudge(true);
+    if (suggestKey) setAiNudge(true);
     setAutofillStatus({
       msg:
         recognized === 0
@@ -967,11 +971,11 @@ export default function Workspace({
     });
   }
 
-  async function runAiRecognition(raw: string) {
+  async function runAiRecognition(input: AiInput) {
     const apiKey = (localStorage.getItem("bh_gemini_key") || "").trim();
     setAutofillStatus({ msg: "AI 인식 중…", cls: "" });
     try {
-      const parsed = await geminiExtract(apiKey, raw);
+      const parsed = await geminiExtract(apiKey, input);
       return fillParsed(parsed, "AI ", true);
     } catch (e) {
       setAutofillStatus({
@@ -980,6 +984,42 @@ export default function Workspace({
       });
       return false;
     }
+  }
+
+  /**
+   * 서비스 키 대행(POST /api/extract) — 응답을 받아 채웠으면 그 결과(boolean), 못 받았으면 상태 코드와 문구.
+   * 못 받았을 때 다음 단계는 입력 종류마다 다르다: 텍스트는 규칙 기반으로, 사진은 내려갈 곳이 없다.
+   */
+  async function recognizeViaService(input: AiInput): Promise<boolean | { status: number; error?: string }> {
+    setAutofillStatus({ msg: "AI 인식 중…", cls: "" });
+    const { status, body } = await call<{ fields: Record<string, string>; remaining: number }>(
+      "/api/extract",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(typeof input === "string" ? { text: input } : input),
+      },
+    );
+    if (body?.ok && body.fields) {
+      if (typeof body.remaining === "number") onAiRemaining(body.remaining);
+      const ok = fillParsed(body.fields, "AI ", true);
+      // 남은 횟수가 얼마 없으면 미리 알린다 — 갑자기 품질이 떨어진 것처럼 느끼지 않게
+      if (ok && typeof body.remaining === "number" && body.remaining <= 3) {
+        setAiQuotaLeft(body.remaining);
+      }
+      return ok;
+    }
+    // 소진 판정은 상태 코드로 한다: 서버가 429를 내는 경우는 이것뿐이고, 문구(AI_QUOTA_ERROR)는
+    // 사용자에게 보이는 말이라 다듬는 순간 조건이 빗나가도 테스트는 전부 통과한다.
+    // fallback 플래그로는 못 가른다 — 키 미설정(503)·호출 실패(502)도 같은 플래그를 준다.
+    if (status === 429) {
+      setAiQuotaLeft(0);
+      onAiRemaining(0);
+    }
+    // 키 미설정(503)·상위 호출 실패(502)는 우리 쪽 사정이다. 조용히 내려가면 사용자는 "AI가 원래
+    // 이 정도"라고 오해하고, 우리는 기능이 죽은 줄도 모른다 — 서버 로그와 짝이 되는 화면 신호다.
+    if (status === 502 || status === 503) setAiServiceDown(true);
+    return { status, error: body?.error };
   }
 
   /**
@@ -994,37 +1034,34 @@ export default function Workspace({
     // 지우면 자체 키를 등록해 ①로 갈아탄 뒤에는 성공해도 배너가 영영 남는다 — 실제로 그랬다.
     setAiServiceDown(false);
     if ((localStorage.getItem("bh_gemini_key") || "").trim()) return runAiRecognition(raw);
-
-    setAutofillStatus({ msg: "AI 인식 중…", cls: "" });
-    const { status, body } = await call<{ fields: Record<string, string>; remaining: number }>(
-      "/api/extract",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: raw }),
-      },
-    );
-    if (body?.ok && body.fields) {
-      if (typeof body.remaining === "number") onAiRemaining(body.remaining);
-      const ok = fillParsed(body.fields, "AI ", true);
-      // 남은 횟수가 얼마 없으면 미리 알린다 — 갑자기 품질이 떨어진 것처럼 느끼지 않게
-      if (ok && typeof body.remaining === "number" && body.remaining <= 3) {
-        setAiQuotaLeft(body.remaining);
-      }
-      return ok;
-    }
+    const res = await recognizeViaService(raw);
+    if (typeof res === "boolean") return res;
     // 한도 소진·키 미설정·호출 실패 — 규칙 기반으로 내려간다 (fallback 플래그는 서버가 준다).
-    // 소진 판정은 상태 코드로 한다: 서버가 429를 내는 경우는 이것뿐이고, 문구(AI_QUOTA_ERROR)는
-    // 사용자에게 보이는 말이라 다듬는 순간 조건이 빗나가도 테스트는 전부 통과한다.
-    // fallback 플래그로는 못 가른다 — 키 미설정(503)·호출 실패(502)도 같은 플래그를 준다.
-    if (status === 429) {
-      setAiQuotaLeft(0);
-      onAiRemaining(0);
-    }
-    // 키 미설정(503)·상위 호출 실패(502)는 우리 쪽 사정이다. 조용히 내려가면 사용자는 "AI가 원래
-    // 이 정도"라고 오해하고, 우리는 기능이 죽은 줄도 모른다 — 서버 로그와 짝이 되는 화면 신호다.
-    if (status === 502 || status === 503) setAiServiceDown(true);
     return fillParsed(parseBeanText(raw), "", false);
+  }
+
+  /**
+   * 사진 인식(#1) — 사다리는 텍스트와 같되 ③이 없다. 사진은 AI만 읽을 수 있으므로, 대행이 막히면
+   * 왜 못 읽었는지와 다른 길(본인 키, 내용 붙여넣기)을 말하고 멈춘다.
+   */
+  async function recognizeImage(image: AiImage): Promise<boolean> {
+    setAiServiceDown(false);
+    if ((localStorage.getItem("bh_gemini_key") || "").trim()) return runAiRecognition({ image });
+    const res = await recognizeViaService({ image });
+    if (typeof res === "boolean") return res;
+    // 대행 장애 배너는 "간단한 규칙으로 채웠습니다"라고 말한다 — 사진은 규칙으로 채우지 않았으므로 끄고,
+    // 장애 사실은 아래 상태 줄이 대신 말한다.
+    setAiServiceDown(false);
+    const msg =
+      res.status === 429
+        ? "오늘 무료 AI 인식을 다 써서 사진은 읽을 수 없습니다 — 본인 키를 넣거나 내용을 붙여넣어 주세요."
+        : res.status === 413 || res.status === 415
+          ? `${res.error || "이 사진은 보낼 수 없습니다."} 다른 사진으로 해 보세요.`
+          : res.status === 502 || res.status === 503
+            ? "AI 인식이 지금 응답하지 않아 사진을 읽지 못했습니다 — 잠시 후 다시 시도하거나 내용을 붙여넣어 주세요."
+            : "사진을 읽지 못했습니다 — 잠시 후 다시 시도하거나 내용을 붙여넣어 주세요.";
+    setAutofillStatus({ msg, cls: "error" });
+    return false;
   }
 
   /**
@@ -1088,6 +1125,7 @@ export default function Workspace({
             setStatus={setAutofillStatus}
             call={call}
             recognizeText={recognizeText}
+            recognizeImage={recognizeImage}
             sourceUrl={form.SOURCE_URL}
             setSourceUrl={(v) => updateField("SOURCE_URL", v)}
             findByUrl={findByUrl}

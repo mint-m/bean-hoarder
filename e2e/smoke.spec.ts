@@ -1412,8 +1412,10 @@ test("랩: AI 대행을 쓰면 설정 서랍의 남은 횟수가 서버가 준 �
   await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
   await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
 
-  await page.getByPlaceholder("원두 [링크] 또는 [정보/노트] 붙여넣기").fill("MOCK ROASTERY Kenya AA washed");
-  await page.getByRole("button", { name: "채우기" }).click();
+  await page
+    .getByPlaceholder("원두 [링크] · [정보/노트] · [사진] 붙여넣기")
+    .fill("MOCK ROASTERY Kenya AA washed");
+  await page.getByRole("button", { name: "채우기", exact: true }).click();
   await expect(page.getByPlaceholder("ETHIOPIA", { exact: true })).toHaveValue("KENYA");
 
   await page.getByRole("button", { name: "설정" }).click();
@@ -1443,12 +1445,205 @@ test("랩: /api/me가 AI 대행보다 늦게 와도 남은 횟수는 더 새 값
   await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
   await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
 
-  await page.getByPlaceholder("원두 [링크] 또는 [정보/노트] 붙여넣기").fill("MOCK ROASTERY Kenya AA washed");
-  await page.getByRole("button", { name: "채우기" }).click();
+  await page
+    .getByPlaceholder("원두 [링크] · [정보/노트] · [사진] 붙여넣기")
+    .fill("MOCK ROASTERY Kenya AA washed");
+  await page.getByRole("button", { name: "채우기", exact: true }).click();
   await expect(page.getByPlaceholder("ETHIOPIA", { exact: true })).toHaveValue("KENYA");
 
   await page.getByRole("button", { name: "설정" }).click();
   await expect(page.getByText("오늘 7번 남음", { exact: false })).toBeVisible();
+});
+
+// 사진 인식(#1) — e2e 서버엔 서비스 키가 없으므로 /api/extract 응답만 가로챈다. 파일 선택 → 축소(JPEG) →
+// 대행 요청 → 폼 채움까지 한 줄로 이어지는지, 한도 소진 때 상태 줄과 배너가 서로 맞는 말을 하는지 본다.
+const PNG_1PX = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+async function labLogin(page: Page) {
+  await page.goto("/lab/");
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
+}
+
+test("랩: 사진으로 채우기 — JPEG로 줄여 대행에 보내고 폼을 채운다", async ({ page }) => {
+  const sent: { image?: { mimeType?: string; data?: string }; text?: unknown }[] = [];
+  await page.route("**/api/extract", (route) => {
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({
+      json: { ok: true, fields: { ROASTERY: "MOCK ROASTERY", ORIGIN: "KENYA" }, remaining: 7 },
+    });
+  });
+  await labLogin(page);
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles({ name: "bag.png", mimeType: "image/png", buffer: PNG_1PX });
+  await expect(page.getByPlaceholder("ETHIOPIA", { exact: true })).toHaveValue("KENYA");
+  // PNG로 골라도 JPEG(접두어 없는 base64)로 바꿔 보낸다 — 서버의 형식·매직 바이트 검사를 통과하는 모양
+  expect(sent.length).toBe(1);
+  expect(sent[0]?.text).toBeUndefined();
+  expect(sent[0]?.image?.mimeType).toBe("image/jpeg");
+  expect(sent[0]?.image?.data?.startsWith("/9j/")).toBe(true);
+});
+
+test("랩: 사진 인식 중 한도가 바닥나면 상태 줄과 배너가 같은 말을 한다", async ({ page }) => {
+  await page.route("**/api/extract", (route) =>
+    route.fulfill({
+      status: 429,
+      json: { ok: false, error: "오늘 AI 인식 한도를 다 썼습니다.", fallback: true },
+    }),
+  );
+  await labLogin(page);
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles({ name: "bag.png", mimeType: "image/png", buffer: PNG_1PX });
+  await expect(page.locator(".intake-status")).toContainText("사진은 읽을 수 없습니다");
+  // 사진은 규칙으로 채우지 않았다 — "규칙으로 채웁니다"만 말하는 배너가 같이 뜨면 모순이다
+  await expect(page.locator(".ai-nudge-msg")).toContainText("사진은 본인 키가 있어야 읽습니다");
+  // 입력 단계에 머문다 — 아무것도 못 채웠으니 검증 단계로 넘어가지 않는다
+  await expect(page.getByRole("button", { name: "사진으로 채우기" })).toBeEnabled();
+});
+
+test("랩: 세로로 아주 긴 통이미지는 보내지 않고 부분 캡처를 안내한다", async ({ page }) => {
+  let calls = 0;
+  await page.route("**/api/extract", (route) => {
+    calls++;
+    return route.fulfill({ json: { ok: true, fields: {}, remaining: 9 } });
+  });
+  await labLogin(page);
+  // 860×6,000px 같은 상세 페이지 통이미지 — 긴 변 1,536px로 줄이면 가로가 200px 남짓이 된다
+  const tall = await page.evaluate(() => {
+    const c = document.createElement("canvas");
+    c.width = 600;
+    c.height = 6000;
+    return c.toDataURL("image/png").split(",")[1] ?? "";
+  });
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles({ name: "detail.png", mimeType: "image/png", buffer: Buffer.from(tall, "base64") });
+  await expect(page.locator(".intake-status")).toHaveText(
+    "너무 긴 이미지는 줄이면 글자가 뭉개집니다 — 원두 정보 부분만 캡처해 올려 주세요.",
+  );
+  expect(calls).toBe(0);
+});
+
+test("랩: 조금만 줄이면 되는 가로 부분 캡처(Retina 1800×500)는 막지 않고 보낸다", async ({ page }) => {
+  let calls = 0;
+  await page.route("**/api/extract", (route) => {
+    calls++;
+    return route.fulfill({ json: { ok: true, fields: { ORIGIN: "KENYA" }, remaining: 9 } });
+  });
+  await labLogin(page);
+  const wide = await page.evaluate(() => {
+    const c = document.createElement("canvas");
+    c.width = 1800;
+    c.height = 500;
+    return c.toDataURL("image/png").split(",")[1] ?? "";
+  });
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles({ name: "label.png", mimeType: "image/png", buffer: Buffer.from(wide, "base64") });
+  await expect(page.getByPlaceholder("ETHIOPIA", { exact: true })).toHaveValue("KENYA");
+  expect(calls).toBe(1);
+});
+
+// 붙여넣기 경로 — 실제 클립보드 대신 paste 이벤트를 만들어 보낸다. times번을 **같은 틱에** 연달아 보내
+// React가 다시 그리기(busy 반영) 전에 두 번째가 들어오게 할 수 있다.
+// 만든 이벤트(isTrusted=false)는 막지 않아도 브라우저가 칸에 글자를 넣지 않는다 — 그래서 "칸이 비었다"로는
+// 기본 붙여넣기를 막았는지 알 수 없고, 이벤트마다 defaultPrevented를 돌려받아 직접 본다.
+const INTAKE_PLACEHOLDER = "원두 [링크] · [정보/노트] · [사진] 붙여넣기";
+async function pasteImage(
+  page: Page,
+  opts: { name: string; text?: string; times?: number },
+): Promise<boolean[]> {
+  return await page.getByPlaceholder(INTAKE_PLACEHOLDER).evaluate(
+    (el, { b64, name, text, times }) => {
+      const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+      const prevented: boolean[] = [];
+      for (let i = 0; i < times; i++) {
+        const dt = new DataTransfer();
+        dt.items.add(new File([bytes], name, { type: "image/png" }));
+        if (text != null) dt.setData("text/plain", text);
+        const ev = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+        el.dispatchEvent(ev);
+        prevented.push(ev.defaultPrevented);
+      }
+      return prevented;
+    },
+    { b64: PNG_1PX.toString("base64"), name: opts.name, text: opts.text ?? null, times: opts.times ?? 1 },
+  );
+}
+
+test("랩: 붙여넣기 — Finder 파일 복사(한글 이름이 NFD로 와도)는 사진으로, 글이 섞이면 글로 둔다", async ({
+  page,
+}) => {
+  let calls = 0;
+  await page.route("**/api/extract", (route) => {
+    calls++;
+    return route.fulfill({ status: 502, json: { ok: false, error: "x", fallback: true } });
+  });
+  await labLogin(page);
+  // 웹 페이지 복사처럼 글과 이미지가 함께 오면 글을 붙여넣는 기본 동작을 따른다 — 사진 인식은 하지 않는다
+  expect(await pasteImage(page, { name: "label.png", text: "Kenya AA Washed" })).toEqual([false]);
+  await page.waitForTimeout(500);
+  expect(calls).toBe(0);
+  // Finder 복사: 글자는 파일 이름뿐이고, macOS는 한글 이름을 NFD로 줄 수 있다
+  const name = "스크린샷 라벨.png";
+  // 사진으로 가져가면 기본 붙여넣기를 막아야 한다 — 안 막으면 실제 브라우저에선 파일 이름이 칸에 들어간다
+  expect(await pasteImage(page, { name, text: name.normalize("NFD") })).toEqual([true]);
+  await expect.poll(() => calls).toBe(1);
+});
+
+// 사진 준비 중 브라우저 내부 예외(PhotoError가 아닌 것) — 영문 원문 대신 일반 안내를 보이고, 잠금도 풀린다.
+test("랩: 사진을 준비하다 예상 못 한 오류가 나면 일반 안내를 보이고 다시 고를 수 있다", async ({ page }) => {
+  await page.addInitScript(() => {
+    HTMLCanvasElement.prototype.toDataURL = () => {
+      throw new Error("SecurityError: The operation is insecure.");
+    };
+  });
+  let calls = 0;
+  await page.route("**/api/extract", (route) => {
+    calls++;
+    return route.fulfill({ json: { ok: true, fields: {}, remaining: 9 } });
+  });
+  await labLogin(page);
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles({ name: "bag.png", mimeType: "image/png", buffer: PNG_1PX });
+  await expect(page.locator(".intake-status")).toHaveText(
+    "사진을 준비하지 못했습니다 — 다른 사진으로 해 보세요.",
+  );
+  await expect(page.getByRole("button", { name: "사진으로 채우기" })).toBeEnabled();
+  expect(calls).toBe(0);
+});
+
+test("랩: 같은 순간 두 번 붙여넣어도 사진 인식은 한 번만 나가고, 끝나면 다시 할 수 있다", async ({
+  page,
+}) => {
+  let calls = 0;
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route("**/api/extract", async (route) => {
+    calls++;
+    await held;
+    // 실패로 답해 입력 화면에 머물게 한다 — 그래야 잠금이 풀렸는지 다시 붙여넣어 볼 수 있다
+    await route.fulfill({ status: 502, json: { ok: false, error: "x", fallback: true } });
+  });
+  await labLogin(page);
+  await pasteImage(page, { name: "a.png", times: 2 });
+  await expect.poll(() => calls).toBe(1);
+  await page.waitForTimeout(500);
+  expect(calls).toBe(1);
+  release();
+  await expect(page.getByRole("button", { name: "사진으로 채우기" })).toBeEnabled();
+  await pasteImage(page, { name: "b.png" });
+  await expect.poll(() => calls).toBe(2);
 });
 
 // 퇴역(#112) 값 통과·기본값 검증: UI에서 걷어 낸 용량·소분일이
