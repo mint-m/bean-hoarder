@@ -3,8 +3,8 @@
 // 화면이 초대코드를 필수로 막아서 "누구나(open)" 모드에서도 빈 칸이면 가입이 안 됐다. 모드는 서버만 알므로
 // 화면은 PIN 형식만 보고 보내며, invite·closed 모드의 거절은 서버 메시지가 그대로 뜬다. 가입 모드는 서버
 // 전역 상태라 이 스펙은 global-state 프로젝트로 다른 스펙이 끝난 뒤 혼자 돈다(playwright.config.ts).
-// e2e D1은 실행 사이에 남는다 — 서버를 띄울 때(e2e:server) 가입 모드·시도 제한을 비우지만, 같은 실행의
-// 다른 테스트가 바뀐 모드를 만나지 않게 테스트마다 invite(e2e 기본)로 되돌린다.
+// e2e D1은 서버를 띄울 때(e2e:server) 통째로 새로 만든다 — 지난 실행의 가입 모드·시도 제한이 남지 않는다.
+// 같은 실행의 다른 테스트가 바뀐 모드를 만나지 않게 테스트마다 invite(e2e 기본)로 되돌린다.
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 
 test.describe.configure({ mode: "serial" });

@@ -87,6 +87,16 @@ app.get("/admin/flavor-candidates", authRequired, adminRequired, adminUnlocked, 
 app.get("/admin/settings", authRequired, adminRequired, adminUnlocked, getSettings);
 app.put("/admin/settings", authRequired, adminRequired, adminUnlocked, putSettings);
 
+/** 오류의 cause 사슬을 문자열로 — 순환·과도한 깊이는 끊는다. 없으면 undefined(로그에서 빠진다). */
+function causeChain(err: unknown): string[] | undefined {
+  const out: string[] = [];
+  for (let cur = (err as { cause?: unknown })?.cause; cur !== undefined && out.length < 5; ) {
+    out.push(String(cur));
+    cur = (cur as { cause?: unknown })?.cause;
+  }
+  return out.length ? out : undefined;
+}
+
 app.notFound(() => json({ ok: false, error: "not found" }, 404));
 // 5xx는 구조화 JSON으로 로깅 — wrangler pages deployment tail / 대시보드 Real-time Logs에서
 // method·path·stack으로 바로 원인을 추적할 수 있게 한다. 응답 형태는 종전과 동일.
@@ -96,8 +106,8 @@ app.onError((err, c) => {
       level: "error",
       msg: String(err),
       stack: err instanceof Error ? err.stack : undefined,
-      // drizzle은 실제 D1 오류를 cause에 싣고 msg에는 질의문만 남긴다 — 원인이 로그에서 빠지지 않게
-      cause: err instanceof Error && err.cause !== undefined ? String(err.cause) : undefined,
+      // 실제 원인은 cause 사슬에 있다(drizzle은 D1 오류를 cause에 싣고, 라우트가 감싸 던지기도 한다) — 로그에서 빠지지 않게
+      causes: causeChain(err),
       method: c.req.method,
       path: new URL(c.req.url).pathname,
     }),

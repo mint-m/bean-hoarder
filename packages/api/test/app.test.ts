@@ -447,15 +447,45 @@ test('등록: 번호 충돌이 아닌 DB 오류는 "채번 충돌"로 감추지 
     expect(res.status).toBe(500);
     expect(data.ok).toBe(false);
     expect(data.error).not.toContain("채번 충돌");
-    const line = JSON.parse(String(logged.mock.calls[0]?.[0])) as { path: string; cause?: string };
+    // 질의문·바인딩 값(원두 내용)은 응답에 내보내지 않는다 — 원인은 로그에만
+    expect(data.error).not.toMatch(/insert into|params:|DANCHE/i);
+    const line = JSON.parse(String(logged.mock.calls[0]?.[0])) as { path: string; causes?: string[] };
     expect(line.path).toBe("/api/beans");
-    expect(line.cause).toContain("simulated D1 outage");
+    expect(line.causes?.join("\n")).toContain("simulated D1 outage");
   } finally {
     logged.mockRestore();
     await env.DB.prepare("DROP TRIGGER fail_bean_insert").run();
   }
   // 실패한 요청은 번호 하나만 태운다(재시도로 셋을 태우지 않는다)
   expect((await addBean(user.auth)).data.key).toBe(seq(user.usercode, 2));
+});
+
+// 발급과 INSERT 사이에 같은 번호가 들어오는 경우(CSV 복원 등)는 재현이 어려워, 트리거가 UNIQUE 위반 문구로
+// INSERT를 거절하게 해 흉내 낸다 — isUniqueViolation은 오류 사슬의 그 문구로 판정한다.
+test('등록: 번호 충돌이면 다음 번호로 다시 발급하고, 세 번 연달아 충돌하면 "채번 충돌" 500', async () => {
+  const user = await signupUser();
+  const first = seq(user.usercode, 1);
+  await env.DB.prepare(
+    `CREATE TRIGGER clash_once BEFORE INSERT ON beans WHEN NEW.key = '${first}' BEGIN SELECT RAISE(ABORT, 'UNIQUE constraint failed: beans.key'); END`,
+  ).run();
+  try {
+    expect((await addBean(user.auth)).data).toEqual({ ok: true, key: seq(user.usercode, 2) });
+  } finally {
+    await env.DB.prepare("DROP TRIGGER clash_once").run();
+  }
+
+  await env.DB.prepare(
+    `CREATE TRIGGER clash_always BEFORE INSERT ON beans WHEN NEW.usercode = '${user.usercode}' BEGIN SELECT RAISE(ABORT, 'UNIQUE constraint failed: beans.key'); END`,
+  ).run();
+  try {
+    const { res, data } = await addBean(user.auth);
+    expect(res.status).toBe(500);
+    expect(data).toEqual({ ok: false, error: "채번 충돌 반복 (재시도 요망)" });
+  } finally {
+    await env.DB.prepare("DROP TRIGGER clash_always").run();
+  }
+  // 세 번의 재시도가 번호 셋(003~005)을 썼다 — 다음은 006
+  expect((await addBean(user.auth)).data.key).toBe(seq(user.usercode, 6));
 });
 
 test("목록: 내 원두만 KEY 순으로", async () => {
