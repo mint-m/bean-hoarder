@@ -323,3 +323,58 @@ test("원두 분류: 디카페인·인퓨즈드 키워드를 DECAF·INFUSED('1')
   assert.equal(plain.DECAF, undefined);
   assert.equal(plain.INFUSED, undefined);
 });
+
+// #192 — 단서(로스팅일·Roasted·볶은 날…)가 붙은 날짜는 로스팅일이다. 수확시기로 새면 라벨에 엉뚱한 연도가 찍힌다.
+test("로스팅 단서가 붙은 날짜는 ROAST_DATE(yy.mm.dd)로 넣고 수확시기에 넣지 않는다", () => {
+  const ko = parseBeanText("로스팅일 2026.12.15");
+  assert.equal(ko.ROAST_DATE, "26.12.15");
+  assert.equal(ko.HARVEST, undefined);
+
+  const en = parseBeanText("Roasted 2026-12-15");
+  assert.equal(en.ROAST_DATE, "26.12.15");
+  assert.equal(en.HARVEST, undefined);
+
+  const cases = [
+    ["Roast date: 2026/12/03", "26.12.03"],
+    ["볶은 날: 2026년 12월 3일", "26.12.03"],
+    ["로스팅 날짜 - 26.12.15", "26.12.15"],
+    ["Roasted on Dec 3, 2026", "26.12.03"],
+    ["로스팅일\n2026.12.15", "26.12.15"],
+  ];
+  for (const [text, want] of cases) {
+    const out = parseBeanText(text);
+    assert.equal(out.ROAST_DATE, want, text);
+    assert.equal(out.HARVEST, undefined, text);
+  }
+});
+
+test("로스팅일과 수확시기가 함께 있으면 각자 자리로 간다", () => {
+  const out = parseBeanText("Harvest: 2025/2026\nRoasted: 2026.12.15");
+  assert.equal(out.HARVEST, "25/26");
+  assert.equal(out.ROAST_DATE, "26.12.15");
+  // 단서 없는 본문 연도는 지금처럼 수확시기 후보다
+  const plain = parseBeanText("Ethiopia Guji 2025/26 crop, roasted 2026.12.01");
+  assert.equal(plain.HARVEST, "25/26");
+  assert.equal(plain.ROAST_DATE, "26.12.01");
+});
+
+test("로스팅 단서 비슷한 말(로스터리·로스팅 포인트)과 없는 날짜는 로스팅일이 아니다", () => {
+  assert.equal(parseBeanText("Roastery 2026-12-15").ROAST_DATE, undefined);
+  assert.equal(parseBeanText("로스팅 포인트: Light").ROAST_DATE, undefined);
+  assert.equal(parseBeanText("Roasted 2026-13-40").ROAST_DATE, undefined);
+});
+
+test("한글 국가명을 기존 표기(영문 대문자)로 인식한다", () => {
+  assert.equal(parseBeanText("에티오피아 구지 함벨라 워시드").ORIGIN, "ETHIOPIA");
+  assert.equal(parseBeanText("산지: 케냐").ORIGIN, "KENYA");
+  assert.equal(parseBeanText("국가\n콜롬비아").ORIGIN, "COLOMBIA");
+  assert.equal(parseBeanText("과테말라 우에우에테낭고").ORIGIN, "GUATEMALA");
+  assert.equal(parseBeanText("브라질 세하도 내추럴").ORIGIN, "BRAZIL");
+  assert.equal(parseBeanText("코스타리카 타라주").ORIGIN, "COSTA RICA");
+  assert.equal(parseBeanText("엘 살바도르 산타아나").ORIGIN, "EL SALVADOR");
+  // "인도"는 "인도네시아"에 들어 있다 — 긴 이름이 이긴다
+  assert.equal(parseBeanText("인도네시아 수마트라 만델링").ORIGIN, "INDONESIA");
+  assert.equal(parseBeanText("인도 몬순 말라바").ORIGIN, "INDIA");
+  // 영문 표기가 있으면 지금처럼 그쪽이다
+  assert.equal(parseBeanText("Kenya AA 케냐").ORIGIN, "KENYA");
+});

@@ -23,6 +23,37 @@ const ORIGIN_LIST = [
   "INDIA",
   "VIETNAM",
 ];
+// 한글 국가명 → ORIGIN_LIST 표기(#192). 국내 로스터리 페이지는 산지를 한글로만 적는 일이 흔하다.
+// 띄어 쓴 이름("코스타 리카")도 받도록 공백은 정규식에서 선택으로 바꾼다. 긴 이름부터 찾는다 —
+// "인도"는 "인도네시아"에 들어 있어 짧은 쪽을 먼저 보면 인도네시아가 인도가 된다.
+const ORIGIN_KO = [
+  ["에티오피아", "ETHIOPIA"],
+  ["이디오피아", "ETHIOPIA"],
+  ["콜롬비아", "COLOMBIA"],
+  ["컬럼비아", "COLOMBIA"],
+  ["브라질", "BRAZIL"],
+  ["케냐", "KENYA"],
+  ["과테말라", "GUATEMALA"],
+  ["온두라스", "HONDURAS"],
+  ["코스타 리카", "COSTA RICA"],
+  ["파나마", "PANAMA"],
+  ["페루", "PERU"],
+  ["인도네시아", "INDONESIA"],
+  ["예멘", "YEMEN"],
+  ["르완다", "RWANDA"],
+  ["부룬디", "BURUNDI"],
+  ["탄자니아", "TANZANIA"],
+  ["엘 살바도르", "EL SALVADOR"],
+  ["니카라과", "NICARAGUA"],
+  ["멕시코", "MEXICO"],
+  ["인도", "INDIA"],
+  ["베트남", "VIETNAM"],
+].sort((a, b) => b[0].length - a[0].length);
+// 앞이 한글이면 다른 낱말의 일부다("카인도시"의 "인도") — 뒤는 열어 둔다("콜롬비아산").
+const koOriginRe = (ko) => new RegExp(`(?<![가-힣])${ko.replace(/ /g, "\\s*")}`);
+function originFromKorean(s) {
+  return ORIGIN_KO.find(([ko]) => koOriginRe(ko).test(s))?.[1];
+}
 const PROCESS_LIST = [
   "Washed",
   "Natural",
@@ -196,6 +227,53 @@ function normalizeHarvestMonths(s) {
   return s;
 }
 
+// 로스팅일(#192) — 단서가 바로 앞에 붙은 날짜만 로스팅일로 본다. 단서 없는 날짜는 아래 6)이 수확시기
+// 후보로 읽으므로, 단서가 붙은 것을 먼저 떼어 내지 않으면 "로스팅일 2026.12.15"가 HARVEST=26이 된다.
+// 단서 뒤에 다른 낱말이 끼면("로스팅 포인트") 단서로 보지 않는다. "roast" 뒤에 영문자가 이어지면
+// ("Roastery") 단서가 아니다.
+const ROAST_CUE = String.raw`(?:로스팅\s*(?:일자|일|날짜|날)?|볶은\s*날(?:짜)?|roast(?:ed|ing)?(?![a-z])(?:\s*(?:date|day))?(?:\s+on)?)`;
+const ROAST_DATE_FORMS = [
+  // 2026년 12월 3일
+  [String.raw`(20\d{2})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일?`, (m) => [m[0], m[1], m[2]]],
+  // 2026.12.15 · 2026-12-15 · 2026/12/15 · 26.12.15
+  [String.raw`(20\d{2}|\d{2})\s*[.\-/]\s*(\d{1,2})\s*[.\-/]\s*(\d{1,2})\.?(?!\d)`, (m) => [m[0], m[1], m[2]]],
+  // Dec 3, 2026
+  [
+    String.raw`([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})`,
+    (m) => [m[2], MONTHS[m[0].toLowerCase()], m[1]],
+  ],
+  // 3 Dec 2026
+  [
+    String.raw`(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3,9})\.?,?\s+(20\d{2})`,
+    (m) => [m[2], MONTHS[m[1].toLowerCase()], m[0]],
+  ],
+];
+const ROAST_RE = new RegExp(
+  `${ROAST_CUE}[\\s:：\\-–—(]*(?:${ROAST_DATE_FORMS.map(([src]) => `(?:${src})`).join("|")})`,
+  "gi",
+);
+const GROUP_COUNTS = ROAST_DATE_FORMS.map(([src]) => new RegExp(`${src}|`).exec("").length - 1);
+
+/** 단서가 붙은 첫 날짜를 yy.mm.dd로 — 못 찾으면 null. 찾은 구간(단서 포함)은 rest에서 지운다. */
+function extractRoastDate(text) {
+  for (const hit of text.matchAll(ROAST_RE)) {
+    let at = 1;
+    for (const [i, [, pick]] of ROAST_DATE_FORMS.entries()) {
+      const groups = hit.slice(at, at + GROUP_COUNTS[i]);
+      at += GROUP_COUNTS[i];
+      if (groups[0] === undefined) continue;
+      const [y, mo, d] = pick(groups).map((v) => Number(v));
+      if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) break;
+      const p2 = (n) => String(n).padStart(2, "0");
+      return {
+        value: `${p2(y % 100)}.${p2(mo)}.${p2(d)}`,
+        rest: `${text.slice(0, hit.index)} ${text.slice(hit.index + hit[0].length)}`,
+      };
+    }
+  }
+  return null;
+}
+
 function normLabel(s) {
   return s.trim().toLowerCase().replace(/\s+/g, " ");
 }
@@ -208,8 +286,12 @@ function findFieldForLabel(raw) {
   return null;
 }
 
-export function parseBeanText(text) {
+export function parseBeanText(input) {
   const out = {};
+  // 로스팅일을 맨 먼저 떼어 낸다 — 남은 글은 지금까지와 똑같이 읽는다(그 날짜가 수확시기로 새지 않게).
+  const roast = extractRoastDate(input);
+  if (roast) out.ROAST_DATE = roast.value;
+  const text = roast ? roast.rest : input;
   const lines = text
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -302,8 +384,11 @@ export function parseBeanText(text) {
 
   // 라벨 인식으로 채운 산지는 원문 대소문자가 제각각이므로, 알려진 국가명이면 표준 표기(대문자)로 맞춘다.
   if (out.ORIGIN) {
-    const canon = ORIGIN_LIST.find((c) => c.toLowerCase() === out.ORIGIN.trim().toLowerCase());
-    out.ORIGIN = canon || out.ORIGIN.trim();
+    const v = out.ORIGIN.trim();
+    const canon =
+      ORIGIN_LIST.find((c) => c.toLowerCase() === v.toLowerCase()) ||
+      ORIGIN_KO.find(([ko]) => ko.replace(/ /g, "") === v.replace(/\s+/g, ""))?.[1];
+    out.ORIGIN = canon || v;
   }
 
   // 라벨 인식으로 채운 수확시기를 정규화: "2024/2025"→"24/25", 단일 "2024"→"24",
@@ -328,9 +413,9 @@ export function parseBeanText(text) {
 
   const whole = text.replace(/\s+/g, " ");
 
-  // 2) 산지: 알려진 국가명이 텍스트 어딘가에 있으면 채택 (라벨로 못 찾았을 때만)
+  // 2) 산지: 알려진 국가명(영문, 없으면 한글)이 텍스트 어딘가에 있으면 채택 (라벨로 못 찾았을 때만)
   if (!out.ORIGIN) {
-    const hit = ORIGIN_LIST.find((c) => new RegExp(`\\b${c}\\b`, "i").test(whole));
+    const hit = ORIGIN_LIST.find((c) => new RegExp(`\\b${c}\\b`, "i").test(whole)) || originFromKorean(whole);
     if (hit) out.ORIGIN = hit;
   }
 
