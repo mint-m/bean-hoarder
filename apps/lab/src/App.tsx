@@ -189,6 +189,7 @@ export default function App() {
       // 만료된 계정이 아닌 다른 계정으로 들어왔다 — 앞 계정이 고치던 원두의 주소를 물려받지 않는다
       // (같은 계정이면 남겨 둔다: 그 원두를 다시 열어 고치던 값을 되살린다)
       if (expired && next.usercode !== expiredUser) dropDeepLinkParams();
+      signingOut.current = false; // 새 세션이다 — 아직 안 끝난 앞 로그아웃이 이 세션을 지우지 않게(아래 signOut)
       setExpired(false);
       setAccount(next);
     },
@@ -196,6 +197,9 @@ export default function App() {
   );
 
   async function signOut() {
+    // 한 번만 — 느린 망에서 버튼을 연타하면 폐기 요청이 여러 번 가고, 늦게 끝난 것이 그 사이 다시 로그인한
+    // 세션까지 지웠다
+    if (signingOut.current) return;
     signingOut.current = true;
     // 서버 세션 폐기는 최선 노력 — 실패해도 로컬 세션은 지운다
     try {
@@ -206,6 +210,7 @@ export default function App() {
     } catch (_e) {
       /* 무시 */
     }
+    if (!signingOut.current) return; // 기다리는 사이 새로 로그인했다 — 그 세션은 건드리지 않는다
     clearSession();
     clearAdminToken(); // 관리 토큰도 함께 — 같은 탭에서 다시 로그인했을 때 키 없이 열리지 않게
     setSignOutSeq((n) => n + 1); // 주소의 원두 링크는 등록 화면이 내려간 뒤 지운다(위 효과)

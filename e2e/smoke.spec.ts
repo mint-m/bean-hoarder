@@ -1486,13 +1486,87 @@ test("랩: 수정 중 만료 뒤 다른 계정으로 로그인하면 앞 계정�
   await expireWhileEditing(page);
   const res = await page.request.post("/api/signup", { data: { invite: "e2e-invite", password: "1234" } });
   const { usercode } = (await res.json()) as { usercode: string };
-  await page.getByPlaceholder("ABCD").fill(usercode);
-  await page.getByPlaceholder("0000").fill("1234");
-  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
-  await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
+  await signInAs(page, usercode, "1234");
   await expect(page).not.toHaveURL(/edit=/);
   await expect(page.getByText("찾을 수 없습니다")).toHaveCount(0);
   await expect(page.getByText("되살렸습니다")).toHaveCount(0);
+});
+
+/** 로그인 화면에서 그 계정으로 들어가 원두 목록 응답까지 기다린다 — 목록 뒤에 뜨는 안내까지 단언할 수 있게 */
+async function signInAs(page: Page, usercode: string, pin: string): Promise<void> {
+  await page.getByPlaceholder("ABCD").fill(usercode);
+  await page.getByPlaceholder("0000").fill(pin);
+  const beansLoaded = page.waitForResponse(
+    (r) => r.request().method() === "GET" && r.url().endsWith("/api/beans"),
+  );
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
+  await beansLoaded;
+}
+
+// 재인쇄 링크(?print=KEY)도 목록을 받기 전에 만료되면 주소에 남는다 — 다른 계정이 들어오면 지운다
+test("랩: 재인쇄 링크를 열다 만료된 뒤 다른 계정으로 로그인하면 ?print=KEY를 지운다", async ({ page }) => {
+  await login(page);
+  await page.route(
+    "**/api/beans",
+    (route) => route.fulfill({ status: 401, json: { ok: false, error: "만료" } }),
+    {
+      times: 1,
+    },
+  );
+  await page.goto("/lab/?print=TEST26-001");
+  await expect(page.locator(".auth-notice")).toContainText("로그인이 만료되었습니다");
+  await expect(page).toHaveURL(/\?print=TEST26-001$/);
+
+  const res = await page.request.post("/api/signup", { data: { invite: "e2e-invite", password: "1234" } });
+  const { usercode } = (await res.json()) as { usercode: string };
+  await signInAs(page, usercode, "1234");
+  await expect(page).not.toHaveURL(/print=/);
+  await expect(page.getByText("찾을 수 없습니다")).toHaveCount(0);
+});
+
+// 로그아웃이 서버 세션 폐기를 기다리는 동안 다른 요청이 받은 401은 만료가 아니다 — 만료 안내로 로그인 화면을
+// 먼저 띄우지 않고, 로그아웃은 한 번만 가며, 끝나면 주소의 원두 링크를 지운다.
+test("랩: 로그아웃 도중 온 401은 만료로 치지 않고, 연타해도 세션 폐기는 한 번만 간다", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await expect(page.locator(".register-bar")).toContainText("TEST26-001 를 수정 중입니다");
+  await page.locator(".step-head").first().click();
+  const roastery = page.getByPlaceholder("SEY", { exact: true });
+  await roastery.fill(`${await roastery.inputValue()} X`);
+
+  let deletes = 0;
+  let releaseDelete: () => void = () => {};
+  const held = new Promise<void>((r) => {
+    releaseDelete = r;
+  });
+  await page.route("**/api/session", async (route) => {
+    if (route.request().method() !== "DELETE") return route.continue();
+    deletes++;
+    await held;
+    await route.continue();
+  });
+  await page.route("**/api/bean/TEST26-001", (route) =>
+    route.request().method() === "PUT"
+      ? route.fulfill({ status: 401, json: { ok: false, error: "만료" } })
+      : route.continue(),
+  );
+
+  const logout = page.getByRole("button", { name: "로그아웃" });
+  await logout.click();
+  await logout.click();
+  const put = page.waitForResponse((r) => r.request().method() === "PUT");
+  await page.getByRole("button", { name: "수정 저장 (TEST26-001)" }).click();
+  await put;
+  await expect(page.locator(".auth-notice")).toHaveCount(0);
+  await expect(logout).toBeVisible();
+
+  releaseDelete();
+  await expect(page.getByRole("button", { name: "이 브라우저에 로그인" })).toBeVisible();
+  await expect(page.locator(".auth-notice")).toHaveCount(0);
+  await expect(page).toHaveURL(/\/lab\/$/);
+  expect(deletes).toBe(1);
 });
 
 // 목록을 못 읽어 "새로고침해 보세요"가 뜨면 주소와 고치던 초안을 남겨, 안내대로 새로고침하면 그대로 돌아온다.
