@@ -262,6 +262,16 @@ h2 {
   border-radius: var(--radius-pill);
   padding: 1px 7px;
 }
+/* 찾은 값이 아니라 넣어 둔 추정값(로스팅일 기본값, #192) — 출처 배지보다 진하게, 점선으로 "아직 아님"을 말한다.
+   오류가 아니므로 --bad를 쓰지 않고, 장식이 아니므로 accent도 쓰지 않는다. */
+.ai-tag.estimate {
+  color: var(--ink);
+  border-style: dashed;
+  border-color: var(--ink);
+}
+.roast-estimate {
+  color: var(--ink);
+}
 .row2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
