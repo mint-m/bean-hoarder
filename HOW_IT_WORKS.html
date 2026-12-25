@@ -1065,6 +1065,13 @@ QR 크기는 203dpi 도트의 정수배로만 제시하고, 화면에는 dpi·�
 <li><p><strong>설정 서랍</strong> — 테마·AI 키·CSV 백업처럼 <strong>지금 할 일과 무관한 것</strong>은 우측 상단의 작은 버튼 뒤로 치운다
 (<a href="apps/lab/src/components/SettingsMenu.tsx">SettingsMenu</a>). 본 화면에 늘 펼쳐 두면 주 동선이 흐려진다.</p>
 </li>
+<li><p><strong>확인 시트</strong> — 되돌리기 어려운 동작(삭제·복원·덮어쓰기·중복 등록)은 브라우저 기본 <code>confirm()</code> 대신 덱 카드
+메뉴와 같은 바텀시트로 묻는다(#197): 제목은 질문, 설명은 결과, 주 동작 버튼은 무엇이 일어나는지 동사로
+(&quot;복원&quot;, &quot;삭제&quot;). 되돌릴 수 없는 동작이면 붉게 그리고 처음 포커스를 취소에 둔다. 더 가벼운 대안이 있으면
+같은 시트에 함께 권한다 — 덱 삭제 시트의 &quot;숨기기&quot;(라벨을 이미 붙였다면 대개 그쪽이 맞다). 오류는 <code>alert()</code>
+대신 토스트나 그 자리의 상태 문구로. 모양은 theme.css <code>.confirm-*</code>, 구현은 덱
+<a href="apps/web/src/lib/confirm-sheet.ts">confirm-sheet.ts</a> · 랩 <a href="apps/lab/src/components/ConfirmSheet.tsx">ConfirmSheet</a>.</p>
+</li>
 </ul>
 <h3 id="design-필요할-때만-보여준다-점진적-노출"><a class="anchor" href="#design-필요할-때만-보여준다-점진적-노출" aria-hidden="true">#</a>필요할 때만 보여준다 (점진적 노출)</h3>
 <p>우회로·예외 수단을 평소에 펼쳐 두면 그것만으로 화면이 무거워지고, 무엇이 주 동선인지 사라진다.

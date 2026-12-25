@@ -3,11 +3,12 @@
 // 서랍은 바깥을 누르면 닫힌다. 결과(추가·덮어쓰기·건너뜀)와 진행 중 여부는 닫았다 열어도 남아 있어야
 // 하므로 서랍(SettingsMenu)이 들고 여기로 내려준다. 진행 중에는 두 버튼을 잠가 요청이 겹치지 않게 한다.
 import type { Account } from "@bnhd/session";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { api } from "../lib/api";
 import { download } from "../lib/format";
 import type { WriteGate } from "../lib/restoring";
 import type { StatusLine } from "../types";
+import type { ConfirmOptions } from "./ConfirmSheet";
 
 const SAVING_MSG = "원두를 저장하는 중입니다 — 저장이 끝나면 다시 복원해 주세요.";
 
@@ -26,6 +27,8 @@ interface Props {
   onSessionExpired: () => void;
   /** 이 서랍이 아직 같은 계정의 것인가 — 늦게 끝난 읽기·내려받기가 다음 계정 화면에서 묻거나 보내지 않게 */
   isAlive: () => boolean;
+  /** 복원 전에 묻는 확인 시트 — 서랍(SettingsMenu)이 그린다 */
+  ask: (o: ConfirmOptions) => Promise<boolean>;
 }
 
 export default function BackupSettings({
@@ -39,10 +42,19 @@ export default function BackupSettings({
   writeGate,
   onSessionExpired,
   isAlive,
+  ask,
 }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
   // busy는 다음 렌더에야 바뀐다 — 같은 틱에 두 번 눌리거나 파일 선택과 내려받기가 겹쳐도 하나만 돌게 ref로 잠근다
   const running = useRef(false);
+  // 파일을 읽는 동안 "백업 복원" 버튼이 잠겨 포커스를 잃는다 — 확인 시트를 닫고 잠금이 풀리면 그 버튼으로 돌려준다
+  const restoreBtn = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (busy || !refocus.current) return;
+    refocus.current = false;
+    restoreBtn.current?.focus();
+  }, [busy]);
 
   async function locked(task: () => Promise<void>) {
     if (running.current || busy) return;
@@ -89,12 +101,15 @@ export default function BackupSettings({
         setStatus({ msg: SAVING_MSG, cls: "error" });
         return;
       }
-      if (
-        !confirm(
-          "백업 CSV의 내용으로 복원합니다.\n같은 KEY가 이미 있으면 백업 내용으로 덮어씁니다. 계속할까요?",
-        )
-      )
-        return;
+      refocus.current = true;
+      const ok = await ask({
+        title: "백업으로 복원할까요?",
+        body: "백업 CSV의 내용으로 복원합니다. 같은 KEY가 이미 있으면 백업 내용으로 덮어씁니다.",
+        confirmLabel: "복원",
+        danger: true,
+      });
+      // 묻는 동안 로그아웃·계정 전환이 있었다 — 이전 계정 토큰으로 보내지 않는다
+      if (!ok || !isAlive()) return;
       await restore(text);
     });
   }
@@ -151,7 +166,7 @@ export default function BackupSettings({
         <button type="button" disabled={busy} onClick={() => locked(exportCsv)}>
           백업 다운로드
         </button>
-        <button type="button" disabled={busy} onClick={() => fileRef.current?.click()}>
+        <button ref={restoreBtn} type="button" disabled={busy} onClick={() => fileRef.current?.click()}>
           백업 복원
         </button>
       </div>

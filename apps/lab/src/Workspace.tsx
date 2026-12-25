@@ -8,6 +8,7 @@ import { canonicalizeNotes, parseNotes, serializeNotes } from "@bnhd/schema/flav
 import { canonicalRoast } from "@bnhd/schema/roast";
 import type { Account } from "@bnhd/session";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useConfirm } from "./components/ConfirmSheet";
 import DesignCard from "./components/DesignCard";
 import IntakeCard from "./components/IntakeCard";
 import PrintPanel from "./components/PrintPanel";
@@ -200,6 +201,7 @@ export default function Workspace({
   const restoreSyncPending = useRef(false);
   const applyRestoreList = useRef<(list: BeanPublicRow[] | null) => void>(() => {});
   const openSeq = useRef(0); // 처음부터·다른 원두 열기마다 오른다 — 늦게 온 저장 응답이 지금 화면의 것인지 가린다
+  const { ask, sheet: confirmSheet } = useConfirm();
   function isDirty(): boolean {
     const saved = savedFormRef.current;
     return (Object.keys(saved) as FormKey[]).some((k) => formRef.current[k] !== saved[k]);
@@ -670,15 +672,20 @@ export default function Workspace({
       setStatus({ msg: RESTORING_MSG, cls: "error" });
       return;
     }
+    // 확인 시트에 답하는 동안 다른 원두로 넘어갔다면 그 답으로 지금 화면을 저장하지 않는다
+    const askedSeq = openSeq.current;
     if (mode === "new") {
       const dup = findDuplicate(beans || [], row);
       if (
         dup &&
-        !confirm(
-          `이미 같은 원두가 등록돼 있습니다 — ${dup.KEY}\n` +
-            `산지·지역·농장·생산자·랏·품종·가공방식·로스팅일 등이 모두 같습니다.\n\n` +
-            `같은 원두는 기존 KEY의 라벨을 다시 뽑으세요. 그래도 새로 등록할까요?`,
-        )
+        !(await ask({
+          title: "이미 같은 원두가 등록돼 있습니다",
+          body:
+            `${dup.KEY} 와 산지·지역·농장·생산자·랏·품종·가공방식·로스팅일 등이 모두 같습니다.\n` +
+            "같은 원두는 기존 KEY의 라벨을 다시 뽑으세요.",
+          confirmLabel: "그래도 새로 등록",
+          cancelLabel: "등록 취소",
+        }))
       ) {
         setStatus({
           msg: `등록을 취소했습니다 — 기존 ${dup.KEY}는 덱의 카드 메뉴에서 다시 인쇄할 수 있습니다.`,
@@ -701,14 +708,19 @@ export default function Workspace({
     if (
       mode === "edit" &&
       staleRef.current &&
-      !confirm(
-        "복원 뒤 원두를 다시 읽지 못해, 이 화면이 복원 전 값일 수 있습니다.\n" +
-          "지금 저장하면 방금 복원한 값을 이 화면의 값으로 덮어씁니다. 계속할까요?",
-      )
+      !(await ask({
+        title: "복원한 값을 덮어쓸까요?",
+        body:
+          "복원 뒤 원두를 다시 읽지 못해, 이 화면이 복원 전 값일 수 있습니다.\n" +
+          "지금 저장하면 방금 복원한 값을 이 화면의 값으로 덮어씁니다.",
+        confirmLabel: "덮어쓰고 저장",
+        danger: true,
+      }))
     ) {
       setStatus({ msg: STALE_MSG, cls: "error" });
       return;
     }
+    if (openSeq.current !== askedSeq) return;
     const payload: Record<string, string> = { ...row, YEAR: YY };
     delete payload.KEY;
     const wasEdit = mode === "edit";
@@ -1217,6 +1229,7 @@ export default function Workspace({
           />
         </PrintPanel>
       )}
+      {confirmSheet}
     </div>
   );
 }

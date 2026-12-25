@@ -1,7 +1,7 @@
 // 스모크 e2e — 서비스의 핵심 동선이 실제 브라우저에서 끝까지 동작하는지 확인한다.
 // DB는 e2e 전용 persist 디렉터리(.wrangler-e2e)라 라이브·로컬 개발 데이터와 격리된다.
 import { readFile, writeFile } from "node:fs/promises";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 
 /** 시드의 TEST 계정으로 랩에 로그인한다 */
 async function login(page: Page): Promise<void> {
@@ -10,6 +10,36 @@ async function login(page: Page): Promise<void> {
   await page.getByPlaceholder("0000").fill("0000");
   await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
   await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
+}
+
+// 확인 시트(#197) — 브라우저 기본 confirm() 대신 뜨는 서비스 확인 창. 이름(제목)으로 찾는다.
+const RESTORE_SHEET = "백업으로 복원할까요?";
+const DUP_SHEET = "이미 같은 원두가 등록돼 있습니다";
+const OVERWRITE_SHEET = "복원한 값을 덮어쓸까요?";
+
+/** 확인 시트의 버튼을 누르고 시트가 닫힐 때까지 기다린다 */
+async function answerSheet(page: Page, title: string, button: string): Promise<void> {
+  const sheet = page.getByRole("dialog", { name: title });
+  await sheet.getByRole("button", { name: button, exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+}
+
+/** 설정 서랍에서 백업 CSV를 고르고 복원 확인 시트에 "복원"으로 답한다 */
+async function restoreFrom(page: Page, file: Parameters<Page["setInputFiles"]>[1]): Promise<void> {
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await answerSheet(page, RESTORE_SHEET, "복원");
+}
+
+/**
+ * 같은 원두가 이미 있으면 뜨는 중복 확인 시트에 "그래도 새로 등록"으로 답한다. e2e DB는 실행 간 유지돼
+ * 두 번째 실행부터 걸리므로 뜰 때만 답한다 — 예전 page.on("dialog", (d) => d.accept())의 자리다.
+ */
+async function acceptDuplicateSheet(page: Page): Promise<Locator> {
+  const sheet = page.getByRole("dialog", { name: DUP_SHEET });
+  await page.addLocatorHandler(sheet, async (s) => {
+    await s.getByRole("button", { name: "그래도 새로 등록", exact: true }).click();
+  });
+  return sheet; // removeLocatorHandler에 넘길 것
 }
 
 test("공개 조회: QR 상세 카드가 렌더링된다", async ({ page }) => {
@@ -75,9 +105,9 @@ test("랜딩: 데모 링크와 소개 문구가 없고, DEMO26-001·빈 칸 조�
 });
 
 test("랩: 로그인 → 순차 검증 입력 → 등록 → 인쇄 화면 → 덱에서 카드 확인", async ({ page }) => {
-  // 같은 원두를 다시 등록하면 확인 창이 뜬다(식별 필드가 전부 일치). e2e DB는 실행 간 유지되므로
+  // 같은 원두를 다시 등록하면 확인 시트가 뜬다(식별 필드가 전부 일치). e2e DB는 실행 간 유지되므로
   // 두 번째 실행부터 실제로 걸린다 — 계속 진행을 선택해 원래 동선을 그대로 검증한다.
-  page.on("dialog", (d) => d.accept());
+  await acceptDuplicateSheet(page);
   await page.goto("/lab/");
 
   // 시드의 TEST 계정으로 로그인. 시드는 구형 해시라 세션 발급 + 무중단 업그레이드 경로까지 커버된다.
@@ -287,6 +317,100 @@ test("정보 수정: 덱 카드 메뉴에서 편집으로 열고, 뒤로가기 �
   await expect(page).toHaveURL(/\/deck$/);
 });
 
+// 삭제는 되돌릴 수 없고 인쇄된 라벨의 QR까지 죽인다(#197). 브라우저 confirm 대신 확인 시트로 묻고, 같은 시트에서
+// 덜 파괴적인 숨기기를 권한다. 취소·Esc는 아무것도 바꾸지 않고 포커스를 연 카드 메뉴(⋯)로 돌려준다.
+test("덱: 삭제는 확인 시트로 묻고, 취소·Esc는 그대로 두며, 숨기기를 함께 권한다", async ({ page }) => {
+  const native: string[] = [];
+  page.on("dialog", (d) => {
+    native.push(d.message());
+    void d.dismiss();
+  });
+  await login(page);
+  const token = await page.evaluate(() => localStorage.getItem("bh_session"));
+  const res = await page.request.post("/api/beans", {
+    headers: { Authorization: `Bearer ${token}` },
+    data: {
+      ROASTERY: "SHEET ROASTERY",
+      ORIGIN: "KENYA",
+      COFFEE_NAME: `Sheet ${Date.now().toString(36)}`,
+      VARIETY: "SL28",
+      PROCESS: "Washed",
+      ROAST_DATE: "26.06.01",
+    },
+  });
+  const { key } = (await res.json()) as { key: string };
+  const writes: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "DELETE" || r.method() === "PATCH")
+      writes.push(`${r.method()} ${new URL(r.url()).pathname}`);
+  });
+
+  await page.goto("/deck");
+  await page.locator("#filter").fill(key);
+  const card = page.locator(`.wcard[data-key="${key}"]`);
+  const menu = card.locator(".wcard-menu");
+  const sheet = page.getByRole("dialog", { name: `${key} 를 삭제할까요?` });
+  const openDelete = async () => {
+    await menu.click();
+    await page.locator("#sheet-backdrop").getByRole("button", { name: "삭제", exact: true }).click();
+    await expect(sheet).toBeVisible();
+  };
+
+  // 되돌릴 수 없는 동작 앞이라 처음 포커스는 취소 — 엔터 한 번에 지워지지 않는다
+  await openDelete();
+  await expect(sheet).toContainText("라벨을 이미 인쇄했다면 숨기기를 권합니다");
+  await expect(sheet.getByRole("button", { name: "취소" })).toBeFocused();
+  await sheet.getByRole("button", { name: "취소" }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(card).toBeVisible();
+  await expect(menu).toBeFocused();
+
+  await openDelete();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await expect(card).toBeVisible();
+  await expect(menu).toBeFocused();
+  expect(writes, "취소·Esc는 아무것도 바꾸지 않는다").toEqual([]);
+
+  // 숨기기는 덱의 숨기기 동작 그대로 — 카드는 남고 흐리게 맨 아래로 간다
+  await openDelete();
+  await sheet.getByRole("button", { name: "숨기기", exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(card).toHaveClass(/archived/);
+  expect(writes).toEqual([`PATCH /api/bean/${key}/archive`]);
+  expect((await page.request.get(`/api/bean/${key}`)).status(), "숨긴 원두의 QR은 그대로 열린다").toBe(200);
+
+  // 이미 숨긴 원두에는 숨기기를 권하지 않는다 — 덱의 숨기기는 토글이라 그 버튼은 숨김을 푼다
+  await openDelete();
+  await expect(sheet.getByRole("button", { name: "숨기기", exact: true })).toHaveCount(0);
+  await expect(sheet).not.toContainText("권합니다");
+  await sheet.getByRole("button", { name: "삭제", exact: true }).click();
+  await expect(card).toHaveCount(0);
+  expect(writes).toEqual([`PATCH /api/bean/${key}/archive`, `DELETE /api/bean/${key}`]);
+  expect((await page.request.get(`/api/bean/${key}`)).status()).toBe(404);
+  expect(native, "브라우저 기본 확인 창을 띄웠다").toEqual([]);
+});
+
+// 숨기기·삭제 실패는 alert() 대신 토스트로 알린다(#197) — 화면을 막지 않고, 스크린리더엔 바로 읽힌다.
+test("덱: 숨기기가 실패하면 브라우저 alert 대신 토스트로 알린다", async ({ page }) => {
+  const native: string[] = [];
+  page.on("dialog", (d) => {
+    native.push(d.message());
+    void d.dismiss();
+  });
+  await login(page);
+  await page.route("**/api/bean/TEST26-001/archive", (r) =>
+    r.fulfill({ status: 500, json: { ok: false, error: "숨기기 서버 오류" } }),
+  );
+  await page.goto("/deck");
+  await page.locator("#filter").fill("TEST26-001");
+  await page.locator('.wcard[data-key="TEST26-001"] .wcard-menu').click();
+  await page.locator("#sheet-backdrop").getByRole("button", { name: "숨기기", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveText("숨기기 서버 오류");
+  await expect(page.locator('.wcard[data-key="TEST26-001"]')).not.toHaveClass(/archived/);
+  expect(native, "브라우저 기본 alert를 띄웠다").toEqual([]);
+});
+
 test("랩: 덱에서 넘어온 KEY가 없으면 빈 화면 대신 이유를 말한다", async ({ page }) => {
   await login(page);
   await page.goto("/lab/?print=TEST26-999");
@@ -332,7 +456,6 @@ test("랩: 저장하지 않은 수정은 뒤로가기로도 인쇄 화면에 들
 
 // 복원은 어느 화면에서든 서랍으로 한다 — 열어 둔 원두가 바뀌었으면 미리보기도 복원한 값이어야 옛 값이 인쇄되지 않는다.
 test("랩: 인쇄 화면을 열어 둔 채 CSV를 복원하면 그 원두를 다시 읽는다", async ({ page }, info) => {
-  page.on("dialog", (d) => d.accept());
   await login(page);
   const stamp = Date.now().toString(36);
   const [before, after] = [`Restore Before ${stamp}`, `Restore After ${stamp}`];
@@ -362,7 +485,7 @@ test("랩: 인쇄 화면을 열어 둔 채 CSV를 복원하면 그 원두를 다
   const edited = info.outputPath("restore.csv");
   await writeFile(edited, csv.replace(before, after));
 
-  await page.getByLabel("복원할 CSV 파일").setInputFiles(edited);
+  await restoreFrom(page, edited);
   await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
   await expect(preview).toContainText(after);
   await expect(page.locator(".print-stage")).toContainText(`복원한 값으로 ${key} 를 다시 불러왔습니다`);
@@ -373,7 +496,6 @@ test("랩: 인쇄 화면을 열어 둔 채 CSV를 복원하면 그 원두를 다
 test("랩: 고치던 중에 CSV를 복원하면 입력을 지키고 알리며, 인쇄는 저장 뒤에만 열린다", async ({
   page,
 }, info) => {
-  page.on("dialog", (d) => d.accept());
   await login(page);
   const stamp = Date.now().toString(36);
   const [before, after] = [`Dirty Before ${stamp}`, `Dirty After ${stamp}`];
@@ -402,7 +524,7 @@ test("랩: 고치던 중에 CSV를 복원하면 입력을 지키고 알리며, �
   const csv = await readFile(await (await downloading).path(), "utf8");
   const edited = info.outputPath("restore-dirty.csv");
   await writeFile(edited, csv.replace(before, after));
-  await page.getByLabel("복원할 CSV 파일").setInputFiles(edited);
+  await restoreFrom(page, edited);
   await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
   await page.keyboard.press("Escape");
 
@@ -415,7 +537,6 @@ test("랩: 고치던 중에 CSV를 복원하면 입력을 지키고 알리며, �
 
 // 복원은 됐는데 다시 읽지 못하면 화면이 복원 전 값일 수 있다 — 인쇄 화면에서 물리고, 다시 읽을 때까지 인쇄를 막는다.
 test("랩: 복원 뒤 원두를 다시 읽지 못하면 인쇄를 막고 덱에서 다시 열도록 안내한다", async ({ page }) => {
-  page.on("dialog", (d) => d.accept());
   await login(page);
   await page.goto("/lab/?print=TEST26-001");
   await expect(page.locator(".print-stage")).toBeVisible();
@@ -425,7 +546,7 @@ test("랩: 복원 뒤 원두를 다시 읽지 못하면 인쇄를 막고 덱에�
   await page.getByRole("button", { name: "백업 다운로드" }).click();
   const file = await (await downloading).path();
   await page.route("**/api/beans", (r) => r.abort());
-  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await restoreFrom(page, file);
   await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
   await page.keyboard.press("Escape");
 
@@ -436,7 +557,6 @@ test("랩: 복원 뒤 원두를 다시 읽지 못하면 인쇄를 막고 덱에�
 
 // 다시 읽기가 한 번 실패한 뒤 다시 복원해 성공하면, 원두 값이 그대로여도 실패 문구가 남아 풀린 인쇄 버튼과 어긋나지 않는다.
 test("랩: 복원 뒤 다시 읽기가 실패했다가 다음 복원에서 성공하면 실패 문구를 지운다", async ({ page }) => {
-  page.on("dialog", (d) => d.accept());
   await login(page);
   await page.goto("/lab/?edit=TEST26-001");
   await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
@@ -446,7 +566,7 @@ test("랩: 복원 뒤 다시 읽기가 실패했다가 다음 복원에서 성�
   await page.getByRole("button", { name: "백업 다운로드" }).click();
   const file = await (await downloading).path();
   await page.route("**/api/beans", (r) => r.abort());
-  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await restoreFrom(page, file);
   await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
   await page.keyboard.press("Escape");
   await expect(page.getByText(/복원 뒤 원두를 다시 읽지 못했습니다/)).toBeVisible();
@@ -465,7 +585,7 @@ test("랩: 복원 뒤 다시 읽기가 실패했다가 다음 복원에서 성�
   const imported = page.waitForResponse(
     (r) => r.url().includes("/api/import") && r.request().method() === "POST",
   );
-  await page.getByLabel("복원할 CSV 파일").setInputFiles(file); // 같은 백업 — 이 원두의 값은 바뀌지 않는다
+  await restoreFrom(page, file); // 같은 백업 — 이 원두의 값은 바뀌지 않는다
   await imported;
   await page.keyboard.press("Escape");
   // 실패가 남아 있어도 지금은 다시 확인하는 중이다 — 덱으로 보내지 않고 확인 중이라고 말한다
@@ -478,7 +598,6 @@ test("랩: 복원 뒤 다시 읽기가 실패했다가 다음 복원에서 성�
 
 // 복원은 끝났지만 다시 읽기 응답이 오기 전에는 화면이 복원 전 값이다 — 그 사이 인쇄·내려받기·저장을 막는다.
 test("랩: 복원 뒤 다시 읽기 응답이 오기 전에는 인쇄와 저장을 막는다", async ({ page }) => {
-  page.on("dialog", (d) => d.accept());
   await login(page);
   await page.goto("/lab/?print=TEST26-001");
   const stage = page.locator(".print-stage");
@@ -496,7 +615,7 @@ test("랩: 복원 뒤 다시 읽기 응답이 오기 전에는 인쇄와 저장�
     await gate;
     await r.continue();
   });
-  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await restoreFrom(page, file);
   await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
   await page.keyboard.press("Escape");
 
@@ -527,7 +646,7 @@ test("랩: 복원 뒤 다시 읽기 응답이 오기 전에는 인쇄와 저장�
 
 // 복원 확인 잠금은 열어 둔 원두의 것이다 — 처음부터 새 원두를 등록하면 옛 응답을 기다리지 않고 인쇄할 수 있다.
 test("랩: 복원 확인 중에 처음부터 새 원두를 등록하면 그 원두는 바로 인쇄할 수 있다", async ({ page }) => {
-  page.on("dialog", (d) => d.accept());
+  await acceptDuplicateSheet(page);
   await login(page);
   await page.goto("/lab/?edit=TEST26-001");
   await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
@@ -545,7 +664,7 @@ test("랩: 복원 확인 중에 처음부터 새 원두를 등록하면 그 원�
     await gate;
     await r.continue();
   });
-  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await restoreFrom(page, file);
   await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: "라벨 인쇄 — 복원한 값 확인 중" })).toBeDisabled();
@@ -575,7 +694,6 @@ async function backupFile(page: Page): Promise<string> {
 
 // 복원 요청이 도는 동안 서버의 원두는 덮어써지는 중이다 — "복원 완료" 전에도 열어 둔 원두의 인쇄·저장을 막는다.
 test("랩: CSV 복원 요청이 도는 동안에도 인쇄와 저장을 막는다", async ({ page }) => {
-  page.on("dialog", (d) => d.accept());
   await login(page);
   await page.goto("/lab/?print=TEST26-001");
   const stage = page.locator(".print-stage");
@@ -590,7 +708,7 @@ test("랩: CSV 복원 요청이 도는 동안에도 인쇄와 저장을 막는�
     await gate;
     await r.continue();
   });
-  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await restoreFrom(page, file);
   await expect(page.getByText("복원 중…")).toBeVisible();
   await page.keyboard.press("Escape");
 
@@ -611,7 +729,6 @@ test("랩: CSV 복원 요청이 도는 동안에도 인쇄와 저장을 막는�
 
 // 복원은 50개씩 나눠 쓰므로 실패해도 앞 묶음은 덮어썼을 수 있다 — 실패해도 다시 읽고, 잠금은 그 응답이 푼다.
 test("랩: CSV 복원이 실패해도 열어 둔 원두를 다시 읽고 잠금을 푼다", async ({ page }) => {
-  page.on("dialog", (d) => d.accept());
   await login(page);
   await page.goto("/lab/?edit=TEST26-001");
   await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
@@ -621,7 +738,7 @@ test("랩: CSV 복원이 실패해도 열어 둔 원두를 다시 읽고 잠금�
     r.fulfill({ status: 500, json: { ok: false, error: "복원 서버 오류" } }),
   );
   const reread = page.waitForRequest((r) => r.method() === "GET" && r.url().endsWith("/api/beans"));
-  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await restoreFrom(page, file);
   await expect(page.getByText("복원 서버 오류")).toBeVisible();
   await reread;
   await page.keyboard.press("Escape");
@@ -630,7 +747,6 @@ test("랩: CSV 복원이 실패해도 열어 둔 원두를 다시 읽고 잠금�
 
 // 복원한 목록에 열어 둔 원두가 없으면(다른 화면에서 지움) 잠금만 풀고 남으면 없는 KEY의 QR을 인쇄하게 된다.
 test("랩: 복원 뒤 열어 둔 원두가 목록에 없으면 인쇄를 막고 알린다", async ({ page }) => {
-  page.on("dialog", (d) => d.accept());
   await login(page);
   await page.goto("/lab/?print=TEST26-001");
   await expect(page.locator(".print-stage")).toBeVisible();
@@ -643,7 +759,7 @@ test("랩: 복원 뒤 열어 둔 원두가 목록에 없으면 인쇄를 막고 
     json.beans = json.beans.filter((b) => b.KEY !== "TEST26-001");
     await r.fulfill({ response: res, json });
   });
-  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await restoreFrom(page, file);
   await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
   await page.keyboard.press("Escape");
 
@@ -733,11 +849,6 @@ test("랩: 저장 응답을 기다리는 동안에는 인쇄 화면에 들어가
 
 // 저장과 복원이 서버에서 겹치면 어느 쪽이 나중에 썼는지 몰라 화면을 맞출 수 없다 — 둘은 서로 배제한다.
 test("랩: 저장 응답을 기다리는 동안에는 CSV 복원을 묻지도 보내지도 않는다", async ({ page }) => {
-  const dialogs: string[] = [];
-  page.on("dialog", (d) => {
-    dialogs.push(d.message());
-    d.accept();
-  });
   await login(page);
   await page.goto("/lab/?edit=TEST26-001");
   await expect(page.getByRole("button", { name: "라벨 인쇄 →" })).toBeEnabled();
@@ -751,29 +862,26 @@ test("랩: 저장 응답을 기다리는 동안에는 CSV 복원을 묻지도 �
   const { puts, release } = await holdSave(page);
   await page.getByRole("button", { name: /^수정 저장/ }).click();
   await expect.poll(() => puts.length).toBe(1);
-  dialogs.length = 0;
   await page.getByRole("button", { name: "설정" }).click();
   await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
   await expect(page.getByText(/원두를 저장하는 중입니다 — 저장이 끝나면 다시 복원해 주세요/)).toBeVisible();
   expect(imports, "저장 중에는 복원 요청을 보내지 않는다").toEqual([]);
-  // 확인 창이 떠 있는 동안에는 저장이 끝나지 않는다 — 묻고 나서 거절하지 않는다
-  expect(dialogs, "저장 중에는 복원 확인 창을 띄우지 않는다").toEqual([]);
+  // 저장이 도는 중에 묻고 나서 "복원"을 거절하지 않는다 — 아예 묻지 않는다
+  await expect(
+    page.getByRole("dialog", { name: RESTORE_SHEET }),
+    "저장 중에는 복원을 묻지 않는다",
+  ).toHaveCount(0);
   await page.keyboard.press("Escape");
 
   release();
   await expect(page.locator(".print-stage")).toBeVisible({ timeout: 15_000 });
   // 저장이 끝나면 복원할 수 있다
   await page.getByRole("button", { name: "설정" }).click();
-  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await restoreFrom(page, file);
   await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
 });
 
 test("랩: CSV 복원이 도는 동안에는 새 원두 등록을 묻지도 보내지도 않는다", async ({ page }) => {
-  const dialogs: string[] = [];
-  page.on("dialog", (d) => {
-    dialogs.push(d.message());
-    d.accept();
-  });
   await login(page);
   const fillGateBean = async () => {
     await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
@@ -783,10 +891,13 @@ test("랩: CSV 복원이 도는 동안에는 새 원두 등록을 묻지도 보�
     await page.getByPlaceholder("Washed", { exact: true }).fill("Washed");
     await page.getByPlaceholder("SL9", { exact: true }).fill("SL28");
   };
-  // 같은 원두를 먼저 등록해 둔다 — 아래의 등록은 중복 확인 창이 뜰 자리다
+  // 같은 원두를 먼저 등록해 둔다 — 아래의 등록은 중복 확인 시트가 뜰 자리다.
+  // (e2e DB가 실행 간 유지돼 이 첫 등록도 두 번째 실행부터는 중복으로 걸린다 — 그때만 답한다)
+  const dupSheet = await acceptDuplicateSheet(page);
   await fillGateBean();
   await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
   await expect(page.locator(".print-stage")).toContainText("등록 완료", { timeout: 15_000 });
+  await page.removeLocatorHandler(dupSheet);
   await page.getByRole("button", { name: "새 원두 등록" }).click();
 
   const file = await backupFile(page);
@@ -802,28 +913,27 @@ test("랩: CSV 복원이 도는 동안에는 새 원두 등록을 묻지도 보�
   page.on("request", (r) => {
     if (r.method() === "POST" && r.url().endsWith("/api/beans")) posts.push(r.url());
   });
-  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await restoreFrom(page, file);
   await expect(page.getByText("복원 중…")).toBeVisible();
   await page.keyboard.press("Escape");
 
   await fillGateBean();
-  dialogs.length = 0;
   await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
   await expect(page.getByText(/CSV 복원이 도는 중입니다 — 복원이 끝나면 다시 눌러 주세요/)).toBeVisible();
   expect(posts, "복원 중에는 등록 요청을 보내지 않는다").toEqual([]);
-  // 확인 창이 떠 있는 동안에는 복원이 끝나지 않는다 — 중복을 묻고 나서 거절하지 않는다
-  expect(dialogs, "복원 중에는 중복 확인 창을 띄우지 않는다").toEqual([]);
+  // 복원이 도는 중에 중복을 묻고 나서 등록을 거절하지 않는다 — 아예 묻지 않는다
+  await expect(dupSheet, "복원 중에는 중복을 묻지 않는다").toHaveCount(0);
 
   // 복원이 끝나면(잠금이 풀린 뒤 일어나는 다시 읽기로 확인) 한 번만 눌러 등록한다
   const reread = page.waitForRequest((r) => r.method() === "GET" && r.url().endsWith("/api/beans"));
   release();
   await reread;
   await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  // 복원이 끝나면 중복을 묻는다 — 답하기 전에는 보내지 않는다
+  await expect(dupSheet).toBeVisible();
+  expect(posts, "중복 확인에 답하기 전에 등록을 보냈다").toEqual([]);
+  await answerSheet(page, DUP_SHEET, "그래도 새로 등록");
   await expect.poll(() => posts.length).toBeGreaterThan(0);
-  expect(
-    dialogs.some((m) => m.includes("이미 같은 원두")),
-    "복원이 끝나면 중복을 묻는다",
-  ).toBe(true);
   await expect(page.locator(".print-stage")).toContainText("등록 완료", { timeout: 15_000 });
 });
 
@@ -831,7 +941,7 @@ test("랩: CSV 복원이 도는 동안에는 새 원두 등록을 묻지도 보�
 test("랩: 새 원두 입력 중 복원이 끝나고 다시 읽기 전에 등록해도 새 원두를 복원 맞추기로 잠그지 않는다", async ({
   page,
 }) => {
-  page.on("dialog", (d) => d.accept());
+  await acceptDuplicateSheet(page);
   await login(page);
   const file = await backupFile(page);
   let gets = 0;
@@ -848,7 +958,7 @@ test("랩: 새 원두 입력 중 복원이 끝나고 다시 읽기 전에 등록
     }
     return r.fulfill({ status: 500, json: { ok: false, error: "목록 오류" } }); // 등록 뒤 다시 읽기는 실패
   });
-  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await restoreFrom(page, file);
   await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
   await expect.poll(() => gets).toBe(1);
   await page.keyboard.press("Escape");
@@ -874,7 +984,6 @@ test("랩: 새 원두 입력 중 복원이 끝나고 다시 읽기 전에 등록
 test("랩: 로그아웃 전에 보낸 복원이 같은 계정으로 다시 로그인한 뒤 끝나면 원두를 다시 읽는다", async ({
   page,
 }) => {
-  page.on("dialog", (d) => d.accept());
   await login(page);
   const file = await backupFile(page);
   let release = () => {};
@@ -892,7 +1001,7 @@ test("랩: 로그아웃 전에 보낸 복원이 같은 계정으로 다시 로�
     await gate;
     await r.fulfill({ response: res });
   });
-  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await restoreFrom(page, file);
   await atServer;
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "로그아웃" }).click();
@@ -937,12 +1046,6 @@ test("랩: 저장 응답을 기다리는 동안 처음부터 누르면 늦게 �
 
 // 다시 읽기에 실패한 동안은 앞으로가기로도 인쇄 화면에 가지 못하고, 수정 저장은 복원 값을 덮어쓰기 전에 묻는다.
 test("랩: 복원 뒤 다시 읽지 못하면 앞으로가기도 막고, 저장은 덮어쓰기 전에 묻는다", async ({ page }) => {
-  const asked: string[] = [];
-  let overwrite = false; // 덮어쓰기 확인에 할 답 — 처음엔 거절, 나중엔 수락
-  page.on("dialog", (d) => {
-    asked.push(d.message());
-    void (d.message().includes("방금 복원한 값을") && !overwrite ? d.dismiss() : d.accept());
-  });
   await login(page);
   await page.goto("/lab/?edit=TEST26-001");
   await page.getByRole("button", { name: "라벨 인쇄 →" }).click();
@@ -954,7 +1057,7 @@ test("랩: 복원 뒤 다시 읽지 못하면 앞으로가기도 막고, 저장�
   await page.getByRole("button", { name: "백업 다운로드" }).click();
   const file = await (await downloading).path();
   await page.route("**/api/beans", (r) => r.abort());
-  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await restoreFrom(page, file);
   await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
   await page.keyboard.press("Escape");
   // 다시 읽기 실패가 반영된 뒤에 탐색한다 — 그 전이면 뒤로가기 차단이 아니라 실패 처리가 화면을 되돌려 거짓 통과한다
@@ -969,19 +1072,17 @@ test("랩: 복원 뒤 다시 읽지 못하면 앞으로가기도 막고, 저장�
     if (r.method() === "PUT") puts.push(r.url());
   });
   await page.getByRole("button", { name: /^수정 저장/ }).click();
-  await expect.poll(() => asked.some((m) => m.includes("방금 복원한 값을"))).toBe(true);
+  await expect(page.getByRole("dialog", { name: OVERWRITE_SHEET })).toContainText("방금 복원한 값을");
+  await answerSheet(page, OVERWRITE_SHEET, "취소");
   await expect(page.getByText(/복원 뒤 원두를 다시 읽지 못했습니다/)).toBeVisible();
   expect(puts, "거절하면 저장 요청을 보내지 않는다").toEqual([]);
 
-  // 받아들이면 저장하고, 저장한 값이 서버의 값이 되므로 잠금이 풀려 인쇄 화면으로 넘어간다
-  overwrite = true;
+  // 받아들이면 저장하고, 저장한 값이 서버의 값이 되므로 잠금이 풀려 인쇄 화면으로 넘어간다.
+  // 거절한 뒤에도 다시 묻는다 — 두 번째 저장도 시트에 답해야 나간다
   await page.getByRole("button", { name: /^수정 저장/ }).click();
+  await answerSheet(page, OVERWRITE_SHEET, "덮어쓰고 저장");
   await expect(page.locator(".print-stage")).toBeVisible({ timeout: 15_000 });
   expect(puts.filter((u) => u.endsWith("/api/bean/TEST26-001"))).toHaveLength(1);
-  expect(
-    asked.filter((m) => m.includes("방금 복원한 값을")),
-    "거절한 뒤에도 다시 물었다",
-  ).toHaveLength(2);
 
   // 인쇄 화면에서 입력으로 돌아와도 잠금이 풀려 있다
   await page.getByRole("button", { name: "← 입력으로" }).click();
@@ -1064,7 +1165,6 @@ test("랩: 저장하지 않은 입력이 있을 때만 덱으로 떠나기 전�
 
 // CSV 백업·복원은 설정 서랍에 있다(#141). 결과 문구는 서랍을 닫았다 열어도 남아야 한다.
 test("랩: 설정 서랍에서 CSV를 내려받고 그 파일로 복원한다", async ({ page }) => {
-  page.on("dialog", (d) => d.accept());
   await login(page);
   await page.getByRole("button", { name: "설정" }).click();
 
@@ -1074,12 +1174,75 @@ test("랩: 설정 서랍에서 CSV를 내려받고 그 파일로 복원한다", 
   expect(file.suggestedFilename()).toBe("bean_sheet_TEST.csv");
   await expect(page.getByText("CSV 백업 저장 완료")).toBeVisible();
 
-  await page.getByLabel("복원할 CSV 파일").setInputFiles(await file.path());
+  await restoreFrom(page, await file.path());
   await expect(page.getByText(/복원 완료 — 추가 0 · 덮어쓰기 \d+/)).toBeVisible({ timeout: 15_000 });
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog", { name: "설정" })).toHaveCount(0);
   await page.getByRole("button", { name: "설정" }).click();
   await expect(page.getByText(/복원 완료/)).toBeVisible();
+});
+
+// 확인 시트에서 취소하면 아무 일도 없다(#197). 시트는 서랍 위에 뜨지만 시트를 누르거나 Esc를 눌러도 서랍까지
+// 닫히지 않는다 — 묻던 자리(서랍)에 그대로 머문다.
+test("랩: 복원 확인 시트에서 취소하거나 Esc를 누르면 복원하지 않고 서랍에 머문다", async ({ page }) => {
+  await login(page);
+  const file = await backupFile(page);
+  const imports: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/api/import")) imports.push(r.url());
+  });
+  const sheet = page.getByRole("dialog", { name: RESTORE_SHEET });
+  const drawer = page.getByRole("dialog", { name: "설정" });
+
+  // 사람처럼 "백업 복원"을 눌러 파일을 고른다 — 닫으면 포커스가 이 버튼으로 돌아와야 한다
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "백업 복원" }).click();
+  await (await chooser).setFiles(file);
+  await expect(sheet).toContainText("백업 내용으로 덮어씁니다");
+  await expect(sheet.getByRole("button", { name: "취소" })).toBeFocused(); // 덮어쓰기 앞이라 취소가 먼저
+  await answerSheet(page, RESTORE_SHEET, "취소");
+  await expect(drawer).toBeVisible();
+  await expect(page.getByRole("button", { name: "백업 복원" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "백업 복원" })).toBeFocused(); // 연 자리로 돌아온다
+
+  await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+  await expect(sheet).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await expect(drawer).toBeVisible();
+  expect(imports, "취소하면 복원을 보내지 않는다").toEqual([]);
+});
+
+// 같은 원두를 또 등록하려 하면 확인 시트로 묻고, "등록 취소"면 보내지 않고 기존 KEY를 알려 준다.
+test("랩: 중복 확인 시트에서 등록을 취소하면 보내지 않고 기존 KEY를 알린다", async ({ page }) => {
+  await login(page);
+  const roastery = `E2E CANCEL ${Date.now().toString(36)}`.toUpperCase();
+  const fill = async () => {
+    await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+    await page.getByPlaceholder("SEY", { exact: true }).fill(roastery);
+    await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("KENYA");
+    await page.getByRole("button", { name: /확인하고 다음/ }).click();
+    await page.getByPlaceholder("Washed", { exact: true }).fill("Washed");
+    await page.getByPlaceholder("SL9", { exact: true }).fill("SL28");
+  };
+  await fill();
+  await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  const stage = page.locator(".print-stage");
+  await expect(stage).toContainText("등록 완료", { timeout: 15_000 });
+  const key = (await stage.textContent())?.match(/TEST\d{2}-\d{3}/)?.[0] as string;
+  await page.getByRole("button", { name: "새 원두 등록" }).click();
+
+  await fill();
+  const posts: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && r.url().endsWith("/api/beans")) posts.push(r.url());
+  });
+  await page.getByRole("button", { name: /등록 — KEY 발급받기/ }).click();
+  await expect(page.getByRole("dialog", { name: DUP_SHEET })).toContainText(key);
+  await answerSheet(page, DUP_SHEET, "등록 취소");
+  await expect(page.getByText(`등록을 취소했습니다 — 기존 ${key}는`)).toBeVisible();
+  await expect(stage).toHaveCount(0);
+  expect(posts, "취소하면 등록을 보내지 않는다").toEqual([]);
 });
 
 // 모바일 클라우드 파일은 읽기가 실패할 수 있다 — 조용히 끝내지 않고 알리며, 버튼 잠금도 풀린다.
@@ -1140,11 +1303,6 @@ test("랩: 로그아웃 전에 고른 백업 파일 읽기가 늦게 끝나도 �
         w.finishRead = () => res("KEY\n");
       });
   });
-  const dialogs: string[] = [];
-  page.on("dialog", (d) => {
-    dialogs.push(d.message());
-    d.accept();
-  });
   const imports: string[] = [];
   page.on("request", (r) => {
     if (r.url().includes("/api/import")) imports.push(r.url());
@@ -1165,13 +1323,15 @@ test("랩: 로그아웃 전에 고른 백업 파일 읽기가 늦게 끝나도 �
 
   await page.evaluate(() => (window as unknown as { finishRead: () => void }).finishRead());
   await page.waitForTimeout(500); // 버려야 할 확인 창·요청이 돌 틈
-  expect(dialogs, "로그인 화면 위에 복원 확인 창이 떴다").toEqual([]);
+  await expect(
+    page.getByRole("dialog", { name: RESTORE_SHEET }),
+    "로그인 화면 위에 복원을 물었다",
+  ).toHaveCount(0);
   expect(imports, "이전 계정 토큰으로 복원을 보냈다").toEqual([]);
 });
 
 // 로그아웃하고 다시 로그인한 뒤에 이전 세션의 복원이 401로 끝나도, 새 세션을 로그아웃시키지 않는다.
 test("랩: 로그아웃 전에 보낸 복원이 늦게 401로 끝나도 새 세션은 그대로다", async ({ page }) => {
-  page.on("dialog", (d) => d.accept());
   await login(page);
   let release = () => {};
   const gate = new Promise<void>((r) => {
@@ -1192,7 +1352,7 @@ test("랩: 로그아웃 전에 보낸 복원이 늦게 401로 끝나도 새 세�
   });
   await page.getByRole("button", { name: "설정" }).click();
   const sent = page.waitForRequest((r) => r.url().includes("/api/import"));
-  await page.getByLabel("복원할 CSV 파일").setInputFiles({
+  await restoreFrom(page, {
     name: "b.csv",
     mimeType: "text/csv",
     buffer: Buffer.from("KEY\n"),
@@ -1351,7 +1511,7 @@ test("랩: 상세 칸은 '+ 항목 추가'로 꺼내고, 빈 채로 꺼낸 칸�
 
 // 블렌드 구성은 여러 줄이 정상이다(#77) — 랩 입력 → 저장 → 조회 카드까지 줄이 살아 있어야 한다.
 test("랩: 블렌드 원두를 끝까지 등록하면 조회 카드에 구성이 줄 그대로 뜬다", async ({ page }) => {
-  page.on("dialog", (d) => d.accept());
+  await acceptDuplicateSheet(page);
   await page.goto("/lab/");
   await page.getByPlaceholder("ABCD").fill("TEST");
   await page.getByPlaceholder("0000").fill("0000");
@@ -1457,7 +1617,7 @@ test("랩: /api/me가 AI 대행보다 늦게 와도 남은 횟수는 더 새 값
 test("랩: 퇴역한 용량·소분일은 새 원두엔 비어 있고, 옛 원두 수정 시에는 기존 값이 보존된다", async ({
   page,
 }) => {
-  page.on("dialog", (d) => d.accept());
+  await acceptDuplicateSheet(page);
   await page.goto("/lab/");
   await page.getByPlaceholder("ABCD").fill("TEST");
   await page.getByPlaceholder("0000").fill("0000");

@@ -7,6 +7,7 @@
 import { useState } from "react";
 import type { ApiResult } from "../lib/api";
 import type { StatusLine } from "../types";
+import { useConfirm } from "./ConfirmSheet";
 
 interface Props {
   autofillText: string;
@@ -44,6 +45,7 @@ function asUrl(raw: string): string | null {
 
 export default function IntakeCard(p: Props) {
   const [busy, setBusy] = useState(false);
+  const { ask, sheet } = useConfirm();
 
   async function run() {
     const raw = p.autofillText.trim();
@@ -58,10 +60,12 @@ export default function IntakeCard(p: Props) {
       const dupKey = p.findByUrl(url);
       if (
         dupKey &&
-        !confirm(
-          `이 상품 페이지로 이미 등록한 원두가 있습니다 — ${dupKey}\n\n` +
-            `다른 로스팅 배치를 새로 등록하는 경우라면 그대로 진행하세요. 계속할까요?`,
-        )
+        !(await ask({
+          title: "이 상품 페이지로 등록한 원두가 있습니다",
+          body: `기존 원두: ${dupKey}\n다른 로스팅 배치를 새로 등록하는 경우라면 그대로 진행하세요.`,
+          confirmLabel: "계속 가져오기",
+          cancelLabel: "멈추기",
+        }))
       ) {
         p.setStatus({ msg: `가져오기를 멈췄습니다 — 기존 ${dupKey}를 덱에서 확인해 보세요.`, cls: "" });
         return;
@@ -175,6 +179,7 @@ export default function IntakeCard(p: Props) {
         {p.status.msg}
       </div>
       {nudge}
+      {sheet}
     </div>
   );
 }
