@@ -459,7 +459,8 @@ export default function ReviewStepper(p: Props) {
           </>
         );
 
-      case "flavor":
+      case "flavor": {
+        const noteOptions = unpickedNotes(NOTE_OPTIONS, p.form.TASTING_NOTE);
         return (
           <>
             {/* 문자열을 치는 대신 노트를 고른다 — 고른 것은 지울 수 있는 블록이 되고 콤마는
@@ -473,12 +474,15 @@ export default function ReviewStepper(p: Props) {
             </Field>
             {/* 검색은 포커스해야 보인다 — 무엇을 고를 수 있는지 한눈에 알리는 자리는 여기다.
                 누르면 교체가 아니라 누적(appendNote). */}
-            <SuggestChips
-              ariaLabel="자주 쓰는 플레이버 (누르면 추가)"
-              options={unpickedNotes(NOTE_OPTIONS, p.form.TASTING_NOTE)}
-              limit={CHIP_LIMIT}
-              onPick={(v) => p.updateField("TASTING_NOTE", appendNote(p.form.TASTING_NOTE, v))}
-            />
+            {/* 추천을 다 골랐으면 줄째 뺀다 — 빈 칩 줄을 남기지 않는다(로스터리 추천과 같은 규칙) */}
+            {noteOptions.length > 0 && (
+              <SuggestChips
+                ariaLabel="자주 쓰는 플레이버 (누르면 추가)"
+                options={noteOptions}
+                limit={CHIP_LIMIT}
+                onPick={(v) => p.updateField("TASTING_NOTE", appendNote(p.form.TASTING_NOTE, v))}
+              />
+            )}
             <Field
               label="커피 이름"
               aux="시그니쳐·블렌드명 — 넣으면 라벨·카드 제목이 됩니다"
@@ -493,6 +497,7 @@ export default function ReviewStepper(p: Props) {
             </Field>
           </>
         );
+      }
 
       case "pack":
         return (

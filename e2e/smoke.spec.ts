@@ -16,6 +16,11 @@ test("공개 조회: QR 상세 카드가 렌더링된다", async ({ page }) => {
   await page.goto("/TEST26-001");
   await expect(page.locator("body")).toContainText("ETHIOPIA");
   await expect(page.locator("body")).toContainText("E2E FIXTURE");
+  // D+N 배지는 무엇의 경과일인지 툴팁과 스크린리더용 글로 말한다(#204)
+  const dday = page.locator("#f-dday");
+  await expect(dday).toHaveAttribute("title", /^로스팅 후 \d+일$/);
+  await expect(dday.locator(".sr-only")).toHaveText(/^로스팅 후 \d+일$/);
+  await expect(dday.locator('[aria-hidden="true"]')).toHaveText(/^D\+\d+$/);
 });
 
 // 경로(/{KEY}) 외에 쿼리(?c={KEY})로도 조회할 수 있다 — 랩의 링크·수동 입력이 쓰는 진입.

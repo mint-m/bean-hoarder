@@ -263,4 +263,6 @@ test("추천 플레이버 칩은 이미 고른 노트를 대소문자 무시하�
     "Black Tea",
   ]);
   expect(unpickedNotes(["Jasmine"], "")).toEqual(["Jasmine"]);
+  // 옛 원두의 한글 표기도 이미 고른 것으로 본다(저장 형식의 구분자는 콤마뿐이다 — parseNotes)
+  expect(unpickedNotes(["Jasmine", "Peach", "Caramel"], "자스민, 복숭아")).toEqual(["Caramel"]);
 });
