@@ -20,6 +20,7 @@ const wantsAdmin = () => location.hash === ADMIN_HASH;
 export default function App() {
   const [account, setAccount] = useState<Account | null>(null); // null = 세션 부트 중
   const [expired, setExpired] = useState(false);
+  const [expiredUser, setExpiredUser] = useState(""); // 만료된 계정 — 로그인 화면이 유저코드를 미리 채운다
   // 설정 서랍은 보통 톱바 버튼으로 열지만, 인식이 부실했을 때 그 자리에서도 열 수 있어야 한다
   // (실패를 해결할 UI를 실패 안내 옆에 두는 규칙 — DESIGN.md §1).
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -135,7 +136,9 @@ export default function App() {
   // 암호를 확인하세요"만 떴다(방금 아무것도 입력하지 않았는데도).
   // ⚠️ useCallback으로 신원을 고정할 것 — 매 렌더 새 함수가 되면 Workspace의 call →
   // refreshList/refreshLogos → useEffect가 끝없이 재실행된다.
+  // 쓰던 원두 폼은 Workspace가 내려가면서 탭에 보관하고, 같은 계정으로 다시 로그인하면 되살린다(lib/draft.ts).
   const handleSessionExpired = useCallback(() => {
+    setExpiredUser(signedInUser.current ?? "");
     clearSession();
     clearAdminToken(); // 관리 토큰도 함께 — 같은 탭에서 다시 로그인했을 때 키 없이 열리지 않게
     setAccount({ usercode: "", token: "" });
@@ -235,7 +238,11 @@ export default function App() {
           onAiRemaining={handleAiRemaining}
         />
       ) : (
-        <AuthView onSignedIn={handleSignedIn} notice={expired ? EXPIRED_NOTICE : ""} />
+        <AuthView
+          onSignedIn={handleSignedIn}
+          notice={expired ? EXPIRED_NOTICE : ""}
+          initialUsercode={expired ? expiredUser : ""}
+        />
       )}
     </>
   );

@@ -15,6 +15,7 @@ import QrExport from "./components/QrExport";
 import ReviewStepper from "./components/ReviewStepper";
 import { api } from "./lib/api";
 import { effectiveLabelDesign, insertByPriority, loadDesign, saveDesign } from "./lib/design";
+import { clearDraft, type Draft, peekDraft, saveDraft } from "./lib/draft";
 import { findDuplicate } from "./lib/duplicate";
 import { capitalizeNoteSegments, dotToIso, isoOffset, isoToDot, withUnit } from "./lib/format";
 import { geminiExtract } from "./lib/gemini";
@@ -79,6 +80,23 @@ function readDeepLink(): { act: "edit" | "print"; key: string } | null {
   return null;
 }
 
+/**
+ * 처음 열 때의 덱 링크와 되살릴 초안(lib/draft.ts). 초안은 그 원두를 다시 여는 길과 맞을 때만 쓴다 —
+ * 수정 중이던 원두의 초안이면 주소에 링크가 없어도 그 원두를 다시 열고, 덱에서 다른 원두를 열러 왔으면 버린다.
+ */
+function initialOpen(usercode: string): { link: ReturnType<typeof readDeepLink>; draft: Draft | null } {
+  const link = readDeepLink();
+  const draft = peekDraft(usercode);
+  if (!draft) return { link, draft: null };
+  if (draft.key) {
+    if (link && !(link.act === "edit" && link.key === draft.key)) return { link, draft: null };
+    return { link: link ?? { act: "edit", key: draft.key }, draft };
+  }
+  return link ? { link, draft: null } : { link: null, draft };
+}
+
+const RESTORED_MSG = "로그인 전에 쓰던 내용을 되살렸습니다 — 확인하고 등록하세요.";
+
 /** 원두 폼이 아니라 인쇄할 때 정하는 표시 항목 — 폼 값으로 정리하지 않는다(#112) */
 const isPrintTimeField = (k: string) => k === "NET_WEIGHT";
 
@@ -106,7 +124,10 @@ export default function Workspace({
   /** 서버가 알려 준 오늘 남은 AI 대행 횟수 — 설정 서랍의 "오늘 N번 남음"이 같은 숫자를 보게 App에 올린다(#103) */
   onAiRemaining: (remaining: number) => void;
 }) {
-  const [form, setForm] = useState<FormState>(emptyForm);
+  // 세션 만료·관리 화면 이동으로 내려가기 전에 쓰던 폼이 있으면 되살린다(#193, 아래 초안 효과 참고)
+  const [opening] = useState(() => initialOpen(account.usercode));
+  const newDraft = opening.draft && !opening.draft.key ? opening.draft.form : null;
+  const [form, setForm] = useState<FormState>(() => newDraft ?? emptyForm());
   // 이벤트 핸들러에서 "지금의 폼"을 읽기 위한 최신값 참조 — 자동 채우기가 다음 상태를
   // setForm 바깥에서 순수하게 계산하는 데 쓴다 (fillParsed의 주석 참고).
   const formRef = useRef(form);
@@ -118,7 +139,9 @@ export default function Workspace({
   const [beans, setBeans] = useState<BeanPublicRow[] | null>(null);
   const [logosMap, setLogosMap] = useState<Record<string, string>>({});
   const [logo, setLogo] = useState<LogoState>({ dataUrl: null, source: null });
-  const [status, setStatus] = useState<StatusLine>({ msg: "", cls: "" });
+  const [status, setStatus] = useState<StatusLine>(() =>
+    newDraft ? { msg: RESTORED_MSG, cls: "ok" } : { msg: "", cls: "" },
+  );
   const [logoStatus, setLogoStatus] = useState<StatusLine>({ msg: "", cls: "" });
   const [autofillStatus, setAutofillStatus] = useState<StatusLine>({ msg: "", cls: "" });
   const [autofillText, setAutofillText] = useState("");
@@ -132,7 +155,7 @@ export default function Workspace({
   // AI가 채운 필드 — 검증 스텝에서 "확인이 필요한 자리"로 표시하고, 사용자가 손대면 지운다
   const [aiFilled, setAiFilled] = useState<Set<FormKey>>(new Set());
   // 인테이크(링크 붙여넣기)를 지나 검증 단계에 들어섰는지
-  const [started, setStarted] = useState(false);
+  const [started, setStarted] = useState(!!newDraft);
   // 폼이 통째로 갈아끼워지는 시점(새 입력·편집 진입)에 검증 스텝 상태를 초기화하기 위한 키
   const [formSeq, setFormSeq] = useState(0);
   // 규칙 기반 인식이 부실했을 때만 켜지는 AI 키 권유 (키가 있으면 절대 켜지지 않는다)
@@ -146,12 +169,15 @@ export default function Workspace({
   const focusSeq = useRef(1);
   const [stage, setStage] = useState<Stage>("input");
   // 덱에서 넘어온 원두 — 원두 목록이 도착해 열 때까지 빈 등록 화면 대신 기다리는 중임을 보인다
-  const [deepLink, setDeepLink] = useState(readDeepLink);
+  const [deepLink, setDeepLink] = useState(opening.link);
+  // 수정 중이던 원두의 초안 — 덱 링크가 그 원두를 연 직후 그 위에 덮는다
+  const editDraft = useRef(opening.draft?.key ? opening.draft : null);
   const deepLinkRef = useRef(deepLink);
   deepLinkRef.current = deepLink;
   const [listFailed, setListFailed] = useState(false);
   // 마지막으로 저장했거나 불러온 폼 — 지금 폼과 다르면 페이지를 떠날 때 붙잡는다
-  const savedFormRef = useRef(form);
+  // (되살린 새 원두 초안은 아직 저장한 적이 없다 — 빈 폼과 견줘야 떠날 때 붙잡는다)
+  const savedFormRef = useRef(newDraft ? emptyForm() : form);
   /** 마지막으로 저장했거나 불러온 뒤 폼을 고쳤는지 */
   // 복원 뒤 화면의 값을 믿을 수 없다 — 다시 읽거나 저장·새로 열 때까지 인쇄를 막는다.
   // reread: 다시 읽지 못해 서버와 같은지 모른다 · missing: 다시 읽은 목록에 열어 둔 원두가 없다(지워졌을 수 있다)
@@ -617,15 +643,55 @@ export default function Workspace({
     // 주소를 정리해 새로고침·뒤로가기에서 같은 요청이 되살아나지 않게
     history.replaceState({ bhStage: "input" }, "", location.pathname);
     if (!beans.some((b) => b.KEY === key)) {
+      editDraft.current = null; // 지워진 원두의 초안은 되살릴 곳이 없다
       setAutofillStatus({ msg: `${key} 를 찾을 수 없습니다 — 이미 삭제됐을 수 있어요.`, cls: "error" });
     } else if (act === "edit") {
       loadBeanForEdit(key);
+      const d = editDraft.current;
+      editDraft.current = null;
+      if (d && d.key === key) {
+        // 저장된 값은 방금 읽은 서버 값으로 두고 폼만 고치던 값으로 — 그래서 "수정 있음"으로 남아 인쇄가 막힌다
+        setForm(d.form);
+        setFormSeq((s) => s + 1);
+        pruneSelections(d.form);
+        setStatus({
+          msg: `${key} 를 수정 중입니다 — 로그인 전에 고치던 값을 되살렸습니다. 수정 저장을 눌러 마무리하세요.`,
+          cls: "ok",
+        });
+      }
     } else if (loadBean(key)) {
       // 기록을 쌓지 않는다 — 브라우저 뒤로가기가 등록 화면이 아니라 떠나온 덱으로 돌아가게
       history.replaceState({ bhStage: "print" }, "");
       setStage("print");
     }
   }, [beans, listFailed, deepLink]);
+
+  // 수정 중인 원두는 주소(`?edit=KEY`)에 남긴다 — 새로고침해도 빈 등록이 아니라 같은 원두의 수정 화면으로
+  // 돌아온다(#193). 인쇄 화면에서는 지운다 — 재인쇄로 연 주소가 새로고침에 되살아나지 않게(덱의 재인쇄 동선).
+  // 열어 둔 원두나 화면이 바뀔 때만 주소를 건드린다 — 처음 렌더의 덱 링크 주소(실패하면 새로고침이 재시도라
+  // 남겨 둔다)는 그대로 둔다.
+  const urlBean = useRef<string | null>(null);
+  useEffect(() => {
+    const key = mode === "edit" && stage === "input" ? confirmedKey : null;
+    if (key === urlBean.current) return;
+    urlBean.current = key;
+    const search = key ? `?edit=${encodeURIComponent(key)}` : "";
+    history.replaceState(history.state, "", location.pathname + search + location.hash);
+  }, [mode, confirmedKey, stage]);
+
+  // 랩이 이 화면을 내리면(세션 만료로 로그인 화면, 관리 화면) 저장하지 않은 폼을 탭에 보관했다가 다시 열 때
+  // 되살린다(#193). 다시 열었으면 보관본은 지운다 — 이미 폼으로 들어왔다.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 마운트·언마운트에만 돈다 — ref만 읽는다
+  useEffect(() => {
+    clearDraft();
+    return () => {
+      // 초안을 덮기 전에(목록 도착 전) 또 내려가면 그 초안을 그대로 다시 맡긴다
+      if (editDraft.current) return saveDraft(editDraft.current);
+      if (!isDirty()) return;
+      const { mode: m, confirmedKey: key } = openBean.current;
+      saveDraft({ usercode: account.usercode, key: m === "edit" ? key : null, form: formRef.current });
+    };
+  }, []);
 
   // 덱은 다른 페이지라 넘어가면 쓰던 폼이 사라진다 — 저장하지 않은 입력이 있을 때만 브라우저가 묻게 한다.
   // biome-ignore lint/correctness/useExhaustiveDependencies: isDirty는 ref만 읽는다 — 한 번만 건다
@@ -1096,6 +1162,7 @@ export default function Workspace({
             // "다시 가져오기"는 새 출처로 처음부터 채운다는 뜻 — 플래그만 되돌리고 폼을 남기면
             // 다음 채우기가 "이미 다 입력돼 있습니다"에 걸려 멈춘다 (실제로 겪은 버그).
             onReopen={startNew}
+            editingKey={mode === "edit" ? confirmedKey : null}
             filledCount={aiFilled.size}
             aiNudge={aiNudge}
             aiQuotaLeft={aiQuotaLeft}
