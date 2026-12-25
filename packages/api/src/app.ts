@@ -96,6 +96,8 @@ app.onError((err, c) => {
       level: "error",
       msg: String(err),
       stack: err instanceof Error ? err.stack : undefined,
+      // drizzle은 실제 D1 오류를 cause에 싣고 msg에는 질의문만 남긴다 — 원인이 로그에서 빠지지 않게
+      cause: err instanceof Error && err.cause !== undefined ? String(err.cause) : undefined,
       method: c.req.method,
       path: new URL(c.req.url).pathname,
     }),

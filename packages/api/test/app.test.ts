@@ -435,6 +435,29 @@ test("bean_seq 테이블이 아직 없는 DB에서도 등록·삭제가 된다 �
   }
 });
 
+test('등록: 번호 충돌이 아닌 DB 오류는 "채번 충돌"로 감추지 않고 로그를 남긴 500으로 답한다', async () => {
+  const user = await signupUser();
+  // D1 일시 장애를 흉내 낸다 — UNIQUE 위반이 아닌 오류로 INSERT가 실패한다
+  await env.DB.prepare(
+    "CREATE TRIGGER fail_bean_insert BEFORE INSERT ON beans BEGIN SELECT RAISE(ABORT, 'simulated D1 outage'); END",
+  ).run();
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const { res, data } = await addBean(user.auth);
+    expect(res.status).toBe(500);
+    expect(data.ok).toBe(false);
+    expect(data.error).not.toContain("채번 충돌");
+    const line = JSON.parse(String(logged.mock.calls[0]?.[0])) as { path: string; cause?: string };
+    expect(line.path).toBe("/api/beans");
+    expect(line.cause).toContain("simulated D1 outage");
+  } finally {
+    logged.mockRestore();
+    await env.DB.prepare("DROP TRIGGER fail_bean_insert").run();
+  }
+  // 실패한 요청은 번호 하나만 태운다(재시도로 셋을 태우지 않는다)
+  expect((await addBean(user.auth)).data.key).toBe(seq(user.usercode, 2));
+});
+
 test("목록: 내 원두만 KEY 순으로", async () => {
   const user = await signupUser();
   const other = await signupUser();
