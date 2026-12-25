@@ -1501,12 +1501,16 @@ async function signInAs(page: Page, usercode: string, pin: string): Promise<void
   );
   await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
   await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
-  await beansLoaded;
+  // 응답 헤더가 아니라 본문까지 받은 뒤, 목록을 반영한 렌더·효과가 돌 틈을 둔다 — 그래야 "안 뜬다" 단언이 뜻을 가진다
+  await (await beansLoaded).finished();
+  await page.waitForTimeout(300);
 }
 
 // 재인쇄 링크(?print=KEY)도 목록을 받기 전에 만료되면 주소에 남는다 — 다른 계정이 들어오면 지운다
 test("랩: 재인쇄 링크를 열다 만료된 뒤 다른 계정으로 로그인하면 ?print=KEY를 지운다", async ({ page }) => {
-  await login(page);
+  // 로그인 직후의 첫 목록 요청까지 끝낸 뒤 401을 건다 — 아니면 한 번짜리 401을 그 요청이 먹는다
+  await page.goto("/lab/");
+  await signInAs(page, "TEST", "0000");
   await page.route(
     "**/api/beans",
     (route) => route.fulfill({ status: 401, json: { ok: false, error: "만료" } }),
@@ -1558,7 +1562,8 @@ test("랩: 로그아웃 도중 온 401은 만료로 치지 않고, 연타해도 
   await logout.click();
   const put = page.waitForResponse((r) => r.request().method() === "PUT");
   await page.getByRole("button", { name: "수정 저장 (TEST26-001)" }).click();
-  await put;
+  await (await put).finished();
+  await page.waitForTimeout(300); // 무시돼야 할 401의 처리·렌더가 돌 틈 — 그 뒤에도 로그인 화면이 아니어야 한다
   await expect(page.locator(".auth-notice")).toHaveCount(0);
   await expect(logout).toBeVisible();
 
