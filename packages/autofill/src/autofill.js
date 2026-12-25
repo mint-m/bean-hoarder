@@ -516,6 +516,7 @@ export const FIELD_LABELS_KO = {
   PROCESS_DETAIL: "세부 프로세싱",
   ALTITUDE: "고도",
   HARVEST: "수확시기",
+  ROAST_DATE: "로스팅일",
   AGTRON: "로스팅 포인트",
   TASTING_NOTE: "플레이버 노트",
   SOURCE_URL: "원본 URL",

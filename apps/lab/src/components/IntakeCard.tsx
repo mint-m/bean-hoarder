@@ -120,7 +120,7 @@ export default function IntakeCard(p: Props) {
     <p className="ai-nudge">
       <span className="ai-nudge-msg">{msg}</span>
       <button type="button" onClick={p.onOpenSettings}>
-        내 키 넣기 →
+        내 Gemini API 키 넣기 →
       </button>
     </p>
   ) : null;
