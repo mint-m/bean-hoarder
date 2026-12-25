@@ -1426,9 +1426,59 @@ test("랩: 등록 중 세션이 만료돼도 다시 로그인하면 쓰던 입�
   await page.getByPlaceholder("0000").fill("0000");
   await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
 
-  await expect(page.getByText("로그인 전에 쓰던 내용을 되살렸습니다")).toBeVisible();
+  await expect(page.getByText("아까 쓰던 내용을 되살렸습니다")).toBeVisible();
   await expect(page.getByPlaceholder("SEY", { exact: true })).toHaveValue(roasteryName);
   await expect(page.getByPlaceholder("ETHIOPIA", { exact: true })).toHaveValue("KENYA");
+});
+
+// 수정 중에 세션이 끝나도 고치던 값은 그 원두의 서버 값 위에 되살아나고, 저장 전이라 인쇄는 막힌다(#193).
+test("랩: 수정 중 세션이 만료돼도 다시 로그인하면 고치던 값이 돌아오고 수정 저장 전까지 인쇄가 막힌다", async ({
+  page,
+}) => {
+  page.on("dialog", (d) => d.accept());
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await expect(page.locator(".register-bar")).toContainText("TEST26-001 를 수정 중입니다");
+  await page.locator(".step-head").first().click(); // 편집은 모든 스텝이 접힌 채 열린다
+  const roastery = page.getByPlaceholder("SEY", { exact: true });
+  const changed = `${await roastery.inputValue()} DRAFTED`;
+  await roastery.fill(changed);
+
+  const token = await page.evaluate(() => localStorage.getItem("bh_session"));
+  await page.request.delete("/api/session", { headers: { Authorization: `Bearer ${token}` } });
+  await page.getByRole("button", { name: "수정 저장 (TEST26-001)" }).click();
+
+  await expect(page.locator(".auth-notice")).toContainText("로그인이 만료되었습니다");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+
+  await expect(page.locator(".register-bar")).toContainText("아까 고치던 값을 되살렸습니다");
+  await expect(page.getByRole("button", { name: "라벨 인쇄 — 먼저 수정 저장" })).toBeDisabled();
+  await page.locator(".step-head").first().click();
+  await expect(roastery).toHaveValue(changed);
+});
+
+// 로그아웃하면 주소의 수정 표시를 지운다 — 다음 사람이 앞 사람의 원두 수정 화면으로 끌려가지 않게
+test("랩: 로그아웃하면 주소의 ?edit=KEY를 지운다", async ({ page }) => {
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await expect(page).toHaveURL(/\?edit=TEST26-001$/);
+  await page.getByRole("button", { name: "로그아웃" }).click();
+  await expect(page.getByRole("button", { name: "이 브라우저에 로그인" })).toBeVisible();
+  await expect(page).toHaveURL(/\/lab\/$/);
+});
+
+// "처음부터" 뒤에 브라우저 뒤로가기를 하면 그 기록 칸의 옛 주소(?edit=KEY)가 돌아왔다 — 화면은 빈 새 원두인데
+// 새로고침하면 옛 원두가 열렸다. 뒤로가기 뒤에도 주소를 화면에 맞춘다.
+test("랩: 처음부터 뒤 뒤로가기를 해도 주소가 화면(새 원두)과 맞는다", async ({ page }) => {
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await expect(page.getByRole("button", { name: "수정 저장 (TEST26-001)" })).toBeVisible();
+  await page.getByRole("button", { name: "처음부터" }).click();
+  await expect(page).toHaveURL(/\/lab\/$/);
+  await page.goBack();
+  await expect(page.getByRole("button", { name: "수정 저장 (TEST26-001)" })).toHaveCount(0);
+  await expect(page).not.toHaveURL(/edit=/);
 });
 
 // 수정 중 새로고침하면 빈 등록 화면이 됐다 — 덱 링크(?edit=KEY)를 열자마자 주소에서 지웠기 때문이다(#193).

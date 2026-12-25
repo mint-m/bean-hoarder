@@ -17,6 +17,15 @@ const EXPIRED_NOTICE = "로그인이 만료되었습니다. 다시 로그인해 
 const ADMIN_HASH = "#admin";
 const wantsAdmin = () => location.hash === ADMIN_HASH;
 
+/** 주소의 `?edit=KEY`(수정 중인 원두)를 지운다 — 로그아웃·다른 계정 로그인이 앞 사람의 원두를 다시 열지 않게 */
+function dropEditParam(): void {
+  const q = new URLSearchParams(location.search);
+  if (!q.has("edit")) return;
+  q.delete("edit");
+  const search = q.toString();
+  history.replaceState(history.state, "", location.pathname + (search ? `?${search}` : "") + location.hash);
+}
+
 export default function App() {
   const [account, setAccount] = useState<Account | null>(null); // null = 세션 부트 중
   const [expired, setExpired] = useState(false);
@@ -137,8 +146,21 @@ export default function App() {
   // ⚠️ useCallback으로 신원을 고정할 것 — 매 렌더 새 함수가 되면 Workspace의 call →
   // refreshList/refreshLogos → useEffect가 끝없이 재실행된다.
   // 쓰던 원두 폼은 Workspace가 내려가면서 탭에 보관하고, 같은 계정으로 다시 로그인하면 되살린다(lib/draft.ts).
+  // 스스로 로그아웃하면 주소의 `?edit=KEY`를 지운다 — 다음에 이 탭으로 들어오는 사람이 이 원두의 수정 화면으로
+  // 끌려가지 않게. 로그아웃 순간에 바로 지우면, 막 도착한 목록으로 원두를 여는 등록 화면의 효과가 아직 남아 있다가
+  // 주소를 되살린다 — 그래서 등록 화면이 내려간 뒤(로그인 상태가 바뀐 렌더의 효과)에 지운다.
+  const dropEditOnSignOut = useRef(false);
+  useEffect(() => {
+    if (signedIn || !dropEditOnSignOut.current) return;
+    dropEditOnSignOut.current = false;
+    dropEditParam();
+  }, [signedIn]);
+
   const handleSessionExpired = useCallback(() => {
-    setExpiredUser(signedInUser.current ?? "");
+    // 이미 로그인 화면이다 — 병렬 요청의 두 번째 401이 만료 계정을 지우거나, 스스로 로그아웃한 직후 늦게 온
+    // 401이 "만료" 안내를 띄우지 않게
+    if (!signedInUser.current) return;
+    setExpiredUser(signedInUser.current);
     clearSession();
     clearAdminToken(); // 관리 토큰도 함께 — 같은 탭에서 다시 로그인했을 때 키 없이 열리지 않게
     setAccount({ usercode: "", token: "" });
@@ -151,10 +173,16 @@ export default function App() {
     setAiRemaining({ value: remaining, at: performance.now() });
   }, []);
 
-  const handleSignedIn = useCallback((next: Account) => {
-    setExpired(false);
-    setAccount(next);
-  }, []);
+  const handleSignedIn = useCallback(
+    (next: Account) => {
+      // 만료된 계정이 아닌 다른 계정으로 들어왔다 — 앞 계정이 고치던 원두의 주소를 물려받지 않는다
+      // (같은 계정이면 남겨 둔다: 그 원두를 다시 열어 고치던 값을 되살린다)
+      if (expired && next.usercode !== expiredUser) dropEditParam();
+      setExpired(false);
+      setAccount(next);
+    },
+    [expired, expiredUser],
+  );
 
   async function signOut() {
     // 서버 세션 폐기는 최선 노력 — 실패해도 로컬 세션은 지운다
@@ -168,6 +196,7 @@ export default function App() {
     }
     clearSession();
     clearAdminToken(); // 관리 토큰도 함께 — 같은 탭에서 다시 로그인했을 때 키 없이 열리지 않게
+    dropEditOnSignOut.current = true; // 주소의 수정 표시는 등록 화면이 내려간 뒤 지운다(아래 효과)
     setAccount({ usercode: "", token: "" });
     setExpired(false); // 스스로 나간 것이지 만료가 아니다
   }

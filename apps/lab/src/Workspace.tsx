@@ -95,7 +95,8 @@ function initialOpen(usercode: string): { link: ReturnType<typeof readDeepLink>;
   return link ? { link, draft: null } : { link: null, draft };
 }
 
-const RESTORED_MSG = "로그인 전에 쓰던 내용을 되살렸습니다 — 확인하고 등록하세요.";
+// 세션 만료 뒤 재로그인과 관리 화면 왕복 둘 다 이 길로 오므로 "로그인 전"이라고 하지 않는다
+const RESTORED_MSG = "아까 쓰던 내용을 되살렸습니다 — 확인하고 등록하세요.";
 
 /** 원두 폼이 아니라 인쇄할 때 정하는 표시 항목 — 폼 값으로 정리하지 않는다(#112) */
 const isPrintTimeField = (k: string) => k === "NET_WEIGHT";
@@ -172,6 +173,35 @@ export default function Workspace({
   const [deepLink, setDeepLink] = useState(opening.link);
   // 수정 중이던 원두의 초안 — 덱 링크가 그 원두를 연 직후 그 위에 덮는다
   const editDraft = useRef(opening.draft?.key ? opening.draft : null);
+  // 덱 링크를 열지 못해(목록 실패) 주소를 새로고침 재시도용으로 남겨 둔 동안 — 주소 맞추기가 건드리지 않는다
+  const linkHeld = useRef(false);
+  /** 기다리던 원두(덱 링크·보관한 수정 초안)를 두고 다른 일을 시작했다 — 초안과 재시도용 주소를 놓는다 */
+  function abandonPendingOpen() {
+    if (editDraft.current) {
+      editDraft.current = null;
+      clearDraft();
+    }
+    if (linkHeld.current) {
+      linkHeld.current = false;
+      history.replaceState(history.state, "", location.pathname + location.hash);
+    }
+  }
+  /**
+   * 주소의 `?edit=KEY`를 화면에 맞춘다 — 수정 중(입력 화면)이면 남기고, 인쇄 화면·새 원두면 지운다(#193).
+   * 새로고침해도 같은 원두의 수정 화면이 열리고, 재인쇄로 연 주소는 새로고침에 되살아나지 않는다.
+   * 덱 링크를 여는 중이거나 재시도용으로 남겨 둔 주소는 건드리지 않는다. ref·주소만 읽는다(한 번만 거는 핸들러도 부른다).
+   */
+  function syncEditUrl(stageNow: Stage) {
+    if (deepLinkRef.current || linkHeld.current) return;
+    const { mode: m, confirmedKey: k } = openBean.current;
+    const want = m === "edit" && stageNow === "input" ? k : null;
+    const q = new URLSearchParams(location.search);
+    if (q.get("edit") === want) return;
+    if (want) q.set("edit", want);
+    else q.delete("edit");
+    const search = q.toString();
+    history.replaceState(history.state, "", location.pathname + (search ? `?${search}` : "") + location.hash);
+  }
   const deepLinkRef = useRef(deepLink);
   deepLinkRef.current = deepLink;
   const [listFailed, setListFailed] = useState(false);
@@ -246,7 +276,11 @@ export default function Workspace({
   // biome-ignore lint/correctness/useExhaustiveDependencies: 한 번만 건다 — isDirty는 ref만 읽어 첫 렌더의 것으로 충분하다
   useEffect(() => {
     history.replaceState({ bhStage: "input" }, "");
-    const onPop = (e: PopStateEvent) => {
+    // 뒤로·앞으로가기는 브라우저가 그 기록 칸의 주소로 바꿔 놓는다 — 화면 상태가 그대로면(인쇄 진입을 막았거나
+    // "처음부터" 뒤의 뒤로가기) 주소의 `?edit`가 화면과 어긋나 새로고침이 엉뚱한 원두를 연다. 처리한 뒤 맞춘다.
+    const onPop = (e: PopStateEvent) => syncEditUrl(handlePop(e));
+    /** @returns 처리 뒤의 화면 */
+    const handlePop = (e: PopStateEvent): Stage => {
       const next = ((e.state as { bhStage?: Stage } | null)?.bhStage ?? "input") as Stage;
       // 뒤로·앞으로가기도 "라벨 인쇄" 버튼과 같은 규칙 — 저장하지 않은 수정은 인쇄 화면에 들이지 않는다.
       // 이 기록 칸을 입력으로 바꿔 두어 같은 탐색이 되풀이돼도 인쇄로 새지 않게 한다.
@@ -255,24 +289,24 @@ export default function Workspace({
       if (next === "print" && (m !== "edit" || !key)) {
         history.replaceState({ bhStage: "input" }, "");
         setStage("input");
-        return;
+        return "input";
       }
       if (next === "print" && restoreLocked()) {
         history.replaceState({ bhStage: "input" }, "");
         setStage("input");
         setStatus({ msg: SYNCING_MSG, cls: "error" });
-        return;
+        return "input";
       }
       if (next === "print" && savingRef.current) {
         history.replaceState({ bhStage: "input" }, "");
         setStage("input");
-        return;
+        return "input";
       }
       if (next === "print" && staleRef.current) {
         history.replaceState({ bhStage: "input" }, "");
         setStage("input");
         setStatus({ msg: staleMsg(), cls: "error" });
-        return;
+        return "input";
       }
       if (next === "print" && isDirty()) {
         history.replaceState({ bhStage: "input" }, "");
@@ -281,11 +315,12 @@ export default function Workspace({
           msg: "저장하지 않은 수정이 있어 인쇄 화면을 열지 않았습니다 — 수정 저장을 누르면 넘어갑니다.",
           cls: "error",
         });
-        return;
+        return "input";
       }
       if (next === "print") setStatus({ msg: "", cls: "" }); // 입력 화면의 말을 인쇄 화면에 끌고 가지 않는다(버튼과 같다)
       setStage(next);
       window.scrollTo({ top: 0 });
+      return next;
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -633,7 +668,8 @@ export default function Workspace({
     const { act, key } = deepLink;
     setDeepLink(null);
     if (!beans) {
-      // 주소는 그대로 둔다 — 일시적인 실패라면 새로고침이 곧 재시도다
+      // 주소와 보관한 초안은 그대로 둔다 — 일시적인 실패라면 새로고침이 곧 재시도다
+      linkHeld.current = true;
       setAutofillStatus({
         msg: `원두를 불러오지 못해 ${key} 를 열 수 없습니다. 새로고침해 보세요.`,
         cls: "error",
@@ -643,19 +679,15 @@ export default function Workspace({
     // 주소를 정리해 새로고침·뒤로가기에서 같은 요청이 되살아나지 않게
     history.replaceState({ bhStage: "input" }, "", location.pathname);
     if (!beans.some((b) => b.KEY === key)) {
-      editDraft.current = null; // 지워진 원두의 초안은 되살릴 곳이 없다
+      abandonPendingOpen(); // 지워진 원두의 초안은 되살릴 곳이 없다
       setAutofillStatus({ msg: `${key} 를 찾을 수 없습니다 — 이미 삭제됐을 수 있어요.`, cls: "error" });
     } else if (act === "edit") {
-      loadBeanForEdit(key);
-      const d = editDraft.current;
-      editDraft.current = null;
-      if (d && d.key === key) {
-        // 저장된 값은 방금 읽은 서버 값으로 두고 폼만 고치던 값으로 — 그래서 "수정 있음"으로 남아 인쇄가 막힌다
-        setForm(d.form);
-        setFormSeq((s) => s + 1);
-        pruneSelections(d.form);
+      const d = editDraft.current?.key === key ? editDraft.current : null;
+      // 저장된 값은 방금 읽은 서버 값으로 두고 폼만 고치던 값으로 — 그래서 "수정 있음"으로 남아 인쇄가 막힌다
+      loadBeanForEdit(key, d?.form);
+      if (d) {
         setStatus({
-          msg: `${key} 를 수정 중입니다 — 로그인 전에 고치던 값을 되살렸습니다. 수정 저장을 눌러 마무리하세요.`,
+          msg: `${key} 를 수정 중입니다 — 아까 고치던 값을 되살렸습니다. 수정 저장을 눌러 마무리하세요.`,
           cls: "ok",
         });
       }
@@ -670,20 +702,18 @@ export default function Workspace({
   // 돌아온다(#193). 인쇄 화면에서는 지운다 — 재인쇄로 연 주소가 새로고침에 되살아나지 않게(덱의 재인쇄 동선).
   // 열어 둔 원두나 화면이 바뀔 때만 주소를 건드린다 — 처음 렌더의 덱 링크 주소(실패하면 새로고침이 재시도라
   // 남겨 둔다)는 그대로 둔다.
-  const urlBean = useRef<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: syncEditUrl은 ref·주소만 읽는다
   useEffect(() => {
-    const key = mode === "edit" && stage === "input" ? confirmedKey : null;
-    if (key === urlBean.current) return;
-    urlBean.current = key;
-    const search = key ? `?edit=${encodeURIComponent(key)}` : "";
-    history.replaceState(history.state, "", location.pathname + search + location.hash);
+    syncEditUrl(stage);
   }, [mode, confirmedKey, stage]);
 
   // 랩이 이 화면을 내리면(세션 만료로 로그인 화면, 관리 화면) 저장하지 않은 폼을 탭에 보관했다가 다시 열 때
   // 되살린다(#193). 다시 열었으면 보관본은 지운다 — 이미 폼으로 들어왔다.
   // biome-ignore lint/correctness/useExhaustiveDependencies: 마운트·언마운트에만 돈다 — ref만 읽는다
   useEffect(() => {
-    clearDraft();
+    // 수정 중이던 원두의 초안은 그 원두를 다시 열어 덮을 때까지 남긴다 — 목록을 못 읽어 "새로고침해 보세요"가
+    // 뜬 뒤 새로고침해도 초안이 살아 있게(abandonPendingOpen이 덮거나 버릴 때 지운다)
+    if (!editDraft.current) clearDraft();
     return () => {
       // 초안을 덮기 전에(목록 도착 전) 또 내려가면 그 초안을 그대로 다시 맡긴다
       if (editDraft.current) return saveDraft(editDraft.current);
@@ -834,6 +864,7 @@ export default function Workspace({
   }
 
   function startNew() {
+    abandonPendingOpen();
     openSeq.current++;
     const next = emptyForm();
     setForm(next);
@@ -903,13 +934,20 @@ export default function Workspace({
     };
     return { next, retyped };
   }
-  function loadBean(key: string): { retyped: boolean } | null {
+  /**
+   * @param draftForm 보관해 둔 고치던 값 — 주면 저장된 값(next)은 기준으로만 두고 폼은 이것으로 연다.
+   *   라벨 항목 정리(pruneSelections)도 이 값으로 한 번만 한다 — 서버 값으로 먼저 정리하면 고치며 새로 채운 칸의
+   *   선택이 지워지고 되살아나지 않는다.
+   */
+  function loadBean(key: string, draftForm?: FormState): { retyped: boolean } | null {
     const b = beans?.find((x) => x.KEY === key);
     if (!b) return null;
+    abandonPendingOpen(); // 기다리던 초안은 여기서 쓰였거나(draftForm) 다른 원두로 옮겨 가 버려진다
     const g = (k: string) => String(b[k] || "");
     const { next, retyped } = rowToForm(b);
+    const shown = draftForm ?? next;
     openSeq.current++;
-    setForm(next);
+    setForm(shown);
     savedFormRef.current = next;
     setStale(false);
     setLogo((cur) => (cur.source === "manual" ? { dataUrl: null, source: null } : cur)); // 저장된 로고 우선
@@ -922,12 +960,12 @@ export default function Workspace({
     setPrintPackDate(isoOffset(0));
     setStarted(true); // 이미 값이 다 있으니 인테이크는 건너뛴다
     setFormSeq((s) => s + 1); // 전 스텝을 완료 상태로 다시 구성
-    pruneSelections(next);
+    pruneSelections(shown);
     return { retyped };
   }
 
-  function loadBeanForEdit(key: string) {
-    const r = loadBean(key);
+  function loadBeanForEdit(key: string, draftForm?: FormState) {
+    const r = loadBean(key, draftForm);
     if (!r) return;
     setStatus({
       msg: `${key} 를 수정 중입니다.${r.retyped ? " 플레이버 노트 표기를 영문으로 맞췄습니다 — 저장하면 반영됩니다." : ""}`,
@@ -946,6 +984,7 @@ export default function Workspace({
   // 읽혔고, 인식에 성공하고도 "이미 다 입력돼 있습니다"가 뜨며 다음 단계로 넘어가지 않았다.
   // 되다 안 되다 하는 증상의 정체가 이것이었다.
   function fillParsed(parsed: Record<string, string>, sourceLabel: string, overwrite: boolean): boolean {
+    abandonPendingOpen(); // 덱 링크를 못 연 채로 새 원두를 채우기 시작했다 — 옛 초안이 이 입력을 덮지 않게
     // 실패했을 때 "왜 실패했는지"를 정확히 말하려면 두 경우를 갈라야 한다:
     // 아무것도 못 알아본 것과, 알아봤지만 이미 다 채워져 있는 것은 사용자가 할 일이 다르다.
     const recognized = Object.entries(parsed).filter(
@@ -1070,6 +1109,8 @@ export default function Workspace({
         body: JSON.stringify({ text: raw }),
       },
     );
+    // 세션 만료 — 화면이 곧 로그인으로 바뀐다. 규칙 기반으로 내려가 폼을 채우면 그 부실한 값이 초안으로 보관된다
+    if (status === 401) return false;
     if (body?.ok && body.fields) {
       if (typeof body.remaining === "number") onAiRemaining(body.remaining);
       const ok = fillParsed(body.fields, "AI ", true);
@@ -1158,7 +1199,10 @@ export default function Workspace({
             setSourceUrl={(v) => updateField("SOURCE_URL", v)}
             findByUrl={findByUrl}
             started={started}
-            onStart={() => setStarted(true)}
+            onStart={() => {
+              abandonPendingOpen();
+              setStarted(true);
+            }}
             // "다시 가져오기"는 새 출처로 처음부터 채운다는 뜻 — 플래그만 되돌리고 폼을 남기면
             // 다음 채우기가 "이미 다 입력돼 있습니다"에 걸려 멈춘다 (실제로 겪은 버그).
             onReopen={startNew}

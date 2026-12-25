@@ -34,7 +34,8 @@ export function peekDraft(usercode: string): Draft | null {
   if (!raw || !usercode) return null;
   try {
     const d = JSON.parse(raw) as { usercode?: unknown; key?: unknown; form?: Record<string, unknown> };
-    if (d.usercode !== usercode || !d.form || typeof d.form !== "object") return null;
+    if (d.usercode !== usercode || !d.form || typeof d.form !== "object" || Array.isArray(d.form))
+      return null;
     const form = emptyForm();
     for (const k of Object.keys(form) as (keyof FormState)[]) {
       const v = d.form[k];
