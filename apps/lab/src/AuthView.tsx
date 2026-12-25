@@ -122,7 +122,7 @@ function PinField({
         inputMode="numeric"
         placeholder="0000"
         autoComplete={autoComplete}
-        {...PIN_RULES}
+        {...(autoComplete === "new-password" ? PIN_RULES : {})}
         value={value}
         onChange={(e) => onChange(e.target.value)}
       />

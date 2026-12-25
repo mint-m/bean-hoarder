@@ -1411,6 +1411,7 @@ test("랩 인증: 라벨로 찾은 칸에 입력하고 Enter만 눌러도 로그
   const pin = page.getByLabel("암호 (숫자 4자리)", { exact: true });
   await expect(usercode).toHaveAttribute("autocomplete", "username");
   await expect(pin).toHaveAttribute("autocomplete", "current-password");
+  await expect(pin).not.toHaveAttribute("passwordrules"); // 생성 규칙은 새 암호 칸에만
   await usercode.fill("TEST");
   await pin.fill("0000");
   await pin.press("Enter");
@@ -1451,11 +1452,16 @@ test("랩 인증: 탭은 tab 역할이고, PIN은 탭마다 따로라 로그인�
   const recoverPin = page.getByLabel("새 암호 (숫자 4자리)", { exact: true });
   await expect(recoverPin).toHaveValue("");
   await expect(recoverPin).toHaveAttribute("autocomplete", "new-password");
-  await expect(page.getByLabel("복구키", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("복구키", { exact: true })).toHaveAttribute("autocomplete", "one-time-code");
   await recoverPin.press("Enter"); // 복구도 Enter로 보낸다 — 빈 복구키는 서버에 가기 전에 멈춘다
   await expect(authStatus(page)).toHaveText("복구키를 입력하세요.");
 
+  // 보조 키 조합(Alt/Cmd+← 뒤로 가기 등)은 브라우저 몫이다 — 탭을 바꾸지 않는다(실제 뒤로 가지 않는 조합으로 본다)
   await recoverTab.focus();
+  for (const key of ["Alt+ArrowRight", "Shift+ArrowLeft", "Control+Home", "Meta+End"]) {
+    await page.keyboard.press(key);
+    await expect(recoverTab).toHaveAttribute("aria-selected", "true");
+  }
   await page.keyboard.press("Home");
   await expect(loginTab).toHaveAttribute("aria-selected", "true");
   await expect(page.getByLabel("암호 (숫자 4자리)", { exact: true })).toHaveValue("1111"); // 제 탭의 값은 남는다
@@ -1484,6 +1490,7 @@ test("랩 인증: 응답 전에는 다시 제출하거나 탭을 바꿀 수 없�
   await pin.press("Enter");
   const submit = page.getByRole("button", { name: "이 브라우저에 로그인" });
   await expect(submit).toBeDisabled();
+  await expect.poll(() => calls).toBe(1); // 첫 요청이 붙잡힌 뒤에 재제출을 시도한다
   await pin.press("Enter");
   const loginTab = page.getByRole("tab", { name: "로그인", exact: true });
   await page.getByRole("tab", { name: "가입", exact: true }).click();
