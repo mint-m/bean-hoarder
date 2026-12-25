@@ -21,6 +21,13 @@ test("같은 계정에는 보관한 폼과 KEY를 그대로 돌려준다", () =>
   expect(peekDraft("ABCD")?.form.ROASTERY).toBe("DANCHE");
 });
 
+test("보관본의 폼이 객체가 아니면(배열 포함) 초안으로 치지 않는다", () => {
+  for (const form of [[], "x", null]) {
+    store.set("bh_lab_draft", JSON.stringify({ usercode: "ABCD", key: null, form }));
+    expect(peekDraft("ABCD")).toBeNull();
+  }
+});
+
 test("다른 계정이나 로그아웃 상태(빈 유저코드)에는 돌려주지 않는다", () => {
   saveDraft({ usercode: "ABCD", key: null, form: { ...emptyForm(), ROASTERY: "X" } });
   expect(peekDraft("WXYZ")).toBeNull();
