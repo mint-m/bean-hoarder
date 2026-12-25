@@ -24,35 +24,32 @@ const ORIGIN_LIST = [
   "VIETNAM",
 ];
 // 한글 국가명 → ORIGIN_LIST 표기(#192). 국내 로스터리 페이지는 산지를 한글로만 적는 일이 흔하다.
-// 띄어 쓴 이름("코스타 리카")도 받도록 공백은 정규식에서 선택으로 바꾼다. 긴 이름부터 찾는다 —
-// "인도"는 "인도네시아"에 들어 있어 짧은 쪽을 먼저 보면 인도네시아가 인도가 된다.
+// 항목은 정규식 조각이다(띄어 쓴 이름·변형 표기를 받으려고). 앞 글자가 한글이면 다른 낱말의 일부로 보고
+// 건너뛴다("카인도시"). 뒤는 대개 열어 둔다("콜롬비아산") — 단 "인도"는 "인도양·인도하는·인도네시안"에
+// 걸리므로 뒤에 한글이 오면 "산"만 받는다.
 const ORIGIN_KO = [
-  ["에티오피아", "ETHIOPIA"],
-  ["이디오피아", "ETHIOPIA"],
-  ["콜롬비아", "COLOMBIA"],
-  ["컬럼비아", "COLOMBIA"],
+  ["(?:에티오피아|이디오피아)", "ETHIOPIA"],
+  ["(?:콜롬비아|컬럼비아)", "COLOMBIA"],
   ["브라질", "BRAZIL"],
   ["케냐", "KENYA"],
   ["과테말라", "GUATEMALA"],
   ["온두라스", "HONDURAS"],
-  ["코스타 리카", "COSTA RICA"],
+  ["코스타\\s*리카", "COSTA RICA"],
   ["파나마", "PANAMA"],
   ["페루", "PERU"],
-  ["인도네시아", "INDONESIA"],
+  ["인도네시(?:아|안)", "INDONESIA"],
   ["예멘", "YEMEN"],
   ["르완다", "RWANDA"],
   ["부룬디", "BURUNDI"],
   ["탄자니아", "TANZANIA"],
-  ["엘 살바도르", "EL SALVADOR"],
+  ["엘\\s*살바도르", "EL SALVADOR"],
   ["니카라과", "NICARAGUA"],
   ["멕시코", "MEXICO"],
-  ["인도", "INDIA"],
+  ["인도(?:산|(?![가-힣]))", "INDIA"],
   ["베트남", "VIETNAM"],
-].sort((a, b) => b[0].length - a[0].length);
-// 앞이 한글이면 다른 낱말의 일부다("카인도시"의 "인도") — 뒤는 열어 둔다("콜롬비아산").
-const koOriginRe = (ko) => new RegExp(`(?<![가-힣])${ko.replace(/ /g, "\\s*")}`);
+].map(([src, en]) => ({ en, scan: new RegExp(`(?<![가-힣])${src}`), exact: new RegExp(`^${src}$`) }));
 function originFromKorean(s) {
-  return ORIGIN_KO.find(([ko]) => koOriginRe(ko).test(s))?.[1];
+  return ORIGIN_KO.find(({ scan }) => scan.test(s))?.en;
 }
 const PROCESS_LIST = [
   "Washed",
@@ -229,9 +226,12 @@ function normalizeHarvestMonths(s) {
 
 // 로스팅일(#192) — 단서가 바로 앞에 붙은 날짜만 로스팅일로 본다. 단서 없는 날짜는 아래 6)이 수확시기
 // 후보로 읽으므로, 단서가 붙은 것을 먼저 떼어 내지 않으면 "로스팅일 2026.12.15"가 HARVEST=26이 된다.
-// 단서 뒤에 다른 낱말이 끼면("로스팅 포인트") 단서로 보지 않는다. "roast" 뒤에 영문자가 이어지면
-// ("Roastery") 단서가 아니다.
-const ROAST_CUE = String.raw`(?:로스팅\s*(?:일자|일|날짜|날)?|볶은\s*날(?:짜)?|roast(?:ed|ing)?(?![a-z])(?:\s*(?:date|day))?(?:\s+on)?)`;
+// 단서 뒤에 다른 낱말이 끼면("로스팅 포인트") 단서로 보지 않고, roast 앞뒤에 영문자가 붙으면
+// ("Roastery"·"Unroasted") 단서가 아니다. 날짜를 뜻하는 단서(로스팅일·Roasted·Roast date·볶은 날)는
+// 다음 줄의 날짜도 받지만, 맨 "로스팅"·"roast"는 같은 줄만 본다 — 로스터리 이름 끝의 "로스팅"이 다음 줄의
+// 다른 날짜를 먹지 않게.
+const ROAST_CUE_DATE = String.raw`(?:로스팅\s*(?:일자|일|날짜|날)|볶은\s*날(?:짜)?|(?<![a-z])roast(?:ed|ing)?\s*(?:date|day)(?![a-z])|(?<![a-z])roasted(?![a-z])(?:\s+on)?)`;
+const ROAST_CUE_BARE = String.raw`(?:로스팅|(?<![a-z])roast(?:ing)?(?![a-z])(?:\s+on)?)`;
 const ROAST_DATE_FORMS = [
   // 2026년 12월 3일
   [String.raw`(20\d{2})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일?`, (m) => [m[0], m[1], m[2]]],
@@ -249,29 +249,48 @@ const ROAST_DATE_FORMS = [
   ],
 ];
 const ROAST_RE = new RegExp(
-  `${ROAST_CUE}[\\s:：\\-–—(]*(?:${ROAST_DATE_FORMS.map(([src]) => `(?:${src})`).join("|")})`,
+  `(?:${ROAST_CUE_DATE}[\\s:：\\-–—(]*|${ROAST_CUE_BARE}[ \\t:：\\-–—(]*)(?:${ROAST_DATE_FORMS.map(([src]) => `(?:${src})`).join("|")})\\)?`,
   "gi",
 );
 const GROUP_COUNTS = ROAST_DATE_FORMS.map(([src]) => new RegExp(`${src}|`).exec("").length - 1);
 
-/** 단서가 붙은 첫 날짜를 yy.mm.dd로 — 못 찾으면 null. 찾은 구간(단서 포함)은 rest에서 지운다. */
+/** 실제 달력에 있는 날짜면 yy.mm.dd, 아니면 null(2026.02.30·2026.04.31 등) */
+function calendarDot(y, mo, d) {
+  const fullY = y < 100 ? 2000 + y : y;
+  const dt = new Date(Date.UTC(fullY, mo - 1, d));
+  if (dt.getUTCFullYear() !== fullY || dt.getUTCMonth() + 1 !== mo || dt.getUTCDate() !== d) return null;
+  const p2 = (n) => String(n).padStart(2, "0");
+  return `${p2(fullY % 100)}.${p2(mo)}.${p2(d)}`;
+}
+
+/**
+ * 단서가 붙은 첫 날짜를 yy.mm.dd로 — 못 찾으면 null. 단서가 붙은 날짜는 **전부** rest에서 지운다:
+ * 상품 페이지는 요약과 상세 표에 로스팅일을 두 번 적는 일이 흔해, 첫 것만 지우면 둘째가 수확시기로 샌다.
+ * 지운 자리에 줄바꿈이 있었으면 줄바꿈을 남겨 앞뒤 줄이 한 줄로 붙지 않게 한다.
+ */
 function extractRoastDate(text) {
+  let value = null;
+  let rest = "";
+  let pos = 0;
   for (const hit of text.matchAll(ROAST_RE)) {
     let at = 1;
+    let dot = null;
     for (const [i, [, pick]] of ROAST_DATE_FORMS.entries()) {
       const groups = hit.slice(at, at + GROUP_COUNTS[i]);
       at += GROUP_COUNTS[i];
       if (groups[0] === undefined) continue;
       const [y, mo, d] = pick(groups).map((v) => Number(v));
-      if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) break;
-      const p2 = (n) => String(n).padStart(2, "0");
-      return {
-        value: `${p2(y % 100)}.${p2(mo)}.${p2(d)}`,
-        rest: `${text.slice(0, hit.index)} ${text.slice(hit.index + hit[0].length)}`,
-      };
+      dot = calendarDot(y, mo, d);
+      break;
     }
+    if (!dot) continue;
+    value ??= dot;
+    // 괄호는 연 것을 먹었을 때만 닫는 것도 지운다 — "(로스팅일 2026.12.15)"의 앞 괄호는 단서 밖이라 남는다
+    const cut = hit[0].endsWith(")") && !hit[0].includes("(") ? hit[0].slice(0, -1) : hit[0];
+    rest += `${text.slice(pos, hit.index)}${cut.includes("\n") ? "\n" : " "}`;
+    pos = hit.index + cut.length;
   }
-  return null;
+  return value ? { value, rest: rest + text.slice(pos) } : null;
 }
 
 function normLabel(s) {
@@ -387,7 +406,7 @@ export function parseBeanText(input) {
     const v = out.ORIGIN.trim();
     const canon =
       ORIGIN_LIST.find((c) => c.toLowerCase() === v.toLowerCase()) ||
-      ORIGIN_KO.find(([ko]) => ko.replace(/ /g, "") === v.replace(/\s+/g, ""))?.[1];
+      ORIGIN_KO.find(({ exact }) => exact.test(v))?.en;
     out.ORIGIN = canon || v;
   }
 

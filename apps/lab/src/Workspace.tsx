@@ -58,6 +58,14 @@ const SPEC_KEYS = SPEC_POOL.map(([k]) => k) as FormKey[];
 const SHORT_FIELDS = ["PROCESS", "VARIETY", "WASHING_STATION", "LOT", "FARM", "DISTRICT", "PROJECT"];
 // 퇴역(#112) — FormState에는 옛 원두 수정 시 값 보존을 위해 남아 있지만 자동 채우기로 채우지 않는다
 const RETIRED_FIELDS = new Set<string>(["PACKAGE_DATE", "NET_WEIGHT"]);
+/** ISO 또는 yy.mm.dd → 달력에 있는 날짜면 ISO, 아니면 "" (2026-02-30은 칸이 빈 채로 채워진 것처럼 된다) */
+function toCalendarIso(v: string): string {
+  const iso = parseIso(v) ? v : dotToIso(v);
+  const p = parseIso(iso);
+  if (!p) return "";
+  const d = new Date(p.y, p.m - 1, p.d);
+  return d.getFullYear() === p.y && d.getMonth() === p.m - 1 && d.getDate() === p.d ? iso : "";
+}
 const isParagraphLike = (v: string) => v.length > 50 || /[.!?]\s+[A-Z]/.test(v) || v.includes("\n");
 
 export interface LogoState {
@@ -763,6 +771,7 @@ export default function Workspace({
       }
       setMode("edit");
       setConfirmedKey(body.key);
+      setRoastEstimated(false); // 저장한 날짜는 이제 이 원두의 값이다
       savedFormRef.current = sent;
       // 방금 저장한 값이 서버의 값이다 — 앞선 복원 맞추기를 여기에 걸지 않는다(대기와 잠금은 늘 짝으로 푼다)
       setSyncing(false);
@@ -922,8 +931,8 @@ export default function Workspace({
       // 파서는 단위 없는 값을 주므로 원문 그대로 폼에 (ALTITUDE 포함)
       // 노트는 영문 표기로 되돌린 뒤 담는다 — AI가 "파인애플"을 주는 일이 있었고, 그대로 저장되면
       // 라벨에 한글이 찍히고 같은 향미가 카드마다 달라진다. 어휘 밖의 말은 그대로 둔다.
-      // 로스팅일은 저장 형식(yy.mm.dd)으로 오고 폼은 ISO를 쓴다 — 날짜로 읽히지 않으면 채우지 않는다
-      const roastIso = key === "ROAST_DATE" ? (parseIso(v) ? v : dotToIso(v)) : "";
+      // 로스팅일은 저장 형식(yy.mm.dd)으로 오고 폼은 ISO를 쓴다 — 달력에 있는 날짜가 아니면 채우지 않는다
+      const roastIso = key === "ROAST_DATE" ? toCalendarIso(v) : "";
       if (key === "ROAST_DATE" && !roastIso) continue;
       next[key] = normalizeFieldValue(
         key,
@@ -1143,6 +1152,7 @@ export default function Workspace({
                 aiFilled={aiFilled}
                 fillSource={fillSource}
                 roastEstimated={mode === "new" && roastEstimated}
+                onRoastConfirmed={() => setRoastEstimated(false)}
                 roasteryOptions={roasteryOptions}
                 withLogo={withLogo}
                 myNotes={myNotes}

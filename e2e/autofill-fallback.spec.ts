@@ -57,3 +57,15 @@ test("랩: 로스팅일을 못 찾았으면 기본값은 '추정값'으로 보�
   await expect(page.locator(".roast-estimate")).toHaveCount(0);
   await expect(datesHead(page)).not.toContainText("(추정)");
 });
+
+// 같은 날짜를 다시 골라도 date 입력은 change를 내지 않는다 — 기본값이 실제로 맞으면 스텝 확인이 추정을 끈다
+test("랩: 추정값 로스팅일을 그대로 '확인하고 다음'으로 넘기면 추정 표시가 꺼진다", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+
+  await datesHead(page).click();
+  await expect(page.locator(".ai-tag.estimate")).toHaveText("추정값 — 확인");
+  await page.getByRole("button", { name: /확인하고 다음/ }).click();
+  await expect(datesHead(page)).not.toContainText("(추정)");
+  await expect(datesHead(page)).toContainText("✓");
+});

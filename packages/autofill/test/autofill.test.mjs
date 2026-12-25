@@ -378,3 +378,45 @@ test("한글 국가명을 기존 표기(영문 대문자)로 인식한다", () =
   // 영문 표기가 있으면 지금처럼 그쪽이다
   assert.equal(parseBeanText("Kenya AA 케냐").ORIGIN, "KENYA");
 });
+
+// #212 리뷰 라운드 1 — 로스팅일 추출의 경계
+test("로스팅일이 두 번 적혀 있어도 둘째가 수확시기로 새지 않는다", () => {
+  const out = parseBeanText("에티오피아 구지 (로스팅일: 2026.12.15)\n로스팅일자: 2026.12.15");
+  assert.equal(out.ROAST_DATE, "26.12.15");
+  assert.equal(out.HARVEST, undefined);
+});
+
+test("달력에 없는 날짜는 로스팅일이 아니다", () => {
+  for (const text of ["로스팅일 2026.02.30", "로스팅일 2026.02.29", "Roasted 2026-04-31"]) {
+    assert.equal(parseBeanText(text).ROAST_DATE, undefined, text);
+  }
+  assert.equal(parseBeanText("로스팅일 2028.02.29").ROAST_DATE, "28.02.29"); // 윤년
+});
+
+test("Unroasted는 로스팅 단서가 아니다", () => {
+  assert.equal(parseBeanText("Unroasted 2026-01-15").ROAST_DATE, undefined);
+});
+
+test("로스팅일을 떼어 내도 앞뒤 줄이 붙지 않고 괄호가 남지 않는다", () => {
+  const out = parseBeanText("품종: Gesha 로스팅일\n2026.12.15 가공: Washed");
+  assert.equal(out.ROAST_DATE, "26.12.15");
+  assert.equal(out.VARIETY, "Gesha");
+  assert.equal(out.PROCESS, "Washed");
+  const paren = parseBeanText("Variety: Gesha 로스팅일 (2026.12.15)");
+  assert.equal(paren.ROAST_DATE, "26.12.15");
+  assert.equal(paren.VARIETY, "Gesha");
+});
+
+test("맨 '로스팅'은 다음 줄의 날짜를 가져가지 않는다", () => {
+  const out = parseBeanText("로스터리: 프릳츠 로스팅\n2025/2026 수확");
+  assert.equal(out.ROAST_DATE, undefined);
+  assert.equal(out.HARVEST, "25/26");
+});
+
+test("'인도'는 다른 낱말(인도양·인도하는·인도네시안)에 걸리지 않는다", () => {
+  assert.equal(parseBeanText("인도네시안 수마트라 만델링").ORIGIN, "INDONESIA");
+  assert.equal(parseBeanText("향미를 인도하는 산미").ORIGIN, undefined);
+  assert.equal(parseBeanText("인도양의 바람").ORIGIN, undefined);
+  assert.equal(parseBeanText("인도산 로부스타").ORIGIN, "INDIA");
+  assert.equal(parseBeanText("산지: 인도").ORIGIN, "INDIA");
+});

@@ -128,6 +128,11 @@ interface Props {
   fillSource: FillSource;
   /** 로스팅일이 아직 기본값(오늘−10일)이다 — 찾은 값처럼 보이지 않게 "추정값"으로 표시한다 */
   roastEstimated: boolean;
+  /**
+   * 로스팅일 스텝을 "확인하고 다음"으로 넘겼다 — 추정값이 그대로 맞는 날짜라는 사용자의 확인이다.
+   * 같은 날짜를 다시 골라도 date 입력은 change를 내지 않으므로, 이 길이 없으면 "(추정)"을 끌 수 없다.
+   */
+  onRoastConfirmed: () => void;
   roasteryOptions: string[];
   withLogo: Set<string>;
   /** 내가 전에 쓴 노트 — 내장 어휘에 없는 것만(collectMyNotes) */
@@ -291,6 +296,7 @@ export default function ReviewStepper(p: Props) {
       n.delete(id);
       return n;
     });
+    if (id === "dates") p.onRoastConfirmed();
     setDone((d) => new Set(d).add(id));
     setSkipped((s) => {
       const n = new Set(s);
@@ -462,7 +468,8 @@ export default function ReviewStepper(p: Props) {
             </Field>
             {p.roastEstimated && (
               <p className="hint roast-estimate">
-                로스팅일을 찾지 못해 10일 전으로 넣어 둔 값입니다. 봉투에 적힌 날짜로 고쳐 주세요.
+                기본값(10일 전)으로 넣어 둔 날짜입니다. 봉투에 적힌 로스팅일로 고치거나, 맞으면 확인하고
+                넘어가세요.
               </p>
             )}
             {/* 로스팅일은 절대 날짜보다 "며칠 전"으로 떠올리는 값이라 빼기 버튼을 겹쳐 누르게 한다.
