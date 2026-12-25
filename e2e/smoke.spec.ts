@@ -3,6 +3,9 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { expect, type Page, test } from "@playwright/test";
 
+/** 인증 화면의 상태 줄 — 설정 서랍 등 다른 status와 섞이지 않게 인증 화면 안에서만 찾는다 */
+const authStatus = (page: Page) => page.locator(".auth-view").getByRole("status");
+
 /** 시드의 TEST 계정으로 랩에 로그인한다 */
 async function login(page: Page): Promise<void> {
   await page.goto("/lab/");
@@ -1396,6 +1399,82 @@ test("랩: 세션이 만료되면 안내와 함께 로그인 화면으로 돌아
   await expect(page.getByRole("button", { name: "이 브라우저에 로그인" })).toBeVisible();
   // 죽은 토큰이 남아 있으면 다음 방문에도 같은 일이 반복된다
   expect(await page.evaluate(() => localStorage.getItem("bh_session"))).toBeNull();
+});
+
+// 인증 폼(#194) — 보통의 로그인 폼처럼 Enter로 보내고, 라벨로 읽히고, 비밀번호 관리자가 저장할 수 있다.
+// 틀린 PIN은 서버의 시도 한도(시드 TEST·e2e IP 공유)를 깎으므로, 오류는 서버까지 가지 않는 형식 오류로 만든다.
+test("랩 인증: 라벨로 찾은 칸에 입력하고 Enter만 눌러도 로그인되며, 자동완성 힌트가 붙어 있다", async ({
+  page,
+}) => {
+  await page.goto("/lab/");
+  const usercode = page.getByLabel("유저코드", { exact: true });
+  const pin = page.getByLabel("암호 (숫자 4자리)", { exact: true });
+  await expect(usercode).toHaveAttribute("autocomplete", "username");
+  await expect(pin).toHaveAttribute("autocomplete", "current-password");
+  await usercode.fill("TEST");
+  await pin.fill("0000");
+  await pin.press("Enter");
+  await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
+});
+
+test("랩 인증: 탭은 tab 역할이고, PIN은 탭마다 따로라 로그인에서 친 값이 가입·복구로 넘어가지 않는다", async ({
+  page,
+}) => {
+  await page.goto("/lab/");
+  await expect(page.getByRole("tablist")).toBeVisible();
+  const loginTab = page.getByRole("tab", { name: "로그인", exact: true });
+  const signupTab = page.getByRole("tab", { name: "가입", exact: true });
+  const recoverTab = page.getByRole("tab", { name: "계정 복구", exact: true });
+  await expect(loginTab).toHaveAttribute("aria-selected", "true");
+  await page.getByLabel("암호 (숫자 4자리)", { exact: true }).fill("1111");
+
+  await signupTab.click();
+  await expect(signupTab).toHaveAttribute("aria-selected", "true");
+  await expect(loginTab).toHaveAttribute("aria-selected", "false");
+  await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "auth-tab-signup");
+  const signupPin = page.getByLabel("사용할 암호 (숫자 4자리)", { exact: true });
+  await expect(signupPin).toHaveValue("");
+  await expect(signupPin).toHaveAttribute("autocomplete", "new-password");
+  // 가입도 Enter로 보낸다 — 빈 PIN은 서버에 가기 전에 형식 오류로 멈춘다
+  await signupPin.press("Enter");
+  await expect(authStatus(page)).toHaveText("암호는 숫자 4자리여야 합니다.");
+
+  // 화살표 키로 탭을 옮긴다(WAI-ARIA 탭 패턴) — 탭을 바꾸면 이전 탭의 오류도 지운다
+  await signupTab.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(recoverTab).toHaveAttribute("aria-selected", "true");
+  await expect(recoverTab).toBeFocused();
+  await expect(page.getByText("암호는 숫자 4자리여야 합니다.")).toHaveCount(0);
+  const recoverPin = page.getByLabel("새 암호 (숫자 4자리)", { exact: true });
+  await expect(recoverPin).toHaveValue("");
+  await expect(recoverPin).toHaveAttribute("autocomplete", "new-password");
+  await expect(page.getByLabel("복구키", { exact: true })).toBeVisible();
+
+  await page.keyboard.press("Home");
+  await expect(loginTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByLabel("암호 (숫자 4자리)", { exact: true })).toHaveValue("1111"); // 제 탭의 값은 남는다
+});
+
+test("랩 인증: 만료 안내는 다른 오류가 나거나 탭을 바꾸면 지운다", async ({ page }) => {
+  // 형식은 맞지만 서버가 모르는 토큰 — 만료된 세션과 같다(아래 만료 테스트 참고)
+  const expire = async () => {
+    await page.evaluate(() => {
+      localStorage.setItem("bh_usercode", "TEST");
+      localStorage.setItem("bh_session", `bhs_${"0".repeat(32)}`);
+    });
+    await page.reload();
+    await expect(page.locator(".auth-notice")).toContainText("로그인이 만료되었습니다");
+  };
+  await page.goto("/lab/");
+
+  await expire();
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click(); // 빈 칸 — 형식 오류
+  await expect(authStatus(page)).toHaveText("유저코드 4자리와 숫자 암호 4자리를 입력하세요.");
+  await expect(page.locator(".auth-notice")).toHaveCount(0);
+
+  await expire();
+  await page.getByRole("tab", { name: "가입", exact: true }).click();
+  await expect(page.locator(".auth-notice")).toHaveCount(0);
 });
 
 // 설정 서랍의 "오늘 N번 남음"은 로그인 때 한 번 받은 값이었다 — AI 대행을 써도 줄지 않았다(#103).

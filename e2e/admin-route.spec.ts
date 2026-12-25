@@ -96,3 +96,11 @@ test("랩 #admin: 관리자가 아니면 주소를 지우고 등록 화면을 �
   await expect(page).toHaveURL(/\/lab\/$/);
   await expect(page.getByRole("button", { name: "관리" })).toHaveCount(0);
 });
+
+test("랩 #admin: 로그아웃하면 주소의 #admin을 지운다", async ({ page }) => {
+  await loginAsTest(page, "/lab/#admin");
+  await expect(page.getByRole("heading", { name: /관리 잠금/ })).toBeVisible();
+  await page.getByRole("button", { name: "로그아웃" }).click();
+  await expect(page.getByRole("button", { name: "이 브라우저에 로그인" })).toBeVisible();
+  await expect(page).toHaveURL(/\/lab\/$/);
+});

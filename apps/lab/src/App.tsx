@@ -167,6 +167,9 @@ export default function App() {
     clearAdminToken(); // 관리 토큰도 함께 — 같은 탭에서 다시 로그인했을 때 키 없이 열리지 않게
     setAccount({ usercode: "", token: "" });
     setExpired(false); // 스스로 나간 것이지 만료가 아니다
+    // 주소에 #admin이 남으면 로그인 화면 주소가 관리 화면이고, 관리자가 다시 로그인하면 등록 대신 관리로 간다 — 해시만 지운다
+    if (wantsAdmin()) history.replaceState(null, "", location.pathname + location.search);
+    setAdminRoute(false);
   }
 
   if (account === null) return null; // 세션 부트 중 — 깜빡임 방지
