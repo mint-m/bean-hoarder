@@ -93,6 +93,10 @@ const TABS: [Tab, string][] = [
   ["recover", "계정 복구"],
 ];
 
+// 비밀번호 관리자의 "강력한 암호 생성"이 숫자 4자리만 만들게 한다(Safari 등 passwordrules를 읽는 곳).
+// React 타입에 없는 속성이라 펼쳐서 넘긴다 — DOM에는 그대로 붙는다.
+const PIN_RULES = { passwordrules: "minlength: 4; maxlength: 4; required: digit;" } as Record<string, string>;
+
 /** 숫자 4자리 PIN 입력칸 — 세 탭이 같은 모양을 쓰되 값과 autocomplete는 탭마다 따로다 */
 function PinField({
   id,
@@ -118,6 +122,7 @@ function PinField({
         inputMode="numeric"
         placeholder="0000"
         autoComplete={autoComplete}
+        {...PIN_RULES}
         value={value}
         onChange={(e) => onChange(e.target.value)}
       />
@@ -177,6 +182,7 @@ export default function AuthView({
 
   /** WAI-ARIA 탭 패턴 — 좌우 화살표·Home·End로 탭을 옮긴다(선택된 탭만 Tab 키로 들어온다) */
   function onTabKeyDown(e: React.KeyboardEvent<HTMLButtonElement>) {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return; // Alt/Cmd+← 같은 브라우저 단축키는 그대로 둔다
     const i = TABS.findIndex(([t]) => t === tab);
     const last = TABS.length - 1;
     const next =
@@ -380,10 +386,12 @@ export default function AuthView({
             <div className="row2">
               <div className="field">
                 <label htmlFor="signup-invite">초대코드 (받은 경우)</label>
+                {/* 암호 칸이 있는 form에선 비밀번호 관리자가 off를 무시하고 앞 텍스트 칸을 아이디로 저장한다 —
+                    초대코드·복구키는 1회용 값이라 one-time-code로 둬 아이디로 묶이지 않게 한다 */}
                 <input
                   id="signup-invite"
                   type="text"
-                  autoComplete="off"
+                  autoComplete="one-time-code"
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
@@ -431,7 +439,7 @@ export default function AuthView({
                   type="text"
                   className="upper"
                   placeholder="XXXX-XXXX-XXXX-XXXX-XXXX"
-                  autoComplete="off"
+                  autoComplete="one-time-code"
                   autoCapitalize="characters"
                   spellCheck={false}
                   value={fields.recovery}

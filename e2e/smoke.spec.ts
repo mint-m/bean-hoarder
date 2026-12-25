@@ -1435,6 +1435,9 @@ test("랩 인증: 탭은 tab 역할이고, PIN은 탭마다 따로라 로그인�
   const signupPin = page.getByLabel("사용할 암호 (숫자 4자리)", { exact: true });
   await expect(signupPin).toHaveValue("");
   await expect(signupPin).toHaveAttribute("autocomplete", "new-password");
+  // 암호 생성기는 숫자 4자리만, 초대코드는 1회용이라 비밀번호 관리자가 아이디로 묶지 않는다
+  await expect(signupPin).toHaveAttribute("passwordrules", /maxlength: 4; required: digit/);
+  await expect(page.getByLabel("초대코드 (받은 경우)")).toHaveAttribute("autocomplete", "one-time-code");
   // 가입도 Enter로 보낸다 — 빈 PIN은 서버에 가기 전에 형식 오류로 멈춘다
   await signupPin.press("Enter");
   await expect(authStatus(page)).toHaveText("암호는 숫자 4자리여야 합니다.");
@@ -1449,10 +1452,52 @@ test("랩 인증: 탭은 tab 역할이고, PIN은 탭마다 따로라 로그인�
   await expect(recoverPin).toHaveValue("");
   await expect(recoverPin).toHaveAttribute("autocomplete", "new-password");
   await expect(page.getByLabel("복구키", { exact: true })).toBeVisible();
+  await recoverPin.press("Enter"); // 복구도 Enter로 보낸다 — 빈 복구키는 서버에 가기 전에 멈춘다
+  await expect(authStatus(page)).toHaveText("복구키를 입력하세요.");
 
+  await recoverTab.focus();
   await page.keyboard.press("Home");
   await expect(loginTab).toHaveAttribute("aria-selected", "true");
   await expect(page.getByLabel("암호 (숫자 4자리)", { exact: true })).toHaveValue("1111"); // 제 탭의 값은 남는다
+});
+
+// Enter는 연타가 쉽다 — 응답 전 두 번째 제출은 시도 한도만 깎고, 그새 탭을 바꾸면 응답의 오류가 다른 탭에 뜬다.
+// /api/login을 붙잡아 두므로 서버의 시도 한도는 깎이지 않는다.
+test("랩 인증: 응답 전에는 다시 제출하거나 탭을 바꿀 수 없고, 응답이 오면 풀린다", async ({ page }) => {
+  let calls = 0;
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route("**/api/login", async (route) => {
+    calls++;
+    await held;
+    await route.fulfill({
+      status: 401,
+      json: { ok: false, error: "유저코드 또는 암호가 올바르지 않습니다." },
+    });
+  });
+  await page.goto("/lab/");
+  await page.getByLabel("유저코드", { exact: true }).fill("ZZZZ");
+  const pin = page.getByLabel("암호 (숫자 4자리)", { exact: true });
+  await pin.fill("1234");
+  await pin.press("Enter");
+  const submit = page.getByRole("button", { name: "이 브라우저에 로그인" });
+  await expect(submit).toBeDisabled();
+  await pin.press("Enter");
+  const loginTab = page.getByRole("tab", { name: "로그인", exact: true });
+  await page.getByRole("tab", { name: "가입", exact: true }).click();
+  await loginTab.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(loginTab).toHaveAttribute("aria-selected", "true");
+  expect(calls).toBe(1);
+
+  release();
+  await expect(authStatus(page)).toHaveText("유저코드 또는 암호가 올바르지 않습니다.");
+  await expect(submit).toBeEnabled();
+  expect(calls).toBe(1);
+  await page.getByRole("tab", { name: "가입", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "가입", exact: true })).toHaveAttribute("aria-selected", "true");
 });
 
 test("랩 인증: 만료 안내는 다른 오류가 나거나 탭을 바꾸면 지운다", async ({ page }) => {
