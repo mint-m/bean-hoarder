@@ -10,9 +10,10 @@ export default defineConfig({
   },
   // 서버 전역 설정(가입 모드)을 바꾸는 스펙은 다른 스펙이 다 끝난 뒤 혼자 돈다 — 병렬로 돌면 다른 스펙의
   // 가입이 바뀐 모드를 만나거나 열린 가입 한도를 나눠 쓴다. 이름이 global-state.spec.ts로 끝나면 여기로 간다.
+  // dependencies는 시작 순서만 보장하므로 workers: 1로 그런 스펙 파일끼리도 한 번에 하나씩 돌린다.
   projects: [
     { name: "parallel", testIgnore: /\.global-state\.spec\.ts$/ },
-    { name: "global-state", testMatch: /\.global-state\.spec\.ts$/, dependencies: ["parallel"] },
+    { name: "global-state", testMatch: /\.global-state\.spec\.ts$/, dependencies: ["parallel"], workers: 1 },
   ],
   webServer: {
     command: "npm run e2e:server",

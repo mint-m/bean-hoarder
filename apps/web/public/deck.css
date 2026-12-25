@@ -218,7 +218,9 @@ footer {
        대신 아래를 옅게 흐려 "더 있다"를 말한다. 페이지가 안 움직이는 화면에서 막대까지 없애면
        스크롤할 수 있다는 신호가 통째로 사라지기 때문이다. */
     scrollbar-width: none;
-    mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+    /* 페이드 높이는 deck-focus.ts도 읽는다 — 펼친 카드가 이 띠에 덮이지 않게 기준선 상한을 그만큼 올린다 */
+    --deck-fade: 28px;
+    mask-image: linear-gradient(to bottom, #000 calc(100% - var(--deck-fade)), transparent);
   }
   .deck::-webkit-scrollbar {
     display: none;

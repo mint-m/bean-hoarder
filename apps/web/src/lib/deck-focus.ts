@@ -51,6 +51,20 @@ export function runwayFor(
   return Math.max(0, Math.round(maxScroll + clientHeight - contentBottom));
 }
 
+/**
+ * 기준선이 내려가 멈출 자리(px) — 화면 FOCUS_RATIO 높이(view)이되, 펼친 카드가 덱 아래로 잘리거나
+ * 덱 하단의 페이드 마스크(deck.css `--deck-fade`)에 덮이지 않게 덱 안으로 묶는다. 덱이 너무 낮으면 출발점.
+ */
+export function targetLine(
+  view: number,
+  start: number,
+  clientHeight: number,
+  cardH: number,
+  fade: number,
+): number {
+  return Math.max(start, Math.min(view, clientHeight - cardH / 2 - fade));
+}
+
 /** 기준선에 가장 가까운 카드의 인덱스. 카드가 없으면 -1, 동률이면 앞선 것. */
 export function nearestToLine(centers: number[], line: number): number {
   let best = -1;
@@ -127,7 +141,8 @@ function attach(deck: HTMLElement): () => void {
     const room = Number.parseFloat(getComputedStyle(deck).paddingTop) || 0;
     start = room + cardH / 2;
     const view = window.innerHeight * FOCUS_RATIO - deck.getBoundingClientRect().top - deck.clientTop;
-    target = Math.max(start, Math.min(view, deck.clientHeight - cardH / 2));
+    const fade = Number.parseFloat(getComputedStyle(deck).getPropertyValue("--deck-fade")) || 0;
+    target = targetLine(view, start, deck.clientHeight, cardH, fade);
     centers = cards.map((c) => offsetTopWithin(c, deck) + c.offsetHeight / 2);
     const last = cards[cards.length - 1] as HTMLElement;
     const contentBottom = offsetTopWithin(last, deck) + last.offsetHeight;
