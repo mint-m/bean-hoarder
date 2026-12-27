@@ -159,10 +159,10 @@ export const AI_PROMPT = `너는 커피 원두 상품 페이지에서 원두 정
 - ALTITUDE: 미터 숫자 또는 범위만, 단위 없이 (예: "1900-2100"). 피트(ft)로 적혀 있으면 미터로 환산해
   정수로 반올림한다 (6,200ft → "1890").
 - HARVEST: 수확시기 (예: "25/26", "25.12-26.01").
-- AGTRON: 로스팅 포인트. 라이트~다크 표현(Light/Medium/City/Full City/Vienna/French roast 등)이나 숫자
-  (Agtron/아그트론 값)가 있으면 다음 6단계 중 가장 가까운 것으로 아래 표기 그대로 옮긴다
-  (원문이 한국어여도 영문 표기로):
+- AGTRON: 로스팅 포인트. 라이트~다크 표현(Light/Medium/City/Full City/Vienna/French roast 등)이
+  있으면 다음 6단계 중 가장 가까운 것의 이름만 옮긴다 (원문이 한국어여도 영문 표기로, 괄호 안은 그 단계의 애그트론 범위):
   ${roastLevelsForPrompt()}.
+  원문에 숫자(Agtron/아그트론 값)가 적혀 있을 때만 이름 대신 그 숫자를 쓴다 (예: "#88").
   아무 단서도 없으면 생략한다.
 - TASTING_NOTE: 콤마로 구분한 짧은 노트. 반드시 영문 표기로 쓴다 — 원문이 한국어여도 영문으로 옮긴다
   (파인애플 → "Pineapple", 자스민 → "Jasmine", 다크 초콜릿 → "Dark Chocolate"). 라벨 인쇄와 기존 데이터가 영문 표기를 전제한다.

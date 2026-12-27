@@ -1,5 +1,6 @@
 // "분류 띠" 스타일(기본) 라벨 배치 — 사이즈별 수치(BAND_SPECS)와 SVG 조립.
 import { displayValue, isBlend, stripParen } from "@bnhd/schema/headline";
+import { roastShortText } from "@bnhd/schema/roast";
 import qrcode from "qrcode-generator";
 import {
   BAND_NOTE_CLEAR,
@@ -412,7 +413,7 @@ export function buildBandLabelSVG(row, design, logoDataUrl, opts = {}) {
   const specPoolKeys = new Set(SPEC_POOL.map(([k]) => k));
   const labelOf = (k) => (SPEC_POOL.find(([key]) => key === k) || [k, k])[1];
   const specVal = (f) => {
-    if (f === "AGTRON") return g(f).split(/\s+/)[0];
+    if (f === "AGTRON") return roastShortText(g(f));
     if (f === "PROCESS" || f === "VARIETY") return displayValue(g(f));
     return g(f);
   };

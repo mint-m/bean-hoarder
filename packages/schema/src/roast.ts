@@ -1,8 +1,10 @@
 // 로스팅 레벨 — 애그트론 6단계의 단일 소스(등록 폼·조회 카드·인쇄 라벨·AI 프롬프트가 함께 쓴다).
 //
-// 저장값은 예전 그대로 "#120 (울트라라이트)" 문자열이고 D1 컬럼도 `agtron`이다. 바뀐 것은 부르는
-// 이름과 화면 표현뿐 — 숫자(애그트론)는 로스터의 계측값이고 소비자가 읽는 맥락은 "얼마나 볶았나"라
-// 레벨이 앞에 선다. 인쇄된 라벨·기존 행·CSV 백업이 전부 그대로 살아 있어야 하므로 형식은 손대지 않는다.
+// **이름이 먼저고 애그트론은 부가 정보다**(#216). 봉투에 애그트론 숫자가 적힌 원두는 드물고 대부분
+// "라이트 로스팅"처럼 이름으로 적혀 있다. 그래서 값은 이름("Light")으로 저장하고, 화면은 그 단계의
+// 숫자 범위를 괄호로 붙인다 — "Light (#85~107)". 숫자를 직접 적은 원두("#88")는 범위 대신 그 숫자를 보인다.
+//
+// 예전에는 "#95 (Light)"·"#95 (라이트)"로 저장했다. D1 행과 CSV 백업에 그대로 남아 있으므로 계속 읽는다.
 //
 // 같은 6단계가 폼 추천 칩·AI 프롬프트·라벨 세 곳에 흩어져 있던 것을 여기로 모은다.
 // zod가 딸려오지 않도록 index.ts와 분리된 서브패스(@bnhd/schema/roast)다 — headline과 같은 이유로,
@@ -32,33 +34,84 @@ export const ROAST_LEVELS: readonly RoastLevel[] = [
   { agtron: 45, en: "Dark", ko: "다크", swatch: "oklch(0.26 0.033 35)" },
 ];
 
-/**
- * 저장 형식 — 폼·AI가 모두 이 형태를 만든다.
- *
- * 괄호 안이 한국어에서 영문으로 바뀌었다(향미 노트와 같은 규칙 — 값은 영문으로 하나만 둔다).
- * 옛 행("#120 (울트라라이트)")도 그대로 읽힌다: parseRoastLevel이 숫자를 먼저 보고, 인쇄 라벨은
- * 애초에 숫자만 찍는다(label.js의 specVal). 편집으로 열 때 canonicalRoast가 조용히 맞춰 준다.
- */
+/** 저장 형식 — 폼 칩·AI가 만드는 값. 재지 않은 숫자를 잰 값처럼 남기지 않도록 이름만 둔다. */
 export function roastLevelValue(l: RoastLevel): string {
-  return `#${l.agtron} (${l.en})`;
+  return l.en;
 }
 
 /**
- * 저장된 값을 지금의 표기로 되돌린다 — 옛 한국어 표기를 영문으로.
+ * 그 단계로 읽히는 애그트론 범위 — "85~107". 양 끝 단계는 "108~"·"~49"다.
  *
- * **6단계에 정확히 해당할 때만** 손댄다. parseRoastLevel은 #88을 #95로 붙여 주지만 그건 스와치를
- * 고르기 위한 근사이고, 저장값까지 옮기면 사용자가 적어 넣은 수치가 소리 없이 달라진다.
+ * parseRoastLevel이 숫자를 붙이는 기준(가장 가까운 단계, 딱 중간이면 밝은 쪽)에서 계산한다. 표로 따로
+ * 적으면 "#84는 Medium Light인데 범위는 Light"처럼 둘이 어긋날 수 있다.
+ */
+export function roastRange(l: RoastLevel): string {
+  const i = ROAST_LEVELS.indexOf(l);
+  const lowest = (at: number): number | null => {
+    const cur = ROAST_LEVELS[at];
+    const darker = ROAST_LEVELS[at + 1];
+    return cur && darker ? Math.ceil((cur.agtron + darker.agtron) / 2) : null;
+  };
+  const min = lowest(i);
+  const brighterMin = lowest(i - 1);
+  return `${min ?? ""}~${brighterMin === null ? "" : brighterMin - 1}`;
+}
+
+// 예전 저장 형식 "#95 (Light)"·"#95 (라이트)" — 숫자가 6단계 대푯값이면 칩이 넣은 것이라 잰 값이 아니다
+const OLD_FORMAT = /^#?(\d{2,3})\s*\(.+\)$/;
+const AGTRON_TEXT = /~?\d{2,3}(?:\s*[-–~]\s*\d{2,3}|~)?/;
+
+/**
+ * 직접 적은 숫자(또는 "88~92" 같은 범위) — 없으면 빈 문자열.
+ * 예전 형식의 대푯값과, 화면·프롬프트의 표기를 옮겨 적은 그 단계의 범위("Light (85~107)")는 잰 값이 아니다.
+ */
+function measuredAgtron(s: string): string {
+  const old = Number(OLD_FORMAT.exec(s)?.[1]);
+  if (ROAST_LEVELS.some((l) => l.agtron === old)) return "";
+  const text = AGTRON_TEXT.exec(s)?.[0] ?? "";
+  const lv = parseRoastLevel(s);
+  return lv && text === roastRange(lv) ? "" : text;
+}
+
+/**
+ * 저장된 값을 지금의 표기로 되돌린다 — 예전 형식과 이름의 여러 표기를 "Light" 하나로.
+ *
+ * 사용자가 적어 넣은 숫자("#88"·"#95")는 손대지 않는다. parseRoastLevel이 단계로 붙여 주지만 그건
+ * 색과 이름을 고르기 위한 근사이고, 저장값까지 옮기면 적어 넣은 수치가 소리 없이 사라진다.
  */
 export function canonicalRoast(v: string): string {
   const s = String(v ?? "").trim();
-  if (!s) return s;
-  const num = /(\d{2,3})/.exec(s);
-  if (num) {
-    const exact = ROAST_LEVELS.find((l) => l.agtron === Number(num[1]));
-    return exact ? roastLevelValue(exact) : s;
-  }
-  const lv = parseRoastLevel(s);
+  const lv = measuredAgtron(s) ? null : parseRoastLevel(s);
   return lv ? roastLevelValue(lv) : s;
+}
+
+/**
+ * 화면·라벨에 보일 이름과 애그트론. 못 알아본 값은 원문을 이름 자리에 그대로 둔다(뒤 괄호만 뗀다).
+ */
+function roastParts(v: string): { name: string; measured: string; range: string } {
+  const s = String(v ?? "").trim();
+  const lv = parseRoastLevel(s);
+  if (!lv) return { name: s.replace(/\s*\(.*\)\s*$/, ""), measured: "", range: "" };
+  return { name: lv.en, measured: measuredAgtron(s), range: roastRange(lv) };
+}
+
+/** 괄호에 들어갈 애그트론 — 직접 적은 숫자가 있으면 그것, 없으면 단계의 범위. "#88" · "#85~107" */
+export function roastAgtron(v: string): string {
+  const { measured, range } = roastParts(v);
+  return measured || range ? `#${measured || range}` : "";
+}
+
+/** 좁은 자리(덱 카드·인쇄 라벨)의 표기 — "Light". 직접 적은 숫자가 있을 때만 "Light (#88)" */
+export function roastShortText(v: string): string {
+  const { name, measured } = roastParts(v);
+  return measured ? `${name} (#${measured})` : name;
+}
+
+/** 넉넉한 자리의 표기 — "Light (#85~107)", 직접 적은 숫자가 있으면 "Light (#88)" */
+export function roastFullText(v: string): string {
+  const agtron = roastAgtron(v);
+  const { name } = roastParts(v);
+  return agtron ? `${name} (${agtron})` : name;
 }
 
 // 이름 매칭은 **긴 것부터** 본다 — "라이트"는 "울트라라이트"·"미디움라이트"의 부분 문자열이라
@@ -76,7 +129,7 @@ const EN_HINTS: readonly (readonly [RegExp, number])[] = [
 ];
 
 /**
- * 저장값 → 레벨. "#120 (울트라라이트)"·"#88"·"라이트"·"Medium Dark"를 모두 받는다.
+ * 저장값 → 레벨. "Light"·"#88"·"라이트"와 예전 형식 "#120 (울트라라이트)"를 모두 받는다.
  *
  * 숫자는 **가장 가까운 단계로 붙인다**(#88 → #95). 사용자는 6단계 밖의 값도 직접 칠 수 있는데,
  * 그때 스와치가 사라지면 "색이 안 나오는 값"이라는 새 규칙이 생겨 버린다. 알아볼 단서가 하나도
@@ -99,7 +152,7 @@ export function parseRoastLevel(v: string): RoastLevel | null {
   return null;
 }
 
-/** AI 프롬프트가 쓰는 6단계 나열 — "#120(Ultra Light), #95(Light), …" */
+/** AI 프롬프트가 쓰는 6단계 나열 — "Ultra Light(108~), Light(85~107), …" */
 export function roastLevelsForPrompt(): string {
-  return ROAST_LEVELS.map((l) => `#${l.agtron}(${l.en})`).join(", ");
+  return ROAST_LEVELS.map((l) => `${l.en}(${roastRange(l)})`).join(", ");
 }

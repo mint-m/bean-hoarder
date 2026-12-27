@@ -1,18 +1,22 @@
 // 로스팅 레벨 파싱 — 폼 칩·조회 카드 스와치·라벨이 모두 이 함수 하나로 값을 읽는다.
-// 저장 형식("#120 (Ultra Light)")과 옛 한국어 표기의 해석을 함께 못 박는다.
+// 저장 형식("Ultra Light")과 예전 형식("#120 (울트라라이트)")의 해석, 화면 표기를 함께 못 박는다.
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import {
   canonicalRoast,
   parseRoastLevel,
   ROAST_LEVELS,
+  roastAgtron,
+  roastFullText,
   roastLevelsForPrompt,
   roastLevelValue,
+  roastRange,
+  roastShortText,
 } from "./roast";
 
-test("저장 형식은 '#숫자 (영문)'이다", () => {
-  assert.equal(ROAST_LEVELS.map(roastLevelValue).at(0), "#120 (Ultra Light)");
-  assert.equal(ROAST_LEVELS.map(roastLevelValue).at(-1), "#45 (Dark)");
+test("저장 형식은 영문 이름이다 — 재지 않은 숫자를 넣지 않는다", () => {
+  assert.equal(ROAST_LEVELS.map(roastLevelValue).at(0), "Ultra Light");
+  assert.equal(ROAST_LEVELS.map(roastLevelValue).at(-1), "Dark");
 });
 
 test("스와치는 밝은 쪽에서 어두운 쪽으로 선다", () => {
@@ -61,34 +65,78 @@ test("단서가 없으면 null", () => {
   assert.equal(parseRoastLevel("맛있음"), null);
 });
 
-test("AI 프롬프트 나열은 저장 형식과 같은 6단계를 말한다", () => {
+test("AI 프롬프트 나열은 저장 형식과 같은 이름을 말한다", () => {
   assert.equal(
     roastLevelsForPrompt(),
-    "#120(Ultra Light), #95(Light), #75(Medium Light), #65(Medium), #55(Medium Dark), #45(Dark)",
+    "Ultra Light(108~), Light(85~107), Medium Light(70~84), Medium(60~69), Medium Dark(50~59), Dark(~49)",
   );
 });
 
-// ── 표기 정규화 ────────────────────────────────────────────────
-// 괄호 안이 한국어에서 영문으로 바뀌었다. 옛 행은 편집으로 열 때 여기서 맞춰진다.
-
-test("옛 한국어 표기를 영문으로 되돌린다", () => {
-  assert.equal(canonicalRoast("#120 (울트라라이트)"), "#120 (Ultra Light)");
-  assert.equal(canonicalRoast("#55 (미디움다크)"), "#55 (Medium Dark)");
-  assert.equal(canonicalRoast("울트라라이트"), "#120 (Ultra Light)");
-  assert.equal(canonicalRoast("Medium Dark"), "#55 (Medium Dark)");
+// 범위를 표로 따로 적지 않고 계산하는 이유 — 숫자를 단계에 붙이는 기준과 한 치도 어긋나지 않아야 한다.
+test("범위 안의 숫자는 전부 그 단계로 읽힌다", () => {
+  for (let n = 10; n <= 150; n++) {
+    const inside = ROAST_LEVELS.filter((l) => {
+      const [min, max] = roastRange(l).split("~");
+      return n >= Number(min || 0) && n <= Number(max || 999);
+    });
+    assert.deepEqual(inside, [parseRoastLevel(`#${n}`)], `#${n}`);
+  }
 });
 
-test("이미 영문이면 그대로다", () => {
+// ── 표기 정규화 ────────────────────────────────────────────────
+// 예전 형식("#숫자 (이름)")으로 저장된 행은 편집으로 열 때 여기서 맞춰진다.
+
+test("예전 형식과 이름의 여러 표기를 영문 이름으로 되돌린다", () => {
+  assert.equal(canonicalRoast("#120 (울트라라이트)"), "Ultra Light");
+  assert.equal(canonicalRoast("#55 (Medium Dark)"), "Medium Dark");
+  assert.equal(canonicalRoast("울트라라이트"), "Ultra Light");
+  assert.equal(canonicalRoast("Full City"), "Dark");
+  assert.equal(canonicalRoast("Light(85~107)"), "Light"); // AI가 프롬프트 표기를 통째로 옮긴 경우
+});
+
+test("이미 이름이면 그대로다", () => {
   for (const l of ROAST_LEVELS) {
     assert.equal(canonicalRoast(roastLevelValue(l)), roastLevelValue(l));
   }
 });
 
-// parseRoastLevel은 #88을 #95로 붙여 주지만 그건 스와치를 고르기 위한 근사다.
-// 저장값까지 옮기면 사용자가 적어 넣은 수치가 소리 없이 달라진다.
-test("6단계 밖의 숫자는 손대지 않는다", () => {
-  assert.equal(canonicalRoast("#88"), "#88");
-  assert.equal(canonicalRoast("70"), "70");
-  assert.equal(canonicalRoast(""), "");
-  assert.equal(canonicalRoast("맛있음"), "맛있음");
+// parseRoastLevel은 #88을 Light로 붙여 주지만 그건 색과 이름을 고르기 위한 근사다.
+// 저장값까지 옮기면 사용자가 적어 넣은 수치가 소리 없이 사라진다.
+test("직접 적은 숫자는 손대지 않는다", () => {
+  for (const v of ["#88", "#95", "70", "#88 (Light)", "Light (#88)", "", "맛있음"]) {
+    assert.equal(canonicalRoast(v), v);
+  }
+});
+
+// ── 화면 표기 (#216) — 이름이 먼저, 애그트론은 괄호 ──────────────
+
+test("이름만 있으면 그 단계의 애그트론 범위를 괄호로 붙인다", () => {
+  assert.equal(roastFullText("Light"), "Light (#85~107)");
+  assert.equal(roastFullText("Ultra Light"), "Ultra Light (#108~)");
+  assert.equal(roastFullText("Dark"), "Dark (#~49)");
+  assert.equal(roastShortText("Medium Light"), "Medium Light");
+});
+
+test("예전 형식도 이름을 앞세운다 — 칩이 넣은 대푯값은 잰 숫자로 보이지 않는다", () => {
+  for (const v of ["#95 (Light)", "#95 (라이트)"]) {
+    assert.equal(roastFullText(v), "Light (#85~107)");
+    assert.equal(roastShortText(v), "Light");
+  }
+});
+
+test("직접 적은 숫자는 범위 대신 그대로 보인다", () => {
+  for (const v of ["#88", "88", "#88 (Light)", "Light (#88)"]) {
+    assert.equal(roastFullText(v), "Light (#88)");
+    assert.equal(roastShortText(v), "Light (#88)");
+  }
+  assert.equal(roastFullText("#95"), "Light (#95)");
+  assert.equal(roastFullText("#88-92"), "Light (#88-92)");
+});
+
+test("못 알아본 값은 원문을 그대로, 빈 값은 빈 채로 둔다", () => {
+  assert.equal(roastFullText("맛있음"), "맛있음");
+  assert.equal(roastShortText("맛있음 (메모)"), "맛있음");
+  assert.equal(roastAgtron("맛있음"), "");
+  assert.equal(roastFullText(""), "");
+  assert.equal(roastShortText(""), "");
 });
