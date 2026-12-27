@@ -1813,7 +1813,8 @@ test("랩: 사진 인식 중 한도가 바닥나면 상태 줄과 배너가 같�
     .setInputFiles({ name: "bag.png", mimeType: "image/png", buffer: PNG_1PX });
   await expect(page.locator(".intake-status")).toContainText("사진은 AI만 읽을 수 있어요");
   // 사진은 규칙으로 채우지 않았다 — "규칙으로 채웁니다"만 말하는 배너가 같이 뜨면 모순이다
-  await expect(page.locator(".ai-out")).toContainText("사진은 본인 키가 있어야 읽어요");
+  await expect(page.getByRole("dialog")).toContainText("사진은 잠시 쉬어요");
+  await page.getByRole("button", { name: "닫기" }).click();
   // 입력 단계에 머문다 — 아무것도 못 채웠으니 검증 단계로 넘어가지 않는다
   await expect(page.getByRole("button", { name: "사진으로 채우기" })).toBeEnabled();
 });

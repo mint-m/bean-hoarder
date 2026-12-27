@@ -30,7 +30,6 @@ test("랩: AI가 응답하지 않으면 규칙으로 채운 칸은 '규칙 채�
   await page.getByRole("button", { name: "채우기", exact: true }).click();
 
   await expect(page.getByText("AI 인식이 지금 응답하지 않아 간단한 규칙으로 채웠습니다.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "내 Gemini API 키 넣기 →" })).toBeVisible();
   await expect(page.getByPlaceholder("ETHIOPIA", { exact: true })).toHaveValue("ETHIOPIA");
   await expect(page.locator(".ai-tag").first()).toHaveText("규칙 채움 — 확인");
   await expect(page.getByText("AI 채움 — 확인")).toHaveCount(0);
@@ -119,7 +118,12 @@ for (const [scope, words] of [
       .getByPlaceholder("원두 [링크] · [정보/노트] · [사진] 붙여넣기")
       .fill("에티오피아 구지 함벨라\n로스팅일 2026.12.15\nWashed");
     await page.getByRole("button", { name: "채우기", exact: true }).click();
-    await expect(page.getByRole("alert")).toContainText(words);
+    const modal = page.getByRole("dialog");
+    await expect(modal).toContainText(words);
+    // 저절로 사라지지 않고 X로 닫는다. 닫으면 채운 폼만 남는다 — 같은 말이 화면 안에 또 끼어들지 않는다
+    await modal.getByRole("button", { name: "닫기" }).click();
+    await expect(modal).toHaveCount(0);
+    await expect(page.locator(".ai-nudge")).toHaveCount(0);
     await expect(page.getByPlaceholder("ETHIOPIA", { exact: true })).toHaveValue("ETHIOPIA");
   });
 }
@@ -142,10 +146,36 @@ test("랩: 남은 AI 횟수는 3번·1번 남았을 때만 알린다", async ({ 
     await page.getByPlaceholder("원두 [링크] · [정보/노트] · [사진] 붙여넣기").fill("Kenya AA");
     await page.getByRole("button", { name: "채우기", exact: true }).click();
     await expect(page.locator(".intake-done")).toContainText("항목을 채웠습니다");
-    if (shown) await expect(page.locator(".ai-nudge-msg")).toHaveText(`무료 AI 인식이 ${left}번 남았어요.`);
-    else await expect(page.locator(".ai-nudge-msg")).toHaveCount(0);
+    if (shown) {
+      await expect(page.getByRole("dialog")).toContainText(`무료 AI 인식이 ${left}번 남았어요`);
+      await page.keyboard.press("Escape");
+    }
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     await page.getByRole("button", { name: "다시 가져오기" }).click();
   }
+});
+
+// 무료 횟수 안에서 쓰는 서비스로 보여야 한다 — 본인 키는 개발자 기능이거나 이미 넣어 둔 사람에게만 보인다
+test("랩: 본인 키 칸은 평소 설정에 없고, 개발자 기능이거나 저장된 키가 있을 때만 보인다", async ({
+  page,
+}) => {
+  const keyInput = page.getByPlaceholder("AIza…");
+  await login(page);
+  await page.getByRole("button", { name: "설정" }).click();
+  await expect(page.getByText("무료 횟수 보기")).toBeVisible();
+  await expect(keyInput).toHaveCount(0);
+
+  await page.evaluate(() => localStorage.setItem("bh_gemini_key", "AIza-old"));
+  await page.reload();
+  await page.getByRole("button", { name: "설정" }).click();
+  await expect(keyInput).toHaveValue("AIza-old");
+  await keyInput.fill(""); // 지우는 동안에도 칸이 사라지지 않는다
+  await expect(keyInput).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("bh_gemini_key"))).toBe("");
+
+  await page.goto("/lab/?dev=1");
+  await page.getByRole("button", { name: "설정" }).click();
+  await expect(keyInput).toBeVisible();
 });
 
 // 고른 날짜는 고른 날짜로, 손대지 않은 기본값은 추정으로 — 세션이 끊겼다 돌아와도 쓰던 때 그대로다

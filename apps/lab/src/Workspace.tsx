@@ -13,6 +13,7 @@ import DesignCard from "./components/DesignCard";
 import IntakeCard from "./components/IntakeCard";
 import PrintPanel from "./components/PrintPanel";
 import QrExport from "./components/QrExport";
+import QuotaModal from "./components/QuotaModal";
 import ReviewStepper from "./components/ReviewStepper";
 import { api } from "./lib/api";
 import { effectiveLabelDesign, insertByPriority, loadDesign, saveDesign } from "./lib/design";
@@ -23,6 +24,7 @@ import { geminiExtract } from "./lib/gemini";
 import type { WriteGate } from "./lib/restoring";
 import { collectMyNotes, DEFAULT_PRINT_WEIGHT } from "./lib/suggest";
 import {
+  type AiQuotaNotice,
   type AiQuotaScope,
   type BeanPublicRow,
   emptyForm,
@@ -127,7 +129,6 @@ export default function Workspace({
   importing = false,
   writeGate,
   onSessionExpired,
-  onOpenSettings,
   onAiRemaining,
 }: {
   account: Account;
@@ -140,7 +141,6 @@ export default function Workspace({
   /** 같은 계정의 저장과 복원을 서로 배제한다 — 복원이 도는 동안에는 저장을 보내지 않는다 */
   writeGate: WriteGate;
   onSessionExpired: () => void;
-  onOpenSettings: () => void;
   /** 서버가 알려 준 오늘 남은 AI 대행 횟수 — 설정 서랍의 "오늘 N번 남음"이 같은 숫자를 보게 App에 올린다(#103) */
   onAiRemaining: (remaining: number) => void;
 }) {
@@ -186,11 +186,8 @@ export default function Workspace({
   const [started, setStarted] = useState(!!newDraft);
   // 폼이 통째로 갈아끼워지는 시점(새 입력·편집 진입)에 검증 스텝 상태를 초기화하기 위한 키
   const [formSeq, setFormSeq] = useState(0);
-  // 규칙 기반 인식이 부실했을 때만 켜지는 AI 키 권유 (키가 있으면 절대 켜지지 않는다)
-  const [aiNudge, setAiNudge] = useState(false);
   // 서비스 키로 남은 AI 인식 횟수 — 3회 이하로 떨어졌을 때만 알린다 (0이면 소진)
-  const [aiQuotaLeft, setAiQuotaLeft] = useState<number | null>(null);
-  const [aiQuotaOut, setAiQuotaOut] = useState<AiQuotaScope | null>(null);
+  const [quotaNotice, setQuotaNotice] = useState<AiQuotaNotice | null>(null);
   // 서비스 키 대행이 응답하지 못했다 — 사용자에겐 규칙 기반 결과만 보이므로 이유를 한 줄 남긴다
   const [aiServiceDown, setAiServiceDown] = useState(false);
   // 등록이 필수 항목에서 막혔을 때 검증 스텝에 보내는 신호 — 그 칸이 있는 스텝을 열고 데려간다
@@ -916,9 +913,7 @@ export default function Workspace({
     setStatus({ msg: "", cls: "" });
     setAiFilled(new Set());
     setRoastEstimated(true);
-    setAiNudge(false);
-    setAiQuotaLeft(null);
-    setAiQuotaOut(null);
+    setQuotaNotice(null);
     setAiServiceDown(false);
     updatePrintWeight(DEFAULT_PRINT_WEIGHT);
     setPrintPackDate(isoOffset(0));
@@ -1075,11 +1070,6 @@ export default function Workspace({
     setForm(next);
     pruneSelectionsAndAutoCheck(prev, next);
 
-    const hasAiKey = !!(localStorage.getItem("bh_gemini_key") || "").trim();
-    // 키 권유는 규칙 기반(sourceLabel "")으로 채웠을 때만 — 서비스 키 AI가 이미 읽고도 적게 나온 것은
-    // 페이지에 정보가 적은 것이라, 본인 키를 넣어도 같은 모델·프롬프트라 달라지지 않는다.
-    const suggestKey = !hasAiKey && !sourceLabel;
-
     if (filled.length) {
       setAiFilled(filledKeys);
       // 규칙 기반 호출만 sourceLabel이 비어 있다(아래 recognizeText의 마지막 단계)
@@ -1089,19 +1079,13 @@ export default function Workspace({
         msg: `${sourceLabel.trim() || "규칙"} 채움: ${filled.join(", ")} — 아래에서 순서대로 확인하세요.`,
         cls: "ok",
       });
-      // 규칙 기반이 몇 칸밖에 못 건졌다면 AI가 확실히 더 낫다 — 그 사실이 드러난 지금만 권한다.
-      // (잘 채워졌으면 권하지 않는다. 매번 띄우면 그냥 소음이다.)
-      if (suggestKey && filled.length <= 3) setAiNudge(true);
       return true;
     }
 
-    if (suggestKey) setAiNudge(true);
     setAutofillStatus({
       msg:
         recognized === 0
-          ? hasAiKey
-            ? "원두 정보를 찾지 못했습니다. 정보가 적힌 부분만 붙여넣어 보세요."
-            : "원두 정보를 찾지 못했습니다."
+          ? "원두 정보를 찾지 못했습니다. 정보가 적힌 부분만 붙여넣어 보세요."
           : "새로 채울 항목이 없습니다 — 기존 값은 그대로 뒀습니다.",
       cls: "error",
     });
@@ -1161,14 +1145,14 @@ export default function Workspace({
       if (typeof body.remaining === "number") onAiRemaining(body.remaining);
       const ok = fillParsed(body.fields, "AI ", true);
       // 얼마 안 남은 순간에만 한 번씩 미리 알린다 — 쓸 때마다 띄우면 소음이고, 말이 없으면 갑자기 막힌다
-      if (ok && QUOTA_NOTICE_AT.includes(body.remaining)) setAiQuotaLeft(body.remaining);
+      if (ok && QUOTA_NOTICE_AT.includes(body.remaining)) setQuotaNotice({ left: body.remaining });
       return ok;
     }
     // 소진 판정은 상태 코드로 한다: 서버가 429를 내는 경우는 이것뿐이고, 문구(AI_QUOTA_ERROR)는
     // 사용자에게 보이는 말이라 다듬는 순간 조건이 빗나가도 테스트는 전부 통과한다.
     // fallback 플래그로는 못 가른다 — 키 미설정(503)·호출 실패(502)도 같은 플래그를 준다.
     if (status === 429) {
-      setAiQuotaOut(body?.scope ?? "day");
+      setQuotaNotice({ out: body?.scope ?? "day" });
       onAiRemaining(0);
     }
     // 키 미설정(503)·상위 호출 실패(502)는 우리 쪽 사정이다. 조용히 내려가면 사용자는 "AI가 원래
@@ -1179,14 +1163,13 @@ export default function Workspace({
 
   /** 지난 인식의 한도·장애 안내를 지운다 — 새 인식(본인 키 포함)의 결과와 섞이지 않게 */
   function clearAiNotices() {
-    setAiQuotaLeft(null);
-    setAiQuotaOut(null);
+    setQuotaNotice(null);
     setAiServiceDown(false);
   }
 
   /**
    * 인식 사다리 — 좋은 것부터 시도하고, 안 되면 조용히 한 단계씩 내려간다.
-   *   ① 본인 키    → 브라우저에서 Google 직접 (무제한, 서비스 할당량 무관)
+   *   ① 본인 키    → 브라우저에서 Google 직접 (무제한, 서비스 할당량 무관) — 화면에서는 권하지 않는다(SettingsMenu)
    *   ② 서비스 키  → POST /api/extract (계정별·전역 하루 한도)
    *   ③ 규칙 기반  → parseBeanText (항상 동작, 네트워크 없음)
    * 어느 단계에서 멈추든 사용자는 "채워졌다/못 채웠다"만 보면 되므로 실패는 다음 단계로 흘린다.
@@ -1204,7 +1187,7 @@ export default function Workspace({
 
   /**
    * 사진 인식(#1) — 사다리는 텍스트와 같되 ③이 없다. 사진은 AI만 읽을 수 있으므로, 대행이 막히면
-   * 왜 못 읽었는지와 다른 길(본인 키, 내용 붙여넣기)을 말하고 멈춘다.
+   * 왜 못 읽었는지와 다른 길(내용 붙여넣기)을 말하고 멈춘다.
    */
   async function recognizeImage(image: AiImage): Promise<boolean> {
     clearAiNotices();
@@ -1278,6 +1261,7 @@ export default function Workspace({
   // 한 화면에 한 맥락 (DESIGN.md §7): 입력 → 인쇄.
   return (
     <div className="flow" id="app-view">
+      {quotaNotice && <QuotaModal notice={quotaNotice} onClose={() => setQuotaNotice(null)} />}
       {view === "input" && (
         <>
           <IntakeCard
@@ -1301,14 +1285,7 @@ export default function Workspace({
             onReopen={startNew}
             editingKey={mode === "edit" ? confirmedKey : null}
             filledCount={aiFilled.size}
-            aiNudge={aiNudge}
-            aiQuotaLeft={aiQuotaLeft}
-            aiQuotaOut={aiQuotaOut}
             aiServiceDown={aiServiceDown}
-            onOpenSettings={() => {
-              setAiNudge(false); // 한 번 안내했으면 충분하다
-              onOpenSettings();
-            }}
           />
 
           {started && (

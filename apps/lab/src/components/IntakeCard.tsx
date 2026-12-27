@@ -11,7 +11,7 @@ import type { AiImage } from "@bnhd/autofill/ai";
 import { useRef, useState } from "react";
 import type { ApiResult } from "../lib/api";
 import { downscalePhoto, PhotoError } from "../lib/format";
-import type { AiQuotaScope, StatusLine } from "../types";
+import type { StatusLine } from "../types";
 
 interface Props {
   autofillText: string;
@@ -35,24 +35,9 @@ interface Props {
   editingKey?: string | null;
   /** AI가 채운 항목 수 — 접힌 요약에 쓴다 */
   filledCount: number;
-  /** 규칙 기반 인식이 부실했다 — 지금이 AI 키를 권할 유일하게 적절한 순간 */
-  aiNudge: boolean;
-  /** 서비스 키로 남은 AI 인식 횟수 — 미리 알릴 만큼 얼마 안 남은 순간에만 값이 온다 */
-  aiQuotaLeft: number | null;
-  /** 한도에 막혔다면 무엇이 — 내 하루 몫·내 한 달 몫·서비스 전체 하루 몫은 풀리는 때가 다르다 */
-  aiQuotaOut: AiQuotaScope | null;
   /** AI 대행이 응답하지 못했다 — 한도 소진과는 다른 이유이므로 다른 문구를 쓴다 */
   aiServiceDown: boolean;
-  onOpenSettings: () => void;
 }
-
-// 한도에 막힌 순간은 크게 알린다(평소에는 횟수를 앞세우지 않는다). 막다른 길은 아니므로 언제 풀리는지와
-// 지금 되는 길(글은 규칙 인식, 사진은 본인 키)을 함께 말한다. 하루·한 달 경계는 한국 시간 자정이다(ai-quota.ts).
-const QUOTA_OUT: Record<AiQuotaScope, { title: string; when: string }> = {
-  day: { title: "오늘의 AI 샷을 다 내렸어요", when: "내일 다시 채워 둘게요." },
-  month: { title: "이번 달 AI 샷을 다 내렸어요", when: "다음 달 1일에 다시 채워 둘게요." },
-  service: { title: "오늘 준비한 AI 원두가 다 떨어졌어요", when: "내일 새로 볶아 둘게요." },
-};
 
 /** 한 줄짜리 http(s) 주소면 링크로 본다. 여러 줄이면 붙여넣은 본문이다. */
 function asUrl(raw: string): string | null {
@@ -150,36 +135,10 @@ export default function IntakeCard(p: Props) {
     await locked(() => p.recognizeText(raw));
   }
 
-  // AI 안내 — 필요한 순간에만 띄운다. 평소에 띄우면 소음이고, 여기서 안 띄우면 사용자는 AI가 있는 줄도 모른다.
-  //  · 한도에 막혔을 때: 크게 — 왜 AI가 안 붙었는지와 지금 되는 길
-  //  · 할당량이 바닥나 갈 때: 작게 — 곧 막힌다는 예고
-  //  · 대행 장애(우리 쪽 사정) > 키 권유(규칙 기반이 부실했음) 순. 앞은 "왜 AI가 안 붙었는지"의 답이라 먼저 말한다.
-  const msg =
-    p.aiQuotaLeft !== null
-      ? `무료 AI 인식이 ${p.aiQuotaLeft}번 남았어요.`
-      : p.aiServiceDown
-        ? "AI 인식이 지금 응답하지 않아 간단한 규칙으로 채웠습니다."
-        : p.aiNudge
-          ? "본인 Gemini API 키(무료 발급)를 넣으면 훨씬 많이 채워집니다."
-          : null;
-  const keyButton = (
-    <button type="button" onClick={p.onOpenSettings}>
-      내 Gemini API 키 넣기 →
-    </button>
-  );
-  const nudge = p.aiQuotaOut ? (
-    <div className="ai-out" role="alert">
-      <strong className="ai-out-title">{QUOTA_OUT[p.aiQuotaOut].title}</strong>
-      <p>
-        {QUOTA_OUT[p.aiQuotaOut].when} 그때까지 글은 핸드드립(규칙 인식)으로 채우고, 사진은 본인 키가 있어야
-        읽어요.
-      </p>
-      {keyButton}
-    </div>
-  ) : msg ? (
+  // 대행 장애 안내 — 왜 AI가 안 붙었는지 말한다. 한도 안내는 모달(QuotaModal)이 한다.
+  const nudge = p.aiServiceDown ? (
     <p className="ai-nudge">
-      <span className="ai-nudge-msg">{msg}</span>
-      {keyButton}
+      <span className="ai-nudge-msg">AI 인식이 지금 응답하지 않아 간단한 규칙으로 채웠습니다.</span>
     </p>
   ) : null;
 

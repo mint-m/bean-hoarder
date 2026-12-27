@@ -84,3 +84,6 @@ export interface StatusLine {
 
 /** 서비스 키 몫 중 무엇이 바닥났나 — /api/extract의 429 응답이 알려 준다(내 하루 · 내 한 달 · 서비스 전체 하루) */
 export type AiQuotaScope = "day" | "month" | "service";
+
+/** 한도 안내 모달에 띄울 것 — 막혔으면 무엇이(out), 얼마 안 남았으면 몇 번(left) */
+export type AiQuotaNotice = { out: AiQuotaScope } | { left: number };

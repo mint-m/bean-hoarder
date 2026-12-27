@@ -1,6 +1,6 @@
 // 설정 — 당장 쓰지 않지만 어딘가엔 있어야 하는 것들을 치워 두는 곳.
 //
-// AI 키·테마·CSV 백업은 등록 동선에 필요 없다. 그런데 입력 화면에 늘 펼쳐 두면 시각적 소음이 되고
+// 테마·CSV 백업·AI 횟수는 등록 동선에 필요 없다. 그런데 입력 화면에 늘 펼쳐 두면 시각적 소음이 되고
 // "지금 뭘 해야 하는지"를 흐린다. 그래서 우측 상단의 작은 버튼 뒤로 숨긴다 — 필요한 사람만 연다.
 import type { Account } from "@bnhd/session";
 import { useEffect, useRef, useState } from "react";
@@ -63,6 +63,9 @@ export default function SettingsMenu({
 }) {
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme === "dark");
   const [key, setKey] = useState(() => localStorage.getItem(GEMINI_KEY) || "");
+  // 본인 키는 화면에서 권하지 않는다 — 무료 횟수 안에서 쓰는 서비스로 보이게 개발자 기능에서만 낸다.
+  // 이미 넣어 둔 사람에게는 계속 보인다: 숨기면 저장된 키를 지울 길이 없다.
+  const [hadKey] = useState(() => !!key.trim());
   const [backupStatus, setBackupStatus] = useState<StatusLine>({ msg: "", cls: "" });
   // 서랍을 닫아 BackupSettings가 사라져도 진행 중임을 기억해야 다시 열고 한 번 더 누르지 못한다
   const [backupBusy, setBackupBusy] = useState(false);
@@ -76,12 +79,6 @@ export default function SettingsMenu({
       alive.current = false;
     };
   }, []);
-  const keyRef = useRef<HTMLInputElement>(null);
-
-  // 열자마자 키 칸에 커서를 둔다 — 이 서랍을 여는 이유는 대개 키를 넣기 위해서다
-  useEffect(() => {
-    if (open) keyRef.current?.focus();
-  }, [open]);
 
   // 바깥을 누르거나 Esc를 누르면 닫힌다 — 팝오버의 기본 기대치
   useEffect(() => {
@@ -153,29 +150,8 @@ export default function SettingsMenu({
           </div>
 
           <div className="settings-block">
-            <label className="field">
-              <span className="field-head">
-                <span className="field-name">AI 인식 키 (Google AI)</span>
-              </span>
-              <input
-                ref={keyRef}
-                type="password"
-                placeholder="AIza…"
-                autoComplete="off"
-                value={key}
-                onChange={(e) => {
-                  setKey(e.target.value);
-                  localStorage.setItem(GEMINI_KEY, e.target.value.trim());
-                }}
-              />
-            </label>
-            <p className="hint">
-              키가 없어도 매일 몇 번은 AI로 채워 드립니다. 키를 넣으면 <b>제한 없이</b> 쓸 수 있고, 키는 이
-              브라우저에만 저장돼 <b>내 키로 Google에 직접</b> 전송됩니다.{" "}
-              <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">
-                무료 발급 ↗
-              </a>
-            </p>
+            <span className="settings-label">AI 인식</span>
+            <p className="hint">붙여넣은 글과 사진을 읽어 원두 정보를 무료로 채워 드립니다.</p>
             {aiQuota && (
               <details className="adv">
                 <summary>무료 횟수 보기</summary>
@@ -185,6 +161,30 @@ export default function SettingsMenu({
               </details>
             )}
           </div>
+
+          {(devMode || hadKey) && (
+            <div className="settings-block">
+              <label className="field">
+                <span className="field-head">
+                  <span className="field-name">AI 인식 키 (Google AI)</span>
+                </span>
+                <input
+                  type="password"
+                  placeholder="AIza…"
+                  autoComplete="off"
+                  value={key}
+                  onChange={(e) => {
+                    setKey(e.target.value);
+                    localStorage.setItem(GEMINI_KEY, e.target.value.trim());
+                  }}
+                />
+              </label>
+              <p className="hint">
+                키를 넣으면 횟수 제한 없이 이 브라우저에서 <b>Google로 직접</b> 보냅니다. 키는 이 브라우저에만
+                저장됩니다.
+              </p>
+            </div>
+          )}
 
           {account && (
             <BackupSettings
