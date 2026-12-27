@@ -92,3 +92,42 @@ test("랩: AI가 준 로스팅일이 달력에 없는 날짜면 버리고 추정
   await expect(page.locator('input[type="date"]').first()).not.toHaveValue("");
   await expect(page.locator('input[type="date"]').first()).not.toHaveValue("2026-02-30");
 });
+
+// 채울 수 있는 것이 하나도 없으면 "이미 다 채워져 있다"가 아니라 "못 찾았다"고 말한다
+test("랩: AI가 달력에 없는 로스팅일만 주면 원두 정보를 찾지 못했다고 안내한다", async ({ page }) => {
+  await page.route("**/api/extract", (route) =>
+    route.fulfill({ json: { ok: true, fields: { ROAST_DATE: "2026-02-30" }, remaining: 5 } }),
+  );
+  await login(page);
+  await page.getByPlaceholder("원두 [링크] · [정보/노트] · [사진] 붙여넣기").fill("roasted 2026-02-30");
+  await page.getByRole("button", { name: "채우기", exact: true }).click();
+  await expect(page.locator(".intake-status")).toContainText("원두 정보를 찾지 못했습니다");
+});
+
+// 고른 날짜는 세션이 끊겼다 돌아와도 고른 날짜다 — 다시 "추정"으로 보이면 확인한 값을 또 의심하게 된다
+test("랩: 직접 고른 로스팅일은 세션 만료 뒤 초안을 되살려도 추정으로 표시되지 않는다", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  // 등록이 401을 만나려면 필수 칸이 다 차 있어야 한다
+  await page.getByPlaceholder("SEY", { exact: true }).fill(`PICKED ${Date.now().toString(36).toUpperCase()}`);
+  await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("KENYA");
+  await page.getByRole("button", { name: /확인하고 다음/ }).click();
+  await page.getByPlaceholder("Washed", { exact: true }).fill("Washed");
+  await page.getByPlaceholder("SL9", { exact: true }).fill("SL28");
+  await datesHead(page).click();
+  await page.getByRole("button", { name: "1일 전" }).click();
+  const picked = await page.locator('input[type="date"]').first().inputValue();
+
+  const token = await page.evaluate(() => localStorage.getItem("bh_session"));
+  await page.request.delete("/api/session", { headers: { Authorization: `Bearer ${token}` } });
+  await page.getByRole("button", { name: "등록 — KEY 발급받기" }).click();
+  await expect(page.locator(".auth-notice")).toContainText("로그인이 만료되었습니다");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+
+  await expect(page.getByText("아까 쓰던 내용을 되살렸습니다")).toBeVisible();
+  await expect(datesHead(page)).not.toContainText("(추정)");
+  await datesHead(page).click();
+  await expect(page.locator('input[type="date"]').first()).toHaveValue(picked);
+  await expect(page.locator(".ai-tag.estimate")).toHaveCount(0);
+});

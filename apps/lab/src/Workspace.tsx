@@ -175,8 +175,8 @@ export default function Workspace({
   // 바로 위의 "규칙으로 채웠습니다" 안내와 어긋난다.
   const [fillSource, setFillSource] = useState<FillSource>("ai");
   // 로스팅일이 아직 기본값(오늘−10일)인지 — 찾은 값처럼 보이면 틀린 날짜가 라벨에 그대로 찍힌다(#192).
-  // 사용자가 고르거나 자동 채우기가 찾으면 꺼진다. 저장된 원두를 열면 처음부터 꺼져 있다.
-  const [roastEstimated, setRoastEstimated] = useState(true);
+  // 사용자가 고르거나 자동 채우기가 찾으면 꺼진다. 저장된 원두를 열면 처음부터 꺼져 있고, 되살린 초안은 쓰던 때 그대로다.
+  const [roastEstimated, setRoastEstimated] = useState(newDraft ? !!opening.draft?.roastEstimated : true);
   const roastEstimatedRef = useRef(roastEstimated);
   roastEstimatedRef.current = roastEstimated;
   // 인테이크(링크 붙여넣기)를 지나 검증 단계에 들어섰는지
@@ -744,7 +744,12 @@ export default function Workspace({
       if (editDraft.current) return saveDraft(editDraft.current);
       if (!isDirty()) return;
       const { mode: m, confirmedKey: key } = openBean.current;
-      saveDraft({ usercode: account.usercode, key: m === "edit" ? key : null, form: formRef.current });
+      saveDraft({
+        usercode: account.usercode,
+        key: m === "edit" ? key : null,
+        form: formRef.current,
+        roastEstimated: roastEstimatedRef.current,
+      });
     };
   }, []);
 
@@ -1015,8 +1020,10 @@ export default function Workspace({
     abandonPendingOpen(); // 덱 링크를 못 연 채로 새 원두를 채우기 시작했다 — 옛 초안이 이 입력을 덮지 않게
     // 실패했을 때 "왜 실패했는지"를 정확히 말하려면 두 경우를 갈라야 한다:
     // 아무것도 못 알아본 것과, 알아봤지만 이미 다 채워져 있는 것은 사용자가 할 일이 다르다.
+    // (아래에서 버릴 달력에 없는 로스팅일은 알아본 것으로 세지 않는다)
     const recognized = Object.entries(parsed).filter(
-      ([f, v]) => f in emptyForm() && !RETIRED_FIELDS.has(f) && !!v,
+      ([f, v]) =>
+        f in emptyForm() && !RETIRED_FIELDS.has(f) && !!v && (f !== "ROAST_DATE" || !!toCalendarIso(v)),
     ).length;
     const filled: string[] = [];
     const filledKeys = new Set<FormKey>();
