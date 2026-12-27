@@ -16,12 +16,20 @@ import QrExport from "./components/QrExport";
 import ReviewStepper from "./components/ReviewStepper";
 import { api } from "./lib/api";
 import { effectiveLabelDesign, insertByPriority, loadDesign, saveDesign } from "./lib/design";
+import { clearDraft, type Draft, peekDraft, saveDraft } from "./lib/draft";
 import { findDuplicate } from "./lib/duplicate";
-import { capitalizeNoteSegments, dotToIso, isoOffset, isoToDot, withUnit } from "./lib/format";
+import { capitalizeNoteSegments, dotToIso, isoOffset, isoToDot, parseIso, withUnit } from "./lib/format";
 import { geminiExtract } from "./lib/gemini";
 import type { WriteGate } from "./lib/restoring";
 import { collectMyNotes, DEFAULT_PRINT_WEIGHT } from "./lib/suggest";
-import { type BeanPublicRow, emptyForm, type FormKey, type FormState, type StatusLine } from "./types";
+import {
+  type BeanPublicRow,
+  emptyForm,
+  type FillSource,
+  type FormKey,
+  type FormState,
+  type StatusLine,
+} from "./types";
 
 const SITE = "https://bnhd.pages.dev";
 
@@ -52,6 +60,14 @@ const SPEC_KEYS = SPEC_POOL.map(([k]) => k) as FormKey[];
 const SHORT_FIELDS = ["PROCESS", "VARIETY", "WASHING_STATION", "LOT", "FARM", "DISTRICT", "PROJECT"];
 // 퇴역(#112) — FormState에는 옛 원두 수정 시 값 보존을 위해 남아 있지만 자동 채우기로 채우지 않는다
 const RETIRED_FIELDS = new Set<string>(["PACKAGE_DATE", "NET_WEIGHT"]);
+/** ISO 또는 yy.mm.dd → 달력에 있는 날짜면 ISO, 아니면 "" (2026-02-30은 칸이 빈 채로 채워진 것처럼 된다) */
+function toCalendarIso(v: string): string {
+  const iso = parseIso(v) ? v : dotToIso(v);
+  const p = parseIso(iso);
+  if (!p) return "";
+  const d = new Date(p.y, p.m - 1, p.d);
+  return d.getFullYear() === p.y && d.getMonth() === p.m - 1 && d.getDate() === p.d ? iso : "";
+}
 const isParagraphLike = (v: string) => v.length > 50 || /[.!?]\s+[A-Z]/.test(v) || v.includes("\n");
 
 export interface LogoState {
@@ -80,6 +96,24 @@ function readDeepLink(): { act: "edit" | "print"; key: string } | null {
   return null;
 }
 
+/**
+ * 처음 열 때의 덱 링크와 되살릴 초안(lib/draft.ts). 초안은 그 원두를 다시 여는 길과 맞을 때만 쓴다 —
+ * 수정 중이던 원두의 초안이면 주소에 링크가 없어도 그 원두를 다시 열고, 덱에서 다른 원두를 열러 왔으면 버린다.
+ */
+function initialOpen(usercode: string): { link: ReturnType<typeof readDeepLink>; draft: Draft | null } {
+  const link = readDeepLink();
+  const draft = peekDraft(usercode);
+  if (!draft) return { link, draft: null };
+  if (draft.key) {
+    if (link && !(link.act === "edit" && link.key === draft.key)) return { link, draft: null };
+    return { link: link ?? { act: "edit", key: draft.key }, draft };
+  }
+  return link ? { link, draft: null } : { link: null, draft };
+}
+
+// 세션 만료 뒤 재로그인과 관리 화면 왕복 둘 다 이 길로 오므로 "로그인 전"이라고 하지 않는다
+const RESTORED_MSG = "아까 쓰던 내용을 되살렸습니다 — 확인하고 등록하세요.";
+
 /** 원두 폼이 아니라 인쇄할 때 정하는 표시 항목 — 폼 값으로 정리하지 않는다(#112) */
 const isPrintTimeField = (k: string) => k === "NET_WEIGHT";
 
@@ -107,7 +141,10 @@ export default function Workspace({
   /** 서버가 알려 준 오늘 남은 AI 대행 횟수 — 설정 서랍의 "오늘 N번 남음"이 같은 숫자를 보게 App에 올린다(#103) */
   onAiRemaining: (remaining: number) => void;
 }) {
-  const [form, setForm] = useState<FormState>(emptyForm);
+  // 세션 만료·관리 화면 이동으로 내려가기 전에 쓰던 폼이 있으면 되살린다(#193, 아래 초안 효과 참고)
+  const [opening] = useState(() => initialOpen(account.usercode));
+  const newDraft = opening.draft && !opening.draft.key ? opening.draft.form : null;
+  const [form, setForm] = useState<FormState>(() => newDraft ?? emptyForm());
   // 이벤트 핸들러에서 "지금의 폼"을 읽기 위한 최신값 참조 — 자동 채우기가 다음 상태를
   // setForm 바깥에서 순수하게 계산하는 데 쓴다 (fillParsed의 주석 참고).
   const formRef = useRef(form);
@@ -119,7 +156,9 @@ export default function Workspace({
   const [beans, setBeans] = useState<BeanPublicRow[] | null>(null);
   const [logosMap, setLogosMap] = useState<Record<string, string>>({});
   const [logo, setLogo] = useState<LogoState>({ dataUrl: null, source: null });
-  const [status, setStatus] = useState<StatusLine>({ msg: "", cls: "" });
+  const [status, setStatus] = useState<StatusLine>(() =>
+    newDraft ? { msg: RESTORED_MSG, cls: "ok" } : { msg: "", cls: "" },
+  );
   const [logoStatus, setLogoStatus] = useState<StatusLine>({ msg: "", cls: "" });
   const [autofillStatus, setAutofillStatus] = useState<StatusLine>({ msg: "", cls: "" });
   const [autofillText, setAutofillText] = useState("");
@@ -132,8 +171,16 @@ export default function Workspace({
   const [printPackDate, setPrintPackDate] = useState(() => isoOffset(0));
   // AI가 채운 필드 — 검증 스텝에서 "확인이 필요한 자리"로 표시하고, 사용자가 손대면 지운다
   const [aiFilled, setAiFilled] = useState<Set<FormKey>>(new Set());
+  // 그 칸들을 무엇이 채웠는지 — 배지가 출처대로 말하게 한다(#192). 규칙 기반 결과에 "AI 채움"이 붙으면
+  // 바로 위의 "규칙으로 채웠습니다" 안내와 어긋난다.
+  const [fillSource, setFillSource] = useState<FillSource>("ai");
+  // 로스팅일이 아직 기본값(오늘−10일)인지 — 찾은 값처럼 보이면 틀린 날짜가 라벨에 그대로 찍힌다(#192).
+  // 사용자가 고르거나 자동 채우기가 찾으면 꺼진다. 저장된 원두를 열면 처음부터 꺼져 있다.
+  const [roastEstimated, setRoastEstimated] = useState(true);
+  const roastEstimatedRef = useRef(roastEstimated);
+  roastEstimatedRef.current = roastEstimated;
   // 인테이크(링크 붙여넣기)를 지나 검증 단계에 들어섰는지
-  const [started, setStarted] = useState(false);
+  const [started, setStarted] = useState(!!newDraft);
   // 폼이 통째로 갈아끼워지는 시점(새 입력·편집 진입)에 검증 스텝 상태를 초기화하기 위한 키
   const [formSeq, setFormSeq] = useState(0);
   // 규칙 기반 인식이 부실했을 때만 켜지는 AI 키 권유 (키가 있으면 절대 켜지지 않는다)
@@ -147,12 +194,44 @@ export default function Workspace({
   const focusSeq = useRef(1);
   const [stage, setStage] = useState<Stage>("input");
   // 덱에서 넘어온 원두 — 원두 목록이 도착해 열 때까지 빈 등록 화면 대신 기다리는 중임을 보인다
-  const [deepLink, setDeepLink] = useState(readDeepLink);
+  const [deepLink, setDeepLink] = useState(opening.link);
+  // 수정 중이던 원두의 초안 — 덱 링크가 그 원두를 연 직후 그 위에 덮는다
+  const editDraft = useRef(opening.draft?.key ? opening.draft : null);
+  // 덱 링크를 열지 못해(목록 실패) 주소를 새로고침 재시도용으로 남겨 둔 동안 — 주소 맞추기가 건드리지 않는다
+  const linkHeld = useRef(false);
+  /** 기다리던 원두(덱 링크·보관한 수정 초안)를 두고 다른 일을 시작했다 — 초안과 재시도용 주소를 놓는다 */
+  function abandonPendingOpen() {
+    if (editDraft.current) {
+      editDraft.current = null;
+      clearDraft();
+    }
+    if (linkHeld.current) {
+      linkHeld.current = false;
+      history.replaceState(history.state, "", location.pathname + location.hash);
+    }
+  }
+  /**
+   * 주소의 `?edit=KEY`를 화면에 맞춘다 — 수정 중(입력 화면)이면 남기고, 인쇄 화면·새 원두면 지운다(#193).
+   * 새로고침해도 같은 원두의 수정 화면이 열리고, 재인쇄로 연 주소는 새로고침에 되살아나지 않는다.
+   * 덱 링크를 여는 중이거나 재시도용으로 남겨 둔 주소는 건드리지 않는다. ref·주소만 읽는다(한 번만 거는 핸들러도 부른다).
+   */
+  function syncEditUrl(stageNow: Stage) {
+    if (deepLinkRef.current || linkHeld.current) return;
+    const { mode: m, confirmedKey: k } = openBean.current;
+    const want = m === "edit" && stageNow === "input" ? k : null;
+    const q = new URLSearchParams(location.search);
+    if (q.get("edit") === want) return;
+    if (want) q.set("edit", want);
+    else q.delete("edit");
+    const search = q.toString();
+    history.replaceState(history.state, "", location.pathname + (search ? `?${search}` : "") + location.hash);
+  }
   const deepLinkRef = useRef(deepLink);
   deepLinkRef.current = deepLink;
   const [listFailed, setListFailed] = useState(false);
   // 마지막으로 저장했거나 불러온 폼 — 지금 폼과 다르면 페이지를 떠날 때 붙잡는다
-  const savedFormRef = useRef(form);
+  // (되살린 새 원두 초안은 아직 저장한 적이 없다 — 빈 폼과 견줘야 떠날 때 붙잡는다)
+  const savedFormRef = useRef(newDraft ? emptyForm() : form);
   /** 마지막으로 저장했거나 불러온 뒤 폼을 고쳤는지 */
   // 복원 뒤 화면의 값을 믿을 수 없다 — 다시 읽거나 저장·새로 열 때까지 인쇄를 막는다.
   // reread: 다시 읽지 못해 서버와 같은지 모른다 · missing: 다시 읽은 목록에 열어 둔 원두가 없다(지워졌을 수 있다)
@@ -223,7 +302,11 @@ export default function Workspace({
   // biome-ignore lint/correctness/useExhaustiveDependencies: 한 번만 건다 — isDirty는 ref만 읽어 첫 렌더의 것으로 충분하다
   useEffect(() => {
     history.replaceState({ bhStage: "input" }, "");
-    const onPop = (e: PopStateEvent) => {
+    // 뒤로·앞으로가기는 브라우저가 그 기록 칸의 주소로 바꿔 놓는다 — 화면 상태가 그대로면(인쇄 진입을 막았거나
+    // "처음부터" 뒤의 뒤로가기) 주소의 `?edit`가 화면과 어긋나 새로고침이 엉뚱한 원두를 연다. 처리한 뒤 맞춘다.
+    const onPop = (e: PopStateEvent) => syncEditUrl(handlePop(e));
+    /** @returns 처리 뒤의 화면 */
+    const handlePop = (e: PopStateEvent): Stage => {
       const next = ((e.state as { bhStage?: Stage } | null)?.bhStage ?? "input") as Stage;
       // 뒤로·앞으로가기도 "라벨 인쇄" 버튼과 같은 규칙 — 저장하지 않은 수정은 인쇄 화면에 들이지 않는다.
       // 이 기록 칸을 입력으로 바꿔 두어 같은 탐색이 되풀이돼도 인쇄로 새지 않게 한다.
@@ -232,24 +315,24 @@ export default function Workspace({
       if (next === "print" && (m !== "edit" || !key)) {
         history.replaceState({ bhStage: "input" }, "");
         setStage("input");
-        return;
+        return "input";
       }
       if (next === "print" && restoreLocked()) {
         history.replaceState({ bhStage: "input" }, "");
         setStage("input");
         setStatus({ msg: SYNCING_MSG, cls: "error" });
-        return;
+        return "input";
       }
       if (next === "print" && savingRef.current) {
         history.replaceState({ bhStage: "input" }, "");
         setStage("input");
-        return;
+        return "input";
       }
       if (next === "print" && staleRef.current) {
         history.replaceState({ bhStage: "input" }, "");
         setStage("input");
         setStatus({ msg: staleMsg(), cls: "error" });
-        return;
+        return "input";
       }
       if (next === "print" && isDirty()) {
         history.replaceState({ bhStage: "input" }, "");
@@ -258,11 +341,12 @@ export default function Workspace({
           msg: "저장하지 않은 수정이 있어 인쇄 화면을 열지 않았습니다 — 수정 저장을 누르면 넘어갑니다.",
           cls: "error",
         });
-        return;
+        return "input";
       }
       if (next === "print") setStatus({ msg: "", cls: "" }); // 입력 화면의 말을 인쇄 화면에 끌고 가지 않는다(버튼과 같다)
       setStage(next);
       window.scrollTo({ top: 0 });
+      return next;
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -396,6 +480,7 @@ export default function Workspace({
   const updateField = useCallback(
     (key: FormKey, value: string) => {
       value = normalizeFieldValue(key, value);
+      if (key === "ROAST_DATE") setRoastEstimated(false);
       // 사용자가 직접 손댄 순간 그 칸은 더 이상 "AI가 채운 미확인 값"이 아니다
       setAiFilled((prev) => {
         if (!prev.has(key)) return prev;
@@ -610,7 +695,8 @@ export default function Workspace({
     const { act, key } = deepLink;
     setDeepLink(null);
     if (!beans) {
-      // 주소는 그대로 둔다 — 일시적인 실패라면 새로고침이 곧 재시도다
+      // 주소와 보관한 초안은 그대로 둔다 — 일시적인 실패라면 새로고침이 곧 재시도다
+      linkHeld.current = true;
       setAutofillStatus({
         msg: `원두를 불러오지 못해 ${key} 를 열 수 없습니다. 새로고침해 보세요.`,
         cls: "error",
@@ -620,15 +706,49 @@ export default function Workspace({
     // 주소를 정리해 새로고침·뒤로가기에서 같은 요청이 되살아나지 않게
     history.replaceState({ bhStage: "input" }, "", location.pathname);
     if (!beans.some((b) => b.KEY === key)) {
+      abandonPendingOpen(); // 지워진 원두의 초안은 되살릴 곳이 없다
       setAutofillStatus({ msg: `${key} 를 찾을 수 없습니다 — 이미 삭제됐을 수 있어요.`, cls: "error" });
     } else if (act === "edit") {
-      loadBeanForEdit(key);
+      const d = editDraft.current?.key === key ? editDraft.current : null;
+      // 저장된 값은 방금 읽은 서버 값으로 두고 폼만 고치던 값으로 — 그래서 "수정 있음"으로 남아 인쇄가 막힌다
+      loadBeanForEdit(key, d?.form);
+      if (d) {
+        setStatus({
+          msg: `${key} 를 수정 중입니다 — 아까 고치던 값을 되살렸습니다. 수정 저장을 눌러 마무리하세요.`,
+          cls: "ok",
+        });
+      }
     } else if (loadBean(key)) {
       // 기록을 쌓지 않는다 — 브라우저 뒤로가기가 등록 화면이 아니라 떠나온 덱으로 돌아가게
       history.replaceState({ bhStage: "print" }, "");
       setStage("print");
     }
   }, [beans, listFailed, deepLink]);
+
+  // 수정 중인 원두는 주소(`?edit=KEY`)에 남긴다 — 새로고침해도 빈 등록이 아니라 같은 원두의 수정 화면으로
+  // 돌아온다(#193). 인쇄 화면에서는 지운다 — 재인쇄로 연 주소가 새로고침에 되살아나지 않게(덱의 재인쇄 동선).
+  // 열어 둔 원두나 화면이 바뀔 때만 주소를 건드린다 — 처음 렌더의 덱 링크 주소(실패하면 새로고침이 재시도라
+  // 남겨 둔다)는 그대로 둔다.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: syncEditUrl은 ref·주소만 읽는다
+  useEffect(() => {
+    syncEditUrl(stage);
+  }, [mode, confirmedKey, stage]);
+
+  // 랩이 이 화면을 내리면(세션 만료로 로그인 화면, 관리 화면) 저장하지 않은 폼을 탭에 보관했다가 다시 열 때
+  // 되살린다(#193). 다시 열었으면 보관본은 지운다 — 이미 폼으로 들어왔다.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 마운트·언마운트에만 돈다 — ref만 읽는다
+  useEffect(() => {
+    // 수정 중이던 원두의 초안은 그 원두를 다시 열어 덮을 때까지 남긴다 — 목록을 못 읽어 "새로고침해 보세요"가
+    // 뜬 뒤 새로고침해도 초안이 살아 있게(abandonPendingOpen이 덮거나 버릴 때 지운다)
+    if (!editDraft.current) clearDraft();
+    return () => {
+      // 초안을 덮기 전에(목록 도착 전) 또 내려가면 그 초안을 그대로 다시 맡긴다
+      if (editDraft.current) return saveDraft(editDraft.current);
+      if (!isDirty()) return;
+      const { mode: m, confirmedKey: key } = openBean.current;
+      saveDraft({ usercode: account.usercode, key: m === "edit" ? key : null, form: formRef.current });
+    };
+  }, []);
 
   // 덱은 다른 페이지라 넘어가면 쓰던 폼이 사라진다 — 저장하지 않은 입력이 있을 때만 브라우저가 묻게 한다.
   // biome-ignore lint/correctness/useExhaustiveDependencies: isDirty는 ref만 읽는다 — 한 번만 건다
@@ -786,6 +906,7 @@ export default function Workspace({
       }
       setMode("edit");
       setConfirmedKey(body.key);
+      setRoastEstimated(false); // 저장한 날짜는 이제 이 원두의 값이다
       savedFormRef.current = sent;
       // 방금 저장한 값이 서버의 값이다 — 앞선 복원 맞추기를 여기에 걸지 않는다(대기와 잠금은 늘 짝으로 푼다)
       setSyncing(false);
@@ -807,6 +928,7 @@ export default function Workspace({
   }
 
   function startNew() {
+    abandonPendingOpen();
     openSeq.current++;
     cancelConfirm(); // 앞 원두에 대해 묻던 시트를 닫는다 — 그 답은 openSeq가 버린다
     const next = emptyForm();
@@ -823,6 +945,7 @@ export default function Workspace({
     setConfirmedKey(null);
     setStatus({ msg: "", cls: "" });
     setAiFilled(new Set());
+    setRoastEstimated(true);
     setAiNudge(false);
     setAiQuotaLeft(null);
     setAiServiceDown(false);
@@ -877,32 +1000,40 @@ export default function Workspace({
     };
     return { next, retyped };
   }
-  function loadBean(key: string): { retyped: boolean } | null {
+  /**
+   * @param draftForm 보관해 둔 고치던 값 — 주면 저장된 값(next)은 기준으로만 두고 폼은 이것으로 연다.
+   *   라벨 항목 정리(pruneSelections)도 이 값으로 한 번만 한다 — 서버 값으로 먼저 정리하면 고치며 새로 채운 칸의
+   *   선택이 지워지고 되살아나지 않는다.
+   */
+  function loadBean(key: string, draftForm?: FormState): { retyped: boolean } | null {
     const b = beans?.find((x) => x.KEY === key);
     if (!b) return null;
+    abandonPendingOpen(); // 기다리던 초안은 여기서 쓰였거나(draftForm) 다른 원두로 옮겨 가 버려진다
     const g = (k: string) => String(b[k] || "");
     const { next, retyped } = rowToForm(b);
+    const shown = draftForm ?? next;
     openSeq.current++;
     cancelConfirm();
-    setForm(next);
+    setForm(shown);
     savedFormRef.current = next;
     setStale(false);
     setLogo((cur) => (cur.source === "manual" ? { dataUrl: null, source: null } : cur)); // 저장된 로고 우선
     setMode("edit");
     setConfirmedKey(key);
     setAiFilled(new Set()); // 저장된 값이므로 "AI가 채운 미확인 값"이 아니다
+    setRoastEstimated(false);
     // 옛 원두에 남은 용량은 재인쇄 칸의 초깃값으로만 쓴다(바꿔 뽑을 수 있다). 소분일은 지금 나눠 담는
     // 날이므로 옛 값을 끌어오지 않고 오늘로 둔다. 둘 다 DB에는 다시 쓰지 않는다(#112).
     updatePrintWeight(g("NET_WEIGHT").replace(/\s*g$/i, "") || DEFAULT_PRINT_WEIGHT);
     setPrintPackDate(isoOffset(0));
     setStarted(true); // 이미 값이 다 있으니 인테이크는 건너뛴다
     setFormSeq((s) => s + 1); // 전 스텝을 완료 상태로 다시 구성
-    pruneSelections(next);
+    pruneSelections(shown);
     return { retyped };
   }
 
-  function loadBeanForEdit(key: string) {
-    const r = loadBean(key);
+  function loadBeanForEdit(key: string, draftForm?: FormState) {
+    const r = loadBean(key, draftForm);
     if (!r) return;
     setStatus({
       msg: `${key} 를 수정 중입니다.${r.retyped ? " 플레이버 노트 표기를 영문으로 맞췄습니다 — 저장하면 반영됩니다." : ""}`,
@@ -921,6 +1052,7 @@ export default function Workspace({
   // 읽혔고, 인식에 성공하고도 "이미 다 입력돼 있습니다"가 뜨며 다음 단계로 넘어가지 않았다.
   // 되다 안 되다 하는 증상의 정체가 이것이었다.
   function fillParsed(parsed: Record<string, string>, sourceLabel: string, overwrite: boolean): boolean {
+    abandonPendingOpen(); // 덱 링크를 못 연 채로 새 원두를 채우기 시작했다 — 옛 초안이 이 입력을 덮지 않게
     // 실패했을 때 "왜 실패했는지"를 정확히 말하려면 두 경우를 갈라야 한다:
     // 아무것도 못 알아본 것과, 알아봤지만 이미 다 채워져 있는 것은 사용자가 할 일이 다르다.
     const recognized = Object.entries(parsed).filter(
@@ -935,7 +1067,9 @@ export default function Workspace({
     for (const [field, v] of Object.entries(parsed)) {
       if (!(field in next) || RETIRED_FIELDS.has(field) || !v) continue;
       const key = field as FormKey;
-      if (!overwrite && next[key].trim()) continue;
+      // 로스팅일 기본값은 채운 값이 아니다 — 규칙 기반(덮어쓰지 않음)이 찾은 날짜도 그 자리에 들어가야 한다
+      const estimate = key === "ROAST_DATE" && roastEstimatedRef.current;
+      if (!overwrite && next[key].trim() && !estimate) continue;
       if (SHORT_FIELDS.includes(field) && isParagraphLike(v)) {
         if (!memoOverflow) memoOverflow = v;
         continue;
@@ -943,13 +1077,18 @@ export default function Workspace({
       // 파서는 단위 없는 값을 주므로 원문 그대로 폼에 (ALTITUDE 포함)
       // 노트는 영문 표기로 되돌린 뒤 담는다 — AI가 "파인애플"을 주는 일이 있었고, 그대로 저장되면
       // 라벨에 한글이 찍히고 같은 향미가 카드마다 달라진다. 어휘 밖의 말은 그대로 둔다.
+      // 로스팅일은 저장 형식(yy.mm.dd)으로 오고 폼은 ISO를 쓴다 — 달력에 있는 날짜가 아니면 채우지 않는다
+      const roastIso = key === "ROAST_DATE" ? toCalendarIso(v) : "";
+      if (key === "ROAST_DATE" && !roastIso) continue;
       next[key] = normalizeFieldValue(
         key,
         field === "TASTING_NOTE"
           ? capitalizeNoteSegments(canonicalizeNotes(v))
           : field === "AGTRON"
             ? canonicalRoast(v)
-            : v,
+            : key === "ROAST_DATE"
+              ? roastIso
+              : v,
       );
       filled.push(FIELD_LABELS_KO[field] || field);
       filledKeys.add(key);
@@ -968,8 +1107,11 @@ export default function Workspace({
 
     if (filled.length) {
       setAiFilled(filledKeys);
+      // 규칙 기반 호출만 sourceLabel이 비어 있다(아래 recognizeText의 마지막 단계)
+      setFillSource(sourceLabel ? "ai" : "rule");
+      if (filledKeys.has("ROAST_DATE")) setRoastEstimated(false);
       setAutofillStatus({
-        msg: `${sourceLabel} 채움: ${filled.join(", ")} — 아래에서 순서대로 확인하세요.`,
+        msg: `${sourceLabel.trim() || "규칙"} 채움: ${filled.join(", ")} — 아래에서 순서대로 확인하세요.`,
         cls: "ok",
       });
       // 규칙 기반이 몇 칸밖에 못 건졌다면 AI가 확실히 더 낫다 — 그 사실이 드러난 지금만 권한다.
@@ -1045,6 +1187,8 @@ export default function Workspace({
         body: JSON.stringify({ text: raw }),
       },
     );
+    // 세션 만료 — 화면이 곧 로그인으로 바뀐다. 규칙 기반으로 내려가 폼을 채우면 그 부실한 값이 초안으로 보관된다
+    if (status === 401) return false;
     if (body?.ok && body.fields) {
       if (typeof body.remaining === "number") onAiRemaining(body.remaining);
       const ok = fillParsed(body.fields, "AI ", true);
@@ -1133,10 +1277,14 @@ export default function Workspace({
             setSourceUrl={(v) => updateField("SOURCE_URL", v)}
             findByUrl={findByUrl}
             started={started}
-            onStart={() => setStarted(true)}
+            onStart={() => {
+              abandonPendingOpen();
+              setStarted(true);
+            }}
             // "다시 가져오기"는 새 출처로 처음부터 채운다는 뜻 — 플래그만 되돌리고 폼을 남기면
             // 다음 채우기가 "이미 다 입력돼 있습니다"에 걸려 멈춘다 (실제로 겪은 버그).
             onReopen={startNew}
+            editingKey={mode === "edit" ? confirmedKey : null}
             filledCount={aiFilled.size}
             aiNudge={aiNudge}
             aiQuotaLeft={aiQuotaLeft}
@@ -1154,6 +1302,9 @@ export default function Workspace({
                 form={form}
                 updateField={updateField}
                 aiFilled={aiFilled}
+                fillSource={fillSource}
+                roastEstimated={mode === "new" && roastEstimated}
+                onRoastConfirmed={() => setRoastEstimated(false)}
                 roasteryOptions={roasteryOptions}
                 withLogo={withLogo}
                 myNotes={myNotes}

@@ -34,3 +34,14 @@ test("퇴역한 용량(NET_WEIGHT)은 값이 남아 있어도 카드 푸터에 �
   expect(html).not.toContain("NET");
   expect(html).not.toContain("200g");
 });
+
+// "D+N"만으로는 무엇의 경과일인지 알 수 없었다(#204) — 툴팁과 스크린리더 이름에 뜻을 붙인다.
+test("경과일 배지는 로스팅 후 며칠인지 툴팁과 스크린리더용 글로 말한다", () => {
+  const html = card({ ROAST_DATE: "26.01.02" });
+  const m = html.match(
+    /<span class="dday" title="로스팅 후 (\d+)일"><span aria-hidden="true">D\+(\d+)<\/span><span class="sr-only">로스팅 후 (\d+)일<\/span><\/span>/,
+  );
+  expect(html).not.toContain('aria-label="로스팅');
+  expect(m, html).not.toBeNull();
+  expect(new Set([m?.[1], m?.[2], m?.[3]]).size).toBe(1);
+});

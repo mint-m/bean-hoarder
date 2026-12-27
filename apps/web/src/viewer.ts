@@ -298,7 +298,18 @@ function render(row: HeadlineRow, isPreview: boolean): void {
   const n = daysSince(rd);
   const showDday = n != null && !isPreview;
   dday.classList.toggle("hidden", !showDday);
-  if (showDday) dday.textContent = `D+${n}`;
+  if (showDday) {
+    // "D+N"만으로는 무엇의 경과일인지 알 수 없다 — 툴팁과 스크린리더용 글(theme.css .sr-only)에 뜻을 붙인다.
+    // span의 aria-label은 쓰지 않는다: generic 역할이라 ARIA 1.2가 이름을 금지하고 보조기기가 무시한다.
+    const shown = document.createElement("span");
+    shown.setAttribute("aria-hidden", "true");
+    shown.textContent = `D+${n}`;
+    const spoken = document.createElement("span");
+    spoken.className = "sr-only";
+    spoken.textContent = `로스팅 후 ${n}일`;
+    dday.replaceChildren(shown, spoken);
+    dday.title = `로스팅 후 ${n}일`;
+  }
 
   // 메모는 대개 어딘가에서 옮겨 온 덩어리다 — 문장마다 빈 줄이 끼거나 줄바꿈이 아예 없다.
   // 저장값은 건드리지 않고 표시할 때만 문단으로 정돈하므로 이미 등록된 원두도 함께 고쳐진다.

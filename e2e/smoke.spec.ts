@@ -31,8 +31,8 @@ async function restoreFrom(page: Page, file: Parameters<Page["setInputFiles"]>[1
 }
 
 /**
- * 같은 원두가 이미 있으면 뜨는 중복 확인 시트에 "그래도 새로 등록"으로 답한다. e2e DB는 실행 간 유지돼
- * 두 번째 실행부터 걸리므로 뜰 때만 답한다 — 예전 page.on("dialog", (d) => d.accept())의 자리다.
+ * 같은 원두가 이미 있으면 뜨는 중복 확인 시트에 "그래도 새로 등록"으로 답한다. 재시도나 같은 값을 쓰는
+ * 다른 테스트 때문에 뜰 수도 안 뜰 수도 있어 뜰 때만 답한다 — 예전 page.on("dialog", (d) => d.accept())의 자리다.
  */
 async function acceptDuplicateSheet(page: Page): Promise<Locator> {
   const sheet = page.getByRole("dialog", { name: DUP_SHEET });
@@ -46,6 +46,11 @@ test("공개 조회: QR 상세 카드가 렌더링된다", async ({ page }) => {
   await page.goto("/TEST26-001");
   await expect(page.locator("body")).toContainText("ETHIOPIA");
   await expect(page.locator("body")).toContainText("E2E FIXTURE");
+  // D+N 배지는 무엇의 경과일인지 툴팁과 스크린리더용 글로 말한다(#204)
+  const dday = page.locator("#f-dday");
+  await expect(dday).toHaveAttribute("title", /^로스팅 후 \d+일$/);
+  await expect(dday.locator(".sr-only")).toHaveText(/^로스팅 후 \d+일$/);
+  await expect(dday.locator('[aria-hidden="true"]')).toHaveText(/^D\+\d+$/);
 });
 
 // 경로(/{KEY}) 외에 쿼리(?c={KEY})로도 조회할 수 있다 — 랩의 링크·수동 입력이 쓰는 진입.
@@ -93,6 +98,8 @@ test("랜딩: 데모 링크와 소개 문구가 없고, DEMO26-001·빈 칸 조�
   await expect(page.getByRole("link", { name: "내 원두 덱" })).toBeVisible();
   await expect(page.getByRole("link", { name: /랩/ })).toBeVisible();
 
+  // 입력칸의 스크린리더 이름이 placeholder("DEMO26-001")가 아니라 하는 일이어야 한다(#204)
+  await expect(page.getByRole("textbox", { name: "원두 KEY로 조회" })).toBeVisible();
   await page.locator("#code-input").fill("DEMO26-001");
   await page.getByRole("button", { name: "조회" }).click();
   await expect(page).toHaveURL(/\/DEMO26-001$/);
@@ -105,8 +112,8 @@ test("랜딩: 데모 링크와 소개 문구가 없고, DEMO26-001·빈 칸 조�
 });
 
 test("랩: 로그인 → 순차 검증 입력 → 등록 → 인쇄 화면 → 덱에서 카드 확인", async ({ page }) => {
-  // 같은 원두를 다시 등록하면 확인 시트가 뜬다(식별 필드가 전부 일치). e2e DB는 실행 간 유지되므로
-  // 두 번째 실행부터 실제로 걸린다 — 계속 진행을 선택해 원래 동선을 그대로 검증한다.
+  // 같은 원두를 다시 등록하면 확인 시트가 뜬다(식별 필드가 전부 일치). e2e DB는 서버를 띄울 때마다 새로
+  // 만들지만 재시도(retries)나 같은 값을 쓰는 다른 테스트로 걸릴 수 있다 — 계속 진행을 선택해 원래 동선을 검증한다.
   await acceptDuplicateSheet(page);
   await page.goto("/lab/");
 
@@ -300,6 +307,23 @@ test("재인쇄: 덱 카드 메뉴에서 인쇄 화면으로 바로 가고, 뒤�
 
   await page.goBack();
   await expect(page).toHaveURL(/\/deck$/);
+});
+
+// 필수칸 오류가 사라질 때 아래 버튼이 위로 밀려, 누르려던 손가락 밑에서 버튼이 움직였다(#204).
+test("랩: 막힌 스텝의 필수칸 문구는 칸을 채워 사라져도 자리를 지켜 버튼이 움직이지 않는다", async ({
+  page,
+}) => {
+  await login(page);
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  const next = page.getByRole("button", { name: /확인하고 다음/ });
+  await next.click();
+  const blocked = page.locator(".step-blocked");
+  await expect(blocked).toContainText("필수");
+  const before = await next.boundingBox();
+  await page.getByPlaceholder("SEY", { exact: true }).fill("LAYOUT ROASTERY");
+  await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("KENYA");
+  await expect(blocked).toHaveText("");
+  expect((await next.boundingBox())?.y).toBe(before?.y);
 });
 
 // 정보 수정도 덱에서 시작한다 — 이미 입력 칸으로 열리므로 기록을 더 쌓지 않아, 뒤로가기 한 번에 덱으로 돌아간다.
@@ -1558,6 +1582,286 @@ test("랩: 세션이 만료되면 안내와 함께 로그인 화면으로 돌아
   await expect(page.getByRole("button", { name: "이 브라우저에 로그인" })).toBeVisible();
   // 죽은 토큰이 남아 있으면 다음 방문에도 같은 일이 반복된다
   expect(await page.evaluate(() => localStorage.getItem("bh_session"))).toBeNull();
+});
+
+// 세션은 90일 만료·계정 복구로 끝난다. 예전엔 그 순간 랩이 등록 화면을 내려 쓰던 입력이 통째로 사라졌고,
+// 다시 로그인해도 빈 "원두 등록"에 유저코드 칸까지 비어 있었다(#193).
+test("랩: 등록 중 세션이 만료돼도 다시 로그인하면 쓰던 입력이 돌아오고 유저코드가 채워져 있다", async ({
+  page,
+}) => {
+  await login(page);
+  const roasteryName = `DRAFT ${Date.now().toString(36).toUpperCase()}`;
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  // 직접 입력 중엔 가져온 것이 없다 — "다시 가져오기"를 보이지 않는다
+  await expect(page.locator(".intake-done")).toContainText("직접 입력 중");
+  await expect(page.getByRole("button", { name: "다시 가져오기" })).toHaveCount(0);
+  await page.getByPlaceholder("SEY", { exact: true }).fill(roasteryName);
+  await page.getByPlaceholder("ETHIOPIA", { exact: true }).fill("KENYA");
+  await page.getByRole("button", { name: /확인하고 다음/ }).click();
+  await page.getByPlaceholder("Washed", { exact: true }).fill("Washed");
+  await page.getByPlaceholder("SL9", { exact: true }).fill("SL28");
+
+  // 서버 세션을 폐기한다 — 만료와 같다. 브라우저의 토큰은 그대로라 등록을 눌러야 401을 만난다
+  const token = await page.evaluate(() => localStorage.getItem("bh_session"));
+  await page.request.delete("/api/session", { headers: { Authorization: `Bearer ${token}` } });
+  await page.getByRole("button", { name: "등록 — KEY 발급받기" }).click();
+
+  await expect(page.locator(".auth-notice")).toContainText("로그인이 만료되었습니다");
+  await expect(page.getByPlaceholder("ABCD")).toHaveValue("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+
+  await expect(page.getByText("아까 쓰던 내용을 되살렸습니다")).toBeVisible();
+  await expect(page.getByPlaceholder("SEY", { exact: true })).toHaveValue(roasteryName);
+  await expect(page.getByPlaceholder("ETHIOPIA", { exact: true })).toHaveValue("KENYA");
+});
+
+// 수정 중에 세션이 끝나도 고치던 값은 그 원두의 서버 값 위에 되살아나고, 저장 전이라 인쇄는 막힌다(#193).
+test("랩: 수정 중 세션이 만료돼도 다시 로그인하면 고치던 값이 돌아오고 수정 저장 전까지 인쇄가 막힌다", async ({
+  page,
+}) => {
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await expect(page.locator(".register-bar")).toContainText("TEST26-001 를 수정 중입니다");
+  await page.locator(".step-head").first().click(); // 편집은 모든 스텝이 접힌 채 열린다
+  const roastery = page.getByPlaceholder("SEY", { exact: true });
+  const changed = `${await roastery.inputValue()} DRAFTED`;
+  await roastery.fill(changed);
+
+  const token = await page.evaluate(() => localStorage.getItem("bh_session"));
+  await page.request.delete("/api/session", { headers: { Authorization: `Bearer ${token}` } });
+  await page.getByRole("button", { name: "수정 저장 (TEST26-001)" }).click();
+
+  await expect(page.locator(".auth-notice")).toContainText("로그인이 만료되었습니다");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+
+  await expect(page.locator(".register-bar")).toContainText("아까 고치던 값을 되살렸습니다");
+  await expect(page.getByRole("button", { name: "라벨 인쇄 — 먼저 수정 저장" })).toBeDisabled();
+  await page.locator(".step-head").first().click();
+  await expect(roastery).toHaveValue(changed);
+});
+
+/** 지금 탭 세션을 서버에서 폐기한다 — 다음 요청이 401(세션 만료)을 받는다 */
+async function revokeSession(page: Page): Promise<void> {
+  const token = await page.evaluate(() => localStorage.getItem("bh_session"));
+  await page.request.delete("/api/session", { headers: { Authorization: `Bearer ${token}` } });
+}
+
+/** 수정 중인 TEST26-001의 로스터리를 고친 채 세션이 만료돼 로그인 화면에 선다 — 고친 값을 돌려준다 */
+async function expireWhileEditing(page: Page): Promise<string> {
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await expect(page.locator(".register-bar")).toContainText("TEST26-001 를 수정 중입니다");
+  await page.locator(".step-head").first().click();
+  const roastery = page.getByPlaceholder("SEY", { exact: true });
+  const changed = `${await roastery.inputValue()} DRAFTED`;
+  await roastery.fill(changed);
+  await revokeSession(page);
+  await page.getByRole("button", { name: "수정 저장 (TEST26-001)" }).click();
+  await expect(page.locator(".auth-notice")).toContainText("로그인이 만료되었습니다");
+  return changed;
+}
+
+// 만료 뒤 같은 탭에 다른 계정이 들어오면 앞 계정이 고치던 원두의 주소를 물려받지 않는다 — 물려받으면 그 KEY를
+// 열려다 "찾을 수 없습니다"로 앞 계정의 KEY를 드러냈다.
+test("랩: 수정 중 만료 뒤 다른 계정으로 로그인하면 앞 계정의 ?edit=KEY를 지운다", async ({ page }) => {
+  await expireWhileEditing(page);
+  const res = await page.request.post("/api/signup", { data: { invite: "e2e-invite", password: "1234" } });
+  const { usercode } = (await res.json()) as { usercode: string };
+  await signInAs(page, usercode, "1234");
+  await expect(page).not.toHaveURL(/edit=/);
+  await expect(page.getByText("찾을 수 없습니다")).toHaveCount(0);
+  await expect(page.getByText("되살렸습니다")).toHaveCount(0);
+});
+
+/** 로그인 화면에서 그 계정으로 들어가 원두 목록 응답까지 기다린다 — 목록 뒤에 뜨는 안내까지 단언할 수 있게 */
+async function signInAs(page: Page, usercode: string, pin: string): Promise<void> {
+  await page.getByPlaceholder("ABCD").fill(usercode);
+  await page.getByPlaceholder("0000").fill(pin);
+  const beansLoaded = page.waitForResponse(
+    (r) => r.request().method() === "GET" && r.url().endsWith("/api/beans"),
+  );
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
+  // 응답 헤더가 아니라 본문까지 받은 뒤, 목록을 반영한 렌더·효과가 돌 틈을 둔다 — 그래야 "안 뜬다" 단언이 뜻을 가진다
+  await (await beansLoaded).finished();
+  await page.waitForTimeout(300);
+}
+
+// 재인쇄 링크(?print=KEY)도 목록을 받기 전에 만료되면 주소에 남는다 — 다른 계정이 들어오면 지운다
+test("랩: 재인쇄 링크를 열다 만료된 뒤 다른 계정으로 로그인하면 ?print=KEY를 지운다", async ({ page }) => {
+  // 로그인 직후의 첫 목록 요청까지 끝낸 뒤 401을 건다 — 아니면 한 번짜리 401을 그 요청이 먹는다
+  await page.goto("/lab/");
+  await signInAs(page, "TEST", "0000");
+  await page.route(
+    "**/api/beans",
+    (route) => route.fulfill({ status: 401, json: { ok: false, error: "만료" } }),
+    {
+      times: 1,
+    },
+  );
+  await page.goto("/lab/?print=TEST26-001");
+  await expect(page.locator(".auth-notice")).toContainText("로그인이 만료되었습니다");
+  await expect(page).toHaveURL(/\?print=TEST26-001$/);
+
+  const res = await page.request.post("/api/signup", { data: { invite: "e2e-invite", password: "1234" } });
+  const { usercode } = (await res.json()) as { usercode: string };
+  await signInAs(page, usercode, "1234");
+  await expect(page).not.toHaveURL(/print=/);
+  await expect(page.getByText("찾을 수 없습니다")).toHaveCount(0);
+});
+
+// 로그아웃이 서버 세션 폐기를 기다리는 동안 다른 요청이 받은 401은 만료가 아니다 — 만료 안내로 로그인 화면을
+// 먼저 띄우지 않고, 로그아웃은 한 번만 가며, 끝나면 주소의 원두 링크를 지운다.
+test("랩: 로그아웃 도중 온 401은 만료로 치지 않고, 연타해도 세션 폐기는 한 번만 간다", async ({ page }) => {
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await expect(page.locator(".register-bar")).toContainText("TEST26-001 를 수정 중입니다");
+  await page.locator(".step-head").first().click();
+  const roastery = page.getByPlaceholder("SEY", { exact: true });
+  await roastery.fill(`${await roastery.inputValue()} X`);
+
+  let deletes = 0;
+  let releaseDelete: () => void = () => {};
+  const held = new Promise<void>((r) => {
+    releaseDelete = r;
+  });
+  await page.route("**/api/session", async (route) => {
+    if (route.request().method() !== "DELETE") return route.continue();
+    deletes++;
+    await held;
+    await route.continue();
+  });
+  await page.route("**/api/bean/TEST26-001", (route) =>
+    route.request().method() === "PUT"
+      ? route.fulfill({ status: 401, json: { ok: false, error: "만료" } })
+      : route.continue(),
+  );
+
+  const logout = page.getByRole("button", { name: "로그아웃" });
+  await logout.click();
+  await logout.click();
+  const put = page.waitForResponse((r) => r.request().method() === "PUT");
+  await page.getByRole("button", { name: "수정 저장 (TEST26-001)" }).click();
+  await (await put).finished();
+  await page.waitForTimeout(300); // 무시돼야 할 401의 처리·렌더가 돌 틈 — 그 뒤에도 로그인 화면이 아니어야 한다
+  await expect(page.locator(".auth-notice")).toHaveCount(0);
+  await expect(logout).toBeVisible();
+
+  releaseDelete();
+  await expect(page.getByRole("button", { name: "이 브라우저에 로그인" })).toBeVisible();
+  await expect(page.locator(".auth-notice")).toHaveCount(0);
+  await expect(page).toHaveURL(/\/lab\/$/);
+  expect(deletes).toBe(1);
+});
+
+// 목록을 못 읽어 "새로고침해 보세요"가 뜨면 주소와 고치던 초안을 남겨, 안내대로 새로고침하면 그대로 돌아온다.
+// 그 상태에서 다른 일(직접 입력)을 시작하면 주소와 초안을 놓는다 — 옛 초안이 새 입력을 덮지 않게.
+test("랩: 목록을 못 읽으면 고치던 초안과 주소를 새로고침까지 남기고, 다른 일을 시작하면 놓는다", async ({
+  page,
+}) => {
+  const changed = await expireWhileEditing(page);
+  await page.route("**/api/beans", (route) =>
+    route.fulfill({ status: 500, json: { ok: false, error: "일시 오류" } }),
+  );
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await expect(page.getByText("TEST26-001 를 열 수 없습니다")).toBeVisible();
+  await expect(page).toHaveURL(/\?edit=TEST26-001$/);
+
+  // 안내대로 새로고침 — 이번엔 목록이 온다
+  await page.unroute("**/api/beans");
+  await page.reload();
+  await expect(page.locator(".register-bar")).toContainText("아까 고치던 값을 되살렸습니다");
+  await page.locator(".step-head").first().click();
+  await expect(page.getByPlaceholder("SEY", { exact: true })).toHaveValue(changed);
+});
+
+test("랩: 목록 실패로 원두를 못 연 채 직접 입력을 시작하면 주소와 보관한 초안을 놓는다", async ({ page }) => {
+  await expireWhileEditing(page);
+  await page.route("**/api/beans", (route) =>
+    route.fulfill({ status: 500, json: { ok: false, error: "일시 오류" } }),
+  );
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await expect(page.getByText("TEST26-001 를 열 수 없습니다")).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem("bh_lab_draft"))).not.toBeNull();
+
+  await page.getByRole("button", { name: "직접 입력으로 시작하기 →" }).click();
+  await expect(page).not.toHaveURL(/edit=/);
+  expect(await page.evaluate(() => sessionStorage.getItem("bh_lab_draft"))).toBeNull();
+});
+
+// AI 대행이 401(세션 만료)을 받으면 규칙 기반으로 내려가지 않는다 — 내려가면 그 부실한 값이 폼을 채운 채
+// 초안으로 보관돼, 다시 로그인했을 때 "되살렸습니다"로 돌아왔다.
+test("랩: AI 대행이 세션 만료를 받으면 규칙으로 채운 값을 초안으로 남기지 않는다", async ({ page }) => {
+  await login(page);
+  await page.route("**/api/extract", (route) =>
+    route.fulfill({ status: 401, json: { ok: false, error: "로그인이 필요합니다" } }),
+  );
+  await page.getByPlaceholder("원두 [링크] 또는 [정보/노트] 붙여넣기").fill("Kenya AA washed");
+  await page.getByRole("button", { name: "채우기" }).click();
+  await expect(page.locator(".auth-notice")).toContainText("로그인이 만료되었습니다");
+  expect(await page.evaluate(() => sessionStorage.getItem("bh_lab_draft"))).toBeNull();
+
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
+  await expect(page.getByText("되살렸습니다")).toHaveCount(0);
+});
+
+// 로그아웃하면 주소의 수정 표시를 지운다 — 다음 사람이 앞 사람의 원두 수정 화면으로 끌려가지 않게
+test("랩: 로그아웃하면 주소의 ?edit=KEY를 지운다", async ({ page }) => {
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await expect(page).toHaveURL(/\?edit=TEST26-001$/);
+  await page.getByRole("button", { name: "로그아웃" }).click();
+  await expect(page.getByRole("button", { name: "이 브라우저에 로그인" })).toBeVisible();
+  await expect(page).toHaveURL(/\/lab\/$/);
+});
+
+// "처음부터" 뒤에 브라우저 뒤로가기를 하면 그 기록 칸의 옛 주소(?edit=KEY)가 돌아왔다 — 화면은 빈 새 원두인데
+// 새로고침하면 옛 원두가 열렸다. 뒤로가기 뒤에도 주소를 화면에 맞춘다.
+test("랩: 처음부터 뒤 뒤로가기를 해도 주소가 화면(새 원두)과 맞는다", async ({ page }) => {
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await expect(page.getByRole("button", { name: "수정 저장 (TEST26-001)" })).toBeVisible();
+  await page.getByRole("button", { name: "처음부터" }).click();
+  await expect(page).toHaveURL(/\/lab\/$/);
+  await page.goBack();
+  await expect(page.getByRole("button", { name: "수정 저장 (TEST26-001)" })).toHaveCount(0);
+  await expect(page).not.toHaveURL(/edit=/);
+});
+
+// 수정 중 새로고침하면 빈 등록 화면이 됐다 — 덱 링크(?edit=KEY)를 열자마자 주소에서 지웠기 때문이다(#193).
+test("랩: 수정 중인 원두는 주소에 남아 새로고침해도 같은 수정 화면이고, 상단에 수정 중임을 보인다", async ({
+  page,
+}) => {
+  await login(page);
+  await page.goto("/lab/?edit=TEST26-001");
+  await expect(page.locator(".register-bar")).toContainText("TEST26-001 를 수정 중입니다");
+  await expect(page).toHaveURL(/\/lab\/\?edit=TEST26-001$/);
+  await expect(page.locator(".intake-done")).toContainText("TEST26-001 수정 중");
+  await expect(page.getByRole("button", { name: "다시 가져오기" })).toHaveCount(0);
+
+  await page.reload();
+  await expect(page.getByRole("button", { name: "수정 저장 (TEST26-001)" })).toBeVisible();
+
+  // 새 원두로 넘어가면 주소의 수정 표시도 지운다 — 새로고침이 옛 원두를 다시 열지 않게
+  await page.getByRole("button", { name: "처음부터" }).click();
+  await expect(page).toHaveURL(/\/lab\/$/);
+});
+
+test("랩: 저장하지 않은 입력이 있으면 페이지를 떠날 때 브라우저가 묻는다", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: /직접 입력으로 시작하기/ }).click();
+  await page.getByPlaceholder("SEY", { exact: true }).fill("LEAVE ME");
+  const dialog = page.waitForEvent("dialog");
+  await page.close({ runBeforeUnload: true });
+  const d = await dialog;
+  expect(d.type()).toBe("beforeunload");
+  await d.dismiss();
 });
 
 // 설정 서랍의 "오늘 N번 남음"은 로그인 때 한 번 받은 값이었다 — AI 대행을 써도 줄지 않았다(#103).

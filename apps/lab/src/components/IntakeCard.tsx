@@ -25,6 +25,8 @@ interface Props {
   onStart: () => void;
   /** 접힌 요약에서 다시 인테이크로 돌아간다 */
   onReopen: () => void;
+  /** 저장된 원두를 고치는 중이면 그 KEY — 접힌 요약이 "가져온 결과"가 아니라 수정 중임을 말한다 */
+  editingKey?: string | null;
   /** AI가 채운 항목 수 — 접힌 요약에 쓴다 */
   filledCount: number;
   /** 규칙 기반 인식이 부실했다 — 지금이 AI 키를 권할 유일하게 적절한 순간 */
@@ -136,30 +138,37 @@ export default function IntakeCard(p: Props) {
     (p.aiServiceDown
       ? "AI 인식이 지금 응답하지 않아 간단한 규칙으로 채웠습니다."
       : p.aiNudge
-        ? "본인 Google AI 키(무료 발급)를 넣으면 훨씬 많이 채워집니다."
+        ? "본인 Gemini API 키(무료 발급)를 넣으면 훨씬 많이 채워집니다."
         : null);
   const nudge = msg ? (
     <p className="ai-nudge">
       <span className="ai-nudge-msg">{msg}</span>
       <button type="button" onClick={p.onOpenSettings}>
-        내 키 넣기 →
+        내 Gemini API 키 넣기 →
       </button>
     </p>
   ) : null;
 
   // ── 검증 단계로 넘어간 뒤: 접힌 한 줄로 물러난다 ──
+  // "다시 가져오기"는 붙여넣어 가져온 결과가 있을 때만 뜻이 있다 — 수정 중이거나 직접 입력 중이면
+  // 가져온 것이 없다(#193). 처음부터 새로 쓰는 길은 아래 "처음부터"가 맡는다.
   if (p.started) {
+    const imported = !p.editingKey && p.filledCount > 0;
     return (
       <>
         <div className="intake-done">
           <span className="intake-done-msg">
-            {p.filledCount > 0
-              ? `${p.filledCount}개 항목을 채웠습니다 — 아래에서 순서대로 확인하세요`
-              : "직접 입력 중 — 아래에서 순서대로 채워 주세요"}
+            {p.editingKey
+              ? `${p.editingKey} 수정 중 — 고친 뒤 수정 저장을 누르세요`
+              : imported
+                ? `${p.filledCount}개 항목을 채웠습니다 — 아래에서 순서대로 확인하세요`
+                : "직접 입력 중 — 아래에서 순서대로 채워 주세요"}
           </span>
-          <button type="button" onClick={p.onReopen} className="intake-reopen">
-            다시 가져오기
-          </button>
+          {imported && (
+            <button type="button" onClick={p.onReopen} className="intake-reopen">
+              다시 가져오기
+            </button>
+          )}
         </div>
         {nudge}
       </>
