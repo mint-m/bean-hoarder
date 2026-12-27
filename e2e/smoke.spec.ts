@@ -1727,6 +1727,7 @@ test("랩: AI 대행을 쓰면 설정 서랍의 남은 횟수가 서버가 준 �
   await expect(page.getByPlaceholder("ETHIOPIA", { exact: true })).toHaveValue("KENYA");
 
   await page.getByRole("button", { name: "설정" }).click();
+  await page.getByText("무료 횟수 보기").click();
   await expect(page.getByText("오늘 7번 남음", { exact: false })).toBeVisible();
 });
 
@@ -1760,6 +1761,7 @@ test("랩: /api/me가 AI 대행보다 늦게 와도 남은 횟수는 더 새 값
   await expect(page.getByPlaceholder("ETHIOPIA", { exact: true })).toHaveValue("KENYA");
 
   await page.getByRole("button", { name: "설정" }).click();
+  await page.getByText("무료 횟수 보기").click();
   await expect(page.getByText("오늘 7번 남음", { exact: false })).toBeVisible();
 });
 
@@ -1802,16 +1804,16 @@ test("랩: 사진 인식 중 한도가 바닥나면 상태 줄과 배너가 같�
   await page.route("**/api/extract", (route) =>
     route.fulfill({
       status: 429,
-      json: { ok: false, error: "오늘 AI 인식 한도를 다 썼습니다.", fallback: true },
+      json: { ok: false, error: "오늘 AI 인식 한도를 다 썼습니다.", fallback: true, scope: "day" },
     }),
   );
   await labLogin(page);
   await page
     .locator('input[type="file"]')
     .setInputFiles({ name: "bag.png", mimeType: "image/png", buffer: PNG_1PX });
-  await expect(page.locator(".intake-status")).toContainText("사진은 읽을 수 없습니다");
+  await expect(page.locator(".intake-status")).toContainText("사진은 AI만 읽을 수 있어요");
   // 사진은 규칙으로 채우지 않았다 — "규칙으로 채웁니다"만 말하는 배너가 같이 뜨면 모순이다
-  await expect(page.locator(".ai-nudge-msg")).toContainText("사진은 본인 키가 있어야 읽습니다");
+  await expect(page.locator(".ai-out")).toContainText("사진은 본인 키가 있어야 읽어요");
   // 입력 단계에 머문다 — 아무것도 못 채웠으니 검증 단계로 넘어가지 않는다
   await expect(page.getByRole("button", { name: "사진으로 채우기" })).toBeEnabled();
 });

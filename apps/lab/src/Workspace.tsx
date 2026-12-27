@@ -23,6 +23,7 @@ import { geminiExtract } from "./lib/gemini";
 import type { WriteGate } from "./lib/restoring";
 import { collectMyNotes, DEFAULT_PRINT_WEIGHT } from "./lib/suggest";
 import {
+  type AiQuotaScope,
   type BeanPublicRow,
   emptyForm,
   type FillSource,
@@ -112,6 +113,8 @@ function initialOpen(usercode: string): { link: ReturnType<typeof readDeepLink>;
 }
 
 // 세션 만료 뒤 재로그인과 관리 화면 왕복 둘 다 이 길로 오므로 "로그인 전"이라고 하지 않는다
+/** 남은 AI 인식이 이 횟수가 됐을 때만 알린다 — 3번은 한 달 몫(30번)의 10% */
+const QUOTA_NOTICE_AT = [3, 1];
 const RESTORED_MSG = "아까 쓰던 내용을 되살렸습니다 — 확인하고 등록하세요.";
 
 /** 원두 폼이 아니라 인쇄할 때 정하는 표시 항목 — 폼 값으로 정리하지 않는다(#112) */
@@ -187,6 +190,7 @@ export default function Workspace({
   const [aiNudge, setAiNudge] = useState(false);
   // 서비스 키로 남은 AI 인식 횟수 — 3회 이하로 떨어졌을 때만 알린다 (0이면 소진)
   const [aiQuotaLeft, setAiQuotaLeft] = useState<number | null>(null);
+  const [aiQuotaOut, setAiQuotaOut] = useState<AiQuotaScope | null>(null);
   // 서비스 키 대행이 응답하지 못했다 — 사용자에겐 규칙 기반 결과만 보이므로 이유를 한 줄 남긴다
   const [aiServiceDown, setAiServiceDown] = useState(false);
   // 등록이 필수 항목에서 막혔을 때 검증 스텝에 보내는 신호 — 그 칸이 있는 스텝을 열고 데려간다
@@ -914,6 +918,7 @@ export default function Workspace({
     setRoastEstimated(true);
     setAiNudge(false);
     setAiQuotaLeft(null);
+    setAiQuotaOut(null);
     setAiServiceDown(false);
     updatePrintWeight(DEFAULT_PRINT_WEIGHT);
     setPrintPackDate(isoOffset(0));
@@ -1141,36 +1146,42 @@ export default function Workspace({
    */
   async function recognizeViaService(input: AiInput): Promise<boolean | { status: number; error?: string }> {
     setAutofillStatus({ msg: "AI 인식 중…", cls: "" });
-    const { status, body } = await call<{ fields: Record<string, string>; remaining: number }>(
-      "/api/extract",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(typeof input === "string" ? { text: input } : input),
-      },
-    );
+    const { status, body } = await call<{
+      fields: Record<string, string>;
+      remaining: number;
+      scope?: AiQuotaScope;
+    }>("/api/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(typeof input === "string" ? { text: input } : input),
+    });
     // 세션 만료 — 화면이 곧 로그인으로 바뀐다. 규칙 기반으로 내려가 폼을 채우면 그 부실한 값이 초안으로 보관된다
     if (status === 401) return false;
     if (body?.ok && body.fields) {
       if (typeof body.remaining === "number") onAiRemaining(body.remaining);
       const ok = fillParsed(body.fields, "AI ", true);
-      // 남은 횟수가 얼마 없으면 미리 알린다 — 갑자기 품질이 떨어진 것처럼 느끼지 않게
-      if (ok && typeof body.remaining === "number" && body.remaining <= 3) {
-        setAiQuotaLeft(body.remaining);
-      }
+      // 얼마 안 남은 순간에만 한 번씩 미리 알린다 — 쓸 때마다 띄우면 소음이고, 말이 없으면 갑자기 막힌다
+      if (ok && QUOTA_NOTICE_AT.includes(body.remaining)) setAiQuotaLeft(body.remaining);
       return ok;
     }
     // 소진 판정은 상태 코드로 한다: 서버가 429를 내는 경우는 이것뿐이고, 문구(AI_QUOTA_ERROR)는
     // 사용자에게 보이는 말이라 다듬는 순간 조건이 빗나가도 테스트는 전부 통과한다.
     // fallback 플래그로는 못 가른다 — 키 미설정(503)·호출 실패(502)도 같은 플래그를 준다.
     if (status === 429) {
-      setAiQuotaLeft(0);
+      setAiQuotaOut(body?.scope ?? "day");
       onAiRemaining(0);
     }
     // 키 미설정(503)·상위 호출 실패(502)는 우리 쪽 사정이다. 조용히 내려가면 사용자는 "AI가 원래
     // 이 정도"라고 오해하고, 우리는 기능이 죽은 줄도 모른다 — 서버 로그와 짝이 되는 화면 신호다.
     if (status === 502 || status === 503) setAiServiceDown(true);
     return { status, error: body?.error };
+  }
+
+  /** 지난 인식의 한도·장애 안내를 지운다 — 새 인식(본인 키 포함)의 결과와 섞이지 않게 */
+  function clearAiNotices() {
+    setAiQuotaLeft(null);
+    setAiQuotaOut(null);
+    setAiServiceDown(false);
   }
 
   /**
@@ -1183,7 +1194,7 @@ export default function Workspace({
   async function recognizeText(raw: string): Promise<boolean> {
     // 지난 실패 표시는 **사다리에 들어서는 이 한 곳에서** 지운다. 아래 서비스 키 분기에서만
     // 지우면 자체 키를 등록해 ①로 갈아탄 뒤에는 성공해도 배너가 영영 남는다 — 실제로 그랬다.
-    setAiServiceDown(false);
+    clearAiNotices();
     if ((localStorage.getItem("bh_gemini_key") || "").trim()) return runAiRecognition(raw);
     const res = await recognizeViaService(raw);
     if (typeof res === "boolean") return res;
@@ -1196,7 +1207,7 @@ export default function Workspace({
    * 왜 못 읽었는지와 다른 길(본인 키, 내용 붙여넣기)을 말하고 멈춘다.
    */
   async function recognizeImage(image: AiImage): Promise<boolean> {
-    setAiServiceDown(false);
+    clearAiNotices();
     if ((localStorage.getItem("bh_gemini_key") || "").trim()) return runAiRecognition({ image });
     const res = await recognizeViaService({ image });
     if (typeof res === "boolean") return res;
@@ -1205,7 +1216,7 @@ export default function Workspace({
     setAiServiceDown(false);
     const msg =
       res.status === 429
-        ? "오늘 무료 AI 인식을 다 써서 사진은 읽을 수 없습니다 — 본인 키를 넣거나 내용을 붙여넣어 주세요."
+        ? "사진은 AI만 읽을 수 있어요 — 내용을 글로 붙여넣으면 바로 내려 드릴게요."
         : res.status === 413 || res.status === 415
           ? `${res.error || "이 사진은 보낼 수 없습니다."} 다른 사진으로 해 보세요.`
           : res.status === 502 || res.status === 503
@@ -1292,6 +1303,7 @@ export default function Workspace({
             filledCount={aiFilled.size}
             aiNudge={aiNudge}
             aiQuotaLeft={aiQuotaLeft}
+            aiQuotaOut={aiQuotaOut}
             aiServiceDown={aiServiceDown}
             onOpenSettings={() => {
               setAiNudge(false); // 한 번 안내했으면 충분하다

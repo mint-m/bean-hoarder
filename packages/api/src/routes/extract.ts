@@ -16,7 +16,7 @@ import {
 import type { Context } from "hono";
 import { createDb } from "../db";
 import type { AppEnv } from "../env";
-import { AI_QUOTA_ERROR, releaseAiCall, reserveAiCall } from "../lib/ai-quota";
+import { AI_QUOTA_ERROR, exhaustedScope, releaseAiCall, reserveAiCall } from "../lib/ai-quota";
 import { json } from "../lib/http";
 
 /** 요청 본문 상한 — /api/fetch가 20,000자로 자르므로 그보다 넉넉히 잡고 그 위는 자른다. */
@@ -162,7 +162,11 @@ export async function extractWithAi(c: Context<AppEnv>): Promise<Response> {
 
   // 먼저 자리를 예약한다 — 동시 요청이 몰려도 한도를 넘기지 않게 (판정 = 기록)
   const remaining = await reserveAiCall(db, user.usercode);
-  if (remaining === null) return json({ ok: false, error: AI_QUOTA_ERROR, fallback: true }, 429);
+  if (remaining === null) {
+    // scope는 화면이 문구를 고르는 데 쓴다 — 오늘 몫인지, 이번 달 몫인지, 서비스 전체 몫인지
+    const scope = await exhaustedScope(db, user.usercode);
+    return json({ ok: false, error: AI_QUOTA_ERROR, fallback: true, scope }, 429);
+  }
 
   // 후보 모델을 순서대로 시도한다 — 같은 키라도 모델마다 404·429·503이 갈리므로(AI_MODELS 주석),
   // 하나만 부르면 그 모델이 막히는 날 기능 전체가 죽는다. 마감 시한은 후보 전체에 하나만 두어

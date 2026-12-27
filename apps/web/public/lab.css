@@ -1059,6 +1059,26 @@ details.acc > summary {
   border-radius: var(--radius-pill);
 }
 
+/* AI 한도에 막힌 순간 — 평소 안내(.ai-nudge)와 달리 놓치지 않게 크게 */
+.ai-out {
+  margin: var(--sp-3) 0 0;
+  padding: var(--sp-4);
+  background: color-mix(in srgb, var(--bad) 8%, var(--surface));
+  border: 2px solid var(--bad);
+  border-radius: var(--radius-sm);
+}
+.ai-out-title {
+  display: block;
+  font-size: 19px;
+  line-height: 1.35;
+  color: var(--bad);
+}
+.ai-out p {
+  margin: var(--sp-2) 0 var(--sp-3);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
 /* 대문자 체계인 칸(유저코드·복구키·로스터리) — 저장되는 값 자체가 대문자라
    (setUpper / @bnhd/schema normalizeRoastery) 타이핑 중에도 그렇게 보이게 한다.
    표시만 올리는 곳이 아니라 **저장값과 입력 모습을 맞추는** 자리다. */

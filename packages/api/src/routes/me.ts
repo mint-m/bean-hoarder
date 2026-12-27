@@ -15,6 +15,6 @@ export async function getMe(c: Context<AppEnv>): Promise<Response> {
     ok: true,
     usercode: user.usercode,
     is_admin: isAdmin(c.env, user.usercode),
-    ai_quota: { limit: AI_QUOTA.perAccount, remaining },
+    ai_quota: { limit: AI_QUOTA.perAccount, month_limit: AI_QUOTA.perAccountMonth, remaining },
   });
 }

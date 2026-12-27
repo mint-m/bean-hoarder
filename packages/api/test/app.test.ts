@@ -1591,6 +1591,93 @@ test("AI 대행 할당량: 호출이 실패하면 예약을 되돌린다 (우리
   expect(await remainingAiCalls(db, uc, quota)).toBe(3);
 });
 
+test("AI 대행 할당량: 한 달 한도에 닿으면 하루 몫이 남아도 막고, 거절된 요청은 어느 몫도 깎지 않는다", async () => {
+  const { exhaustedScope, reserveAiCall, remainingAiCalls } = await import("../src/lib/ai-quota");
+  const { createDb } = await import("../src/db");
+  const quota = { perAccount: 5, perAccountMonth: 2, global: 100000 };
+  const db = createDb(env.DB);
+  const uc = `M${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+  const count = async (bucket: string) =>
+    (
+      await env.DB.prepare("SELECT count FROM ai_usage WHERE bucket = ?")
+        .bind(bucket)
+        .first<{ count: number }>()
+    )?.count ?? 0;
+
+  expect(await remainingAiCalls(db, uc, quota)).toBe(2); // 오늘 실제로 쓸 수 있는 횟수 — 적게 남은 쪽이다
+  expect(await reserveAiCall(db, uc, quota)).toBe(1);
+  expect(await reserveAiCall(db, uc, quota)).toBe(0);
+  const globalBefore = await count("global");
+  expect(await reserveAiCall(db, uc, quota)).toBeNull();
+  expect(await reserveAiCall(db, uc, quota)).toBeNull();
+  expect(await exhaustedScope(db, uc, quota)).toBe("month");
+  expect([await count(`acct:${uc}`), await count(`month:${uc}`)]).toEqual([2, 2]);
+  expect(await count("global")).toBe(globalBefore);
+
+  // 달 경계도 한국 시간이다 — 다음 달 1일 0시(KST)에 풀리고, 같은 행을 다시 쓴다
+  const row = await env.DB.prepare(
+    `SELECT datetime(reset_at, '+9 hours') AS kst,
+            datetime('now', '+9 hours', 'start of month', '+1 month') AS expected
+     FROM ai_usage WHERE bucket = ?`,
+  )
+    .bind(`month:${uc}`)
+    .first<{ kst: string; expected: string }>();
+  expect(row?.kst).toBe(row?.expected);
+  await env.DB.prepare("UPDATE ai_usage SET reset_at = datetime('now', '-1 second') WHERE bucket = ?")
+    .bind(`month:${uc}`)
+    .run();
+  expect(await reserveAiCall(db, uc, quota)).toBe(1);
+});
+
+test("AI 대행 할당량: 실패한 호출은 한 달 몫도 되돌린다", async () => {
+  const { reserveAiCall, releaseAiCall, remainingAiCalls } = await import("../src/lib/ai-quota");
+  const { createDb } = await import("../src/db");
+  const quota = { perAccount: 5, perAccountMonth: 2, global: 100000 };
+  const db = createDb(env.DB);
+  const uc = `N${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+  await reserveAiCall(db, uc, quota);
+  await releaseAiCall(db, uc);
+  expect(await remainingAiCalls(db, uc, quota)).toBe(2);
+});
+
+test("AI 대행 할당량: 429는 무엇이 바닥났는지(scope) 알려 준다 — 문구와 fallback은 그대로", async () => {
+  const { AI_QUOTA, AI_QUOTA_ERROR } = await import("../src/lib/ai-quota");
+  const fill = (bucket: string, count: number) =>
+    env.DB.prepare(
+      `INSERT INTO ai_usage (bucket, count, reset_at) VALUES (?, ?, datetime('now', '+1 hour'))
+       ON CONFLICT(bucket) DO UPDATE SET count = excluded.count, reset_at = excluded.reset_at`,
+    )
+      .bind(bucket, count)
+      .run();
+  const sent = captureUpstream();
+  try {
+    for (const [scope, bucket, cap] of [
+      ["day", "acct", AI_QUOTA.perAccount],
+      ["month", "month", AI_QUOTA.perAccountMonth],
+      ["service", "global", AI_QUOTA.global],
+    ] as const) {
+      const user = await signupUser();
+      await fill(bucket === "global" ? bucket : `${bucket}:${user.usercode}`, cap);
+      const res = await extractText(user.auth, "Ethiopia");
+      expect(res.status, scope).toBe(429);
+      expect(await res.json(), scope).toEqual({ ok: false, error: AI_QUOTA_ERROR, fallback: true, scope });
+    }
+    expect(sent.length).toBe(0);
+  } finally {
+    vi.unstubAllGlobals();
+    await env.DB.prepare("DELETE FROM ai_usage WHERE bucket = 'global'").run(); // 서비스 공유 — 다음 테스트를 막지 않게
+  }
+});
+
+test("GET /api/me: 한 달 한도도 준다 — 설정 문구가 숫자를 손으로 적지 않게", async () => {
+  const { AI_QUOTA } = await import("../src/lib/ai-quota");
+  const user = await signupUser();
+  const me = (await (await api("/me", { headers: user.auth })).json()) as {
+    ai_quota: { month_limit: number };
+  };
+  expect(me.ai_quota.month_limit).toBe(AI_QUOTA.perAccountMonth);
+});
+
 // ── 내 계정 · 관리자 (#88 · #72) ─────────────────────────────
 
 const ADMIN_KEY = "test-admin-key";

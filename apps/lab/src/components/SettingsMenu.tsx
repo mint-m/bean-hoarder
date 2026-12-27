@@ -13,6 +13,7 @@ const THEME_KEY = "bh_theme";
 /** 서버가 주는 AI 대행 한도(/api/me) — 문구가 이 값을 쓴다. 숫자를 손으로 적으면 한도를 바꿀 때 거짓말이 된다(#72). */
 export interface AiQuota {
   limit: number;
+  month_limit: number;
   remaining: number;
 }
 const GEMINI_KEY = "bh_gemini_key";
@@ -169,13 +170,20 @@ export default function SettingsMenu({
               />
             </label>
             <p className="hint">
-              키가 없어도 {aiQuota ? <b>하루 {aiQuota.limit}번</b> : <b>하루 몇 번</b>}은 AI로 채워 드립니다
-              {aiQuota ? ` (오늘 ${aiQuota.remaining}번 남음)` : ""}. 키를 넣으면 <b>제한 없이</b> 쓸 수 있고,
-              키는 이 브라우저에만 저장돼 <b>내 키로 Google에 직접</b> 전송됩니다.{" "}
+              키가 없어도 매일 몇 번은 AI로 채워 드립니다. 키를 넣으면 <b>제한 없이</b> 쓸 수 있고, 키는 이
+              브라우저에만 저장돼 <b>내 키로 Google에 직접</b> 전송됩니다.{" "}
               <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">
                 무료 발급 ↗
               </a>
             </p>
+            {aiQuota && (
+              <details className="adv">
+                <summary>무료 횟수 보기</summary>
+                <p className="hint">
+                  하루 {aiQuota.limit}번, 한 달 {aiQuota.month_limit}번까지 — 오늘 {aiQuota.remaining}번 남음
+                </p>
+              </details>
+            )}
           </div>
 
           {account && (
