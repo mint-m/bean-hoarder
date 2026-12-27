@@ -16,11 +16,18 @@ import ReviewStepper from "./components/ReviewStepper";
 import { api } from "./lib/api";
 import { effectiveLabelDesign, insertByPriority, loadDesign, saveDesign } from "./lib/design";
 import { findDuplicate } from "./lib/duplicate";
-import { capitalizeNoteSegments, dotToIso, isoOffset, isoToDot, withUnit } from "./lib/format";
+import { capitalizeNoteSegments, dotToIso, isoOffset, isoToDot, parseIso, withUnit } from "./lib/format";
 import { geminiExtract } from "./lib/gemini";
 import type { WriteGate } from "./lib/restoring";
 import { collectMyNotes, DEFAULT_PRINT_WEIGHT } from "./lib/suggest";
-import { type BeanPublicRow, emptyForm, type FormKey, type FormState, type StatusLine } from "./types";
+import {
+  type BeanPublicRow,
+  emptyForm,
+  type FillSource,
+  type FormKey,
+  type FormState,
+  type StatusLine,
+} from "./types";
 
 const SITE = "https://bnhd.pages.dev";
 
@@ -51,6 +58,14 @@ const SPEC_KEYS = SPEC_POOL.map(([k]) => k) as FormKey[];
 const SHORT_FIELDS = ["PROCESS", "VARIETY", "WASHING_STATION", "LOT", "FARM", "DISTRICT", "PROJECT"];
 // 퇴역(#112) — FormState에는 옛 원두 수정 시 값 보존을 위해 남아 있지만 자동 채우기로 채우지 않는다
 const RETIRED_FIELDS = new Set<string>(["PACKAGE_DATE", "NET_WEIGHT"]);
+/** ISO 또는 yy.mm.dd → 달력에 있는 날짜면 ISO, 아니면 "" (2026-02-30은 칸이 빈 채로 채워진 것처럼 된다) */
+function toCalendarIso(v: string): string {
+  const iso = parseIso(v) ? v : dotToIso(v);
+  const p = parseIso(iso);
+  if (!p) return "";
+  const d = new Date(p.y, p.m - 1, p.d);
+  return d.getFullYear() === p.y && d.getMonth() === p.m - 1 && d.getDate() === p.d ? iso : "";
+}
 const isParagraphLike = (v: string) => v.length > 50 || /[.!?]\s+[A-Z]/.test(v) || v.includes("\n");
 
 export interface LogoState {
@@ -131,6 +146,14 @@ export default function Workspace({
   const [printPackDate, setPrintPackDate] = useState(() => isoOffset(0));
   // AI가 채운 필드 — 검증 스텝에서 "확인이 필요한 자리"로 표시하고, 사용자가 손대면 지운다
   const [aiFilled, setAiFilled] = useState<Set<FormKey>>(new Set());
+  // 그 칸들을 무엇이 채웠는지 — 배지가 출처대로 말하게 한다(#192). 규칙 기반 결과에 "AI 채움"이 붙으면
+  // 바로 위의 "규칙으로 채웠습니다" 안내와 어긋난다.
+  const [fillSource, setFillSource] = useState<FillSource>("ai");
+  // 로스팅일이 아직 기본값(오늘−10일)인지 — 찾은 값처럼 보이면 틀린 날짜가 라벨에 그대로 찍힌다(#192).
+  // 사용자가 고르거나 자동 채우기가 찾으면 꺼진다. 저장된 원두를 열면 처음부터 꺼져 있다.
+  const [roastEstimated, setRoastEstimated] = useState(true);
+  const roastEstimatedRef = useRef(roastEstimated);
+  roastEstimatedRef.current = roastEstimated;
   // 인테이크(링크 붙여넣기)를 지나 검증 단계에 들어섰는지
   const [started, setStarted] = useState(false);
   // 폼이 통째로 갈아끼워지는 시점(새 입력·편집 진입)에 검증 스텝 상태를 초기화하기 위한 키
@@ -393,6 +416,7 @@ export default function Workspace({
   const updateField = useCallback(
     (key: FormKey, value: string) => {
       value = normalizeFieldValue(key, value);
+      if (key === "ROAST_DATE") setRoastEstimated(false);
       // 사용자가 직접 손댄 순간 그 칸은 더 이상 "AI가 채운 미확인 값"이 아니다
       setAiFilled((prev) => {
         if (!prev.has(key)) return prev;
@@ -747,6 +771,7 @@ export default function Workspace({
       }
       setMode("edit");
       setConfirmedKey(body.key);
+      setRoastEstimated(false); // 저장한 날짜는 이제 이 원두의 값이다
       savedFormRef.current = sent;
       // 방금 저장한 값이 서버의 값이다 — 앞선 복원 맞추기를 여기에 걸지 않는다(대기와 잠금은 늘 짝으로 푼다)
       setSyncing(false);
@@ -783,6 +808,7 @@ export default function Workspace({
     setConfirmedKey(null);
     setStatus({ msg: "", cls: "" });
     setAiFilled(new Set());
+    setRoastEstimated(true);
     setAiNudge(false);
     setAiQuotaLeft(null);
     setAiServiceDown(false);
@@ -850,6 +876,7 @@ export default function Workspace({
     setMode("edit");
     setConfirmedKey(key);
     setAiFilled(new Set()); // 저장된 값이므로 "AI가 채운 미확인 값"이 아니다
+    setRoastEstimated(false);
     // 옛 원두에 남은 용량은 재인쇄 칸의 초깃값으로만 쓴다(바꿔 뽑을 수 있다). 소분일은 지금 나눠 담는
     // 날이므로 옛 값을 끌어오지 않고 오늘로 둔다. 둘 다 DB에는 다시 쓰지 않는다(#112).
     updatePrintWeight(g("NET_WEIGHT").replace(/\s*g$/i, "") || DEFAULT_PRINT_WEIGHT);
@@ -894,7 +921,9 @@ export default function Workspace({
     for (const [field, v] of Object.entries(parsed)) {
       if (!(field in next) || RETIRED_FIELDS.has(field) || !v) continue;
       const key = field as FormKey;
-      if (!overwrite && next[key].trim()) continue;
+      // 로스팅일 기본값은 채운 값이 아니다 — 규칙 기반(덮어쓰지 않음)이 찾은 날짜도 그 자리에 들어가야 한다
+      const estimate = key === "ROAST_DATE" && roastEstimatedRef.current;
+      if (!overwrite && next[key].trim() && !estimate) continue;
       if (SHORT_FIELDS.includes(field) && isParagraphLike(v)) {
         if (!memoOverflow) memoOverflow = v;
         continue;
@@ -902,13 +931,18 @@ export default function Workspace({
       // 파서는 단위 없는 값을 주므로 원문 그대로 폼에 (ALTITUDE 포함)
       // 노트는 영문 표기로 되돌린 뒤 담는다 — AI가 "파인애플"을 주는 일이 있었고, 그대로 저장되면
       // 라벨에 한글이 찍히고 같은 향미가 카드마다 달라진다. 어휘 밖의 말은 그대로 둔다.
+      // 로스팅일은 저장 형식(yy.mm.dd)으로 오고 폼은 ISO를 쓴다 — 달력에 있는 날짜가 아니면 채우지 않는다
+      const roastIso = key === "ROAST_DATE" ? toCalendarIso(v) : "";
+      if (key === "ROAST_DATE" && !roastIso) continue;
       next[key] = normalizeFieldValue(
         key,
         field === "TASTING_NOTE"
           ? capitalizeNoteSegments(canonicalizeNotes(v))
           : field === "AGTRON"
             ? canonicalRoast(v)
-            : v,
+            : key === "ROAST_DATE"
+              ? roastIso
+              : v,
       );
       filled.push(FIELD_LABELS_KO[field] || field);
       filledKeys.add(key);
@@ -927,8 +961,11 @@ export default function Workspace({
 
     if (filled.length) {
       setAiFilled(filledKeys);
+      // 규칙 기반 호출만 sourceLabel이 비어 있다(아래 recognizeText의 마지막 단계)
+      setFillSource(sourceLabel ? "ai" : "rule");
+      if (filledKeys.has("ROAST_DATE")) setRoastEstimated(false);
       setAutofillStatus({
-        msg: `${sourceLabel} 채움: ${filled.join(", ")} — 아래에서 순서대로 확인하세요.`,
+        msg: `${sourceLabel.trim() || "규칙"} 채움: ${filled.join(", ")} — 아래에서 순서대로 확인하세요.`,
         cls: "ok",
       });
       // 규칙 기반이 몇 칸밖에 못 건졌다면 AI가 확실히 더 낫다 — 그 사실이 드러난 지금만 권한다.
@@ -1113,6 +1150,9 @@ export default function Workspace({
                 form={form}
                 updateField={updateField}
                 aiFilled={aiFilled}
+                fillSource={fillSource}
+                roastEstimated={mode === "new" && roastEstimated}
+                onRoastConfirmed={() => setRoastEstimated(false)}
                 roasteryOptions={roasteryOptions}
                 withLogo={withLogo}
                 myNotes={myNotes}

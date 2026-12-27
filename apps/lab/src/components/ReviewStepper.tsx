@@ -23,7 +23,7 @@ import {
   unpickedNotes,
   VARIETY_OPTIONS,
 } from "../lib/suggest";
-import type { FormKey, FormState } from "../types";
+import type { FillSource, FormKey, FormState } from "../types";
 import FlavorPicker from "./FlavorPicker";
 import { DateStepper, Field, SuggestChips } from "./FormBits";
 
@@ -125,6 +125,15 @@ interface Props {
   updateField: (key: FormKey, value: string) => void;
   /** AI가 채운 필드 — "확인이 필요한 자리"로 표시하고, 사용자가 손대면 호출부가 지운다 */
   aiFilled: Set<FormKey>;
+  /** aiFilled를 무엇이 채웠는지 — 배지 문구가 출처대로 갈린다 */
+  fillSource: FillSource;
+  /** 로스팅일이 아직 기본값(오늘−10일)이다 — 찾은 값처럼 보이지 않게 "추정값"으로 표시한다 */
+  roastEstimated: boolean;
+  /**
+   * 로스팅일 스텝을 "확인하고 다음"으로 넘겼다 — 추정값이 그대로 맞는 날짜라는 사용자의 확인이다.
+   * 같은 날짜를 다시 골라도 date 입력은 change를 내지 않으므로, 이 길이 없으면 "(추정)"을 끌 수 없다.
+   */
+  onRoastConfirmed: () => void;
   roasteryOptions: string[];
   withLogo: Set<string>;
   /** 내가 전에 쓴 노트 — 내장 어휘에 없는 것만(collectMyNotes) */
@@ -156,7 +165,7 @@ function roastAgeLabel(iso: string): string | undefined {
 }
 
 /** 접힌 스텝의 한 줄 요약 — 값이 있는 것만, 날짜는 라벨과 같은 표기(26.08.19)로 */
-function summarize(step: StepDef, form: FormState): string {
+function summarize(step: StepDef, form: FormState, roastEstimated: boolean): string {
   // 디카페인·인퓨즈드는 저장값이 비어도 자동 판별된다 — 열린 스텝·라벨 띠와 같은 판정을 쓴다
   const cls = classifyBean(form as unknown as Record<string, string>);
   const vals = step.keys
@@ -165,6 +174,8 @@ function summarize(step: StepDef, form: FormState): string {
       if (k === "INFUSED") return cls.infused ? "인퓨즈드" : "";
       const v = (form[k] || "").trim();
       if (!v) return "";
+      // 기본값으로 넣어 둔 로스팅일은 찾은 날짜처럼 읽히지 않게(#192)
+      if (k === "ROAST_DATE" && roastEstimated) return `${isoToDot(v)}(추정)`;
       // 여러 줄 값(블렌드 구성)은 접힌 한 줄에서 구분자로 — 줄바꿈이 요약 줄을 깨지 않게
       return k.endsWith("_DATE") ? isoToDot(v) : v.replace(/\s*\n\s*/g, " / ");
     })
@@ -215,7 +226,8 @@ export default function ReviewStepper(p: Props) {
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
       p.updateField(key, e.target.value),
   });
-  const ai = (key: FormKey) => p.aiFilled.has(key);
+  const fillTag = p.fillSource === "rule" ? "규칙 채움 — 확인" : "AI 채움 — 확인";
+  const tagOf = (key: FormKey) => (p.aiFilled.has(key) ? fillTag : undefined);
   const pick = (key: FormKey) => (v: string) => p.updateField(key, v);
 
   /**
@@ -285,6 +297,7 @@ export default function ReviewStepper(p: Props) {
       n.delete(id);
       return n;
     });
+    if (id === "dates") p.onRoastConfirmed();
     setDone((d) => new Set(d).add(id));
     setSkipped((s) => {
       const n = new Set(s);
@@ -315,7 +328,7 @@ export default function ReviewStepper(p: Props) {
         const blendSelected = cls.blend;
         return (
           <>
-            <Field label="로스터리" required invalid={iv("ROASTERY")} fromAi={ai("ROASTERY")}>
+            <Field label="로스터리" required invalid={iv("ROASTERY")} tag={tagOf("ROASTERY")}>
               <input
                 type="text"
                 // 저장될 때 대문자로 올라가므로(@bnhd/schema normalizeRoastery) 치는 동안에도
@@ -342,7 +355,7 @@ export default function ReviewStepper(p: Props) {
               label="원두 분류"
               plain
               aux={`${bandInfo.code} ${bandInfo.label}`}
-              fromAi={ai("DECAF") || ai("INFUSED")}
+              tag={tagOf("DECAF") || tagOf("INFUSED")}
             >
               <div className="toggles bean-type-row">
                 <label>
@@ -388,7 +401,7 @@ export default function ReviewStepper(p: Props) {
               required
               aux="블렌드를 고르면 가공·품종도 함께 채워집니다"
               invalid={iv("ORIGIN")}
-              fromAi={ai("ORIGIN")}
+              tag={tagOf("ORIGIN")}
             >
               <input
                 type="text"
@@ -406,7 +419,7 @@ export default function ReviewStepper(p: Props) {
               value={p.form.ORIGIN}
               onPick={editOrigin}
             />
-            <Field label="세부 지역" fromAi={ai("REGION")}>
+            <Field label="세부 지역" tag={tagOf("REGION")}>
               <input type="text" autoComplete="off" placeholder="Yirgacheffe, Gedeb" {...bind("REGION")} />
             </Field>
           </>
@@ -416,7 +429,7 @@ export default function ReviewStepper(p: Props) {
       case "spec":
         return (
           <>
-            <Field label="가공방식" required invalid={iv("PROCESS")} fromAi={ai("PROCESS")}>
+            <Field label="가공방식" required invalid={iv("PROCESS")} tag={tagOf("PROCESS")}>
               <input type="text" autoComplete="off" placeholder="Washed" {...bind("PROCESS")} />
             </Field>
             <SuggestChips
@@ -427,7 +440,7 @@ export default function ReviewStepper(p: Props) {
               value={p.form.PROCESS}
               onPick={pick("PROCESS")}
             />
-            <Field label="품종" required invalid={iv("VARIETY")} fromAi={ai("VARIETY")}>
+            <Field label="품종" required invalid={iv("VARIETY")} tag={tagOf("VARIETY")}>
               <input type="text" autoComplete="off" placeholder="SL9" {...bind("VARIETY")} />
             </Field>
             <SuggestChips
@@ -449,10 +462,17 @@ export default function ReviewStepper(p: Props) {
               required
               invalid={iv("ROAST_DATE")}
               aux={roastAgeLabel(p.form.ROAST_DATE)}
-              fromAi={ai("ROAST_DATE")}
+              tag={p.roastEstimated ? "추정값 — 확인" : tagOf("ROAST_DATE")}
+              estimate={p.roastEstimated}
             >
               <input type="date" {...bind("ROAST_DATE")} />
             </Field>
+            {p.roastEstimated && (
+              <p className="hint roast-estimate">
+                기본값(10일 전)으로 넣어 둔 날짜입니다. 봉투에 적힌 로스팅일로 고치거나, 맞으면 확인하고
+                넘어가세요.
+              </p>
+            )}
             {/* 로스팅일은 절대 날짜보다 "며칠 전"으로 떠올리는 값이라 빼기 버튼을 겹쳐 누르게 한다.
                 위의 aux 라벨(D+N)이 누를 때마다 갱신돼 지금 어디까지 왔는지 보여준다. */}
             <DateStepper ariaLabel="로스팅일 계산" value={p.form.ROAST_DATE} onChange={pick("ROAST_DATE")} />
@@ -465,7 +485,7 @@ export default function ReviewStepper(p: Props) {
           <>
             {/* 문자열을 치는 대신 노트를 고른다 — 고른 것은 지울 수 있는 블록이 되고 콤마는
                 저장 형식으로만 남는다. 검색은 영문·한글 양쪽으로 되고 저장값은 영문이다. */}
-            <Field label="플레이버 노트" plain fromAi={ai("TASTING_NOTE")}>
+            <Field label="플레이버 노트" plain tag={tagOf("TASTING_NOTE")}>
               <FlavorPicker
                 value={p.form.TASTING_NOTE}
                 onChange={(v) => p.updateField("TASTING_NOTE", v)}
@@ -486,7 +506,7 @@ export default function ReviewStepper(p: Props) {
             <Field
               label="커피 이름"
               aux="시그니쳐·블렌드명 — 넣으면 라벨·카드 제목이 됩니다"
-              fromAi={ai("COFFEE_NAME")}
+              tag={tagOf("COFFEE_NAME")}
             >
               <input
                 type="text"
@@ -504,7 +524,7 @@ export default function ReviewStepper(p: Props) {
           <>
             {/* 부르는 이름은 "로스팅 레벨" — 애그트론 숫자는 로스터의 계측값이고 읽는 맥락은
                 "얼마나 볶았나"다. 저장값(#120 (울트라라이트))과 컬럼은 그대로다. */}
-            <Field label="로스팅 레벨" fromAi={ai("AGTRON")}>
+            <Field label="로스팅 레벨" tag={tagOf("AGTRON")}>
               <input
                 type="text"
                 autoComplete="off"
@@ -583,7 +603,7 @@ export default function ReviewStepper(p: Props) {
                       ×
                     </button>
                   )}
-                  <Field label={d.label} aux={d.aux} fromAi={ai(d.key)}>
+                  <Field label={d.label} aux={d.aux} tag={tagOf(d.key)}>
                     {d.unit ? (
                       <span className="unit-wrap">
                         {input}
@@ -647,7 +667,7 @@ export default function ReviewStepper(p: Props) {
         const isDone = done.has(step.id);
         const isSkipped = skipped.has(step.id);
         const missing = missingOf(step);
-        const summary = summarize(step, p.form);
+        const summary = summarize(step, p.form, p.roastEstimated);
         const last = idx === STEPS.length - 1;
         // 값은 차 있는데 아직 확인하지 않은 스텝 — AI가 채운 초안이 그대로 놓인 상태다.
         // 확인한 스텝과 똑같이 보이면 이 화면이 하는 일(사람이 승인했는가)이 화면에서 사라진다.

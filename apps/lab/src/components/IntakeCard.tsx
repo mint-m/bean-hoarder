@@ -114,13 +114,13 @@ export default function IntakeCard(p: Props) {
     (p.aiServiceDown
       ? "AI 인식이 지금 응답하지 않아 간단한 규칙으로 채웠습니다."
       : p.aiNudge
-        ? "본인 Google AI 키(무료 발급)를 넣으면 훨씬 많이 채워집니다."
+        ? "본인 Gemini API 키(무료 발급)를 넣으면 훨씬 많이 채워집니다."
         : null);
   const nudge = msg ? (
     <p className="ai-nudge">
       <span className="ai-nudge-msg">{msg}</span>
       <button type="button" onClick={p.onOpenSettings}>
-        내 키 넣기 →
+        내 Gemini API 키 넣기 →
       </button>
     </p>
   ) : null;
