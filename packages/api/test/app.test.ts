@@ -318,17 +318,174 @@ test("숨기기(보관) 토글: PATCH /bean/{KEY}/archive", async () => {
   expect((await off.json()) as object).toEqual({ ok: true, key: data.key, archived: false });
 });
 
-test("삭제 후 재등록하면 번호 재사용 (연도 내 MAX+1 채번)", async () => {
+// 지운 번호는 다시 내주지 않는다 — 인쇄된 QR 라벨이 /{KEY}를 가리키므로, 재사용하면 실물 라벨이 남의 원두를
+// 보여 준다. (종전 계약 "삭제 후 재등록하면 번호 재사용"은 이 이유로 사용자 결정에 따라 바꿨다.)
+const seq = (usercode: string, n: number, yy = YY) => `${usercode}${yy}-${String(n).padStart(3, "0")}`;
+
+async function importCsv(auth: SignupResult["auth"], keys: string[]) {
+  const rows = keys.map((k) => `${k},DANCHE,ETHIOPIA,26.06.28,26.07.03`);
+  const csv = `KEY,ROASTERY,ORIGIN,ROAST_DATE,PACKAGE_DATE\r\n${rows.join("\r\n")}`;
+  const res = await api("/import", { method: "POST", body: csv, headers: auth });
+  expect(res.status).toBe(200);
+}
+
+async function deleteBean(auth: SignupResult["auth"], key: string) {
+  expect((await api(`/bean/${key}`, { method: "DELETE", headers: auth })).status).toBe(200);
+}
+
+test("삭제 후 재등록해도 지운 번호를 다시 쓰지 않는다 — 가장 최근 원두를 지운 경우", async () => {
   const user = await signupUser();
   const { data } = await addBean(user.auth);
-  expect(data.key.endsWith("-001")).toBe(true);
+  expect(data.key).toBe(seq(user.usercode, 1));
 
-  const del = await api(`/bean/${data.key}`, { method: "DELETE", headers: user.auth });
-  expect(del.status).toBe(200);
+  await deleteBean(user.auth, data.key);
   expect((await api(`/bean/${data.key}`)).status).toBe(404);
 
   const again = await addBean(user.auth);
-  expect(again.data.key).toBe(data.key);
+  expect(again.data).toEqual({ ok: true, key: seq(user.usercode, 2) });
+  expect((await api(`/bean/${data.key}`)).status).toBe(404); // 인쇄된 001 라벨은 계속 미등록이다
+});
+
+test("중간 번호를 지워도 재사용하지 않는다", async () => {
+  const user = await signupUser();
+  for (let i = 1; i <= 3; i++) expect((await addBean(user.auth)).data.key).toBe(seq(user.usercode, i));
+  await deleteBean(user.auth, seq(user.usercode, 2));
+  expect((await addBean(user.auth)).data.key).toBe(seq(user.usercode, 4));
+  // 지운 뒤 마지막 원두까지 지워도 그다음 번호다
+  await deleteBean(user.auth, seq(user.usercode, 4));
+  await deleteBean(user.auth, seq(user.usercode, 3));
+  expect((await addBean(user.auth)).data.key).toBe(seq(user.usercode, 5));
+});
+
+test("동시 등록에서 번호가 겹치지 않는다", async () => {
+  const user = await signupUser();
+  // 세션 토큰으로 보낸다 — 레거시 PIN 인증은 요청마다 시도 제한 몫을 잡아 동시 12건이면 429가 섞인다
+  const results = await Promise.all(Array.from({ length: 12 }, () => addBean(user.session)));
+  for (const r of results) expect(r.res.status).toBe(200);
+  const keys = results.map((r) => r.data.key).sort();
+  expect(keys).toEqual(Array.from({ length: 12 }, (_, i) => seq(user.usercode, i + 1)));
+});
+
+test("CSV 복원 뒤 다음 번호는 복원된 최대값보다 크고, 복원된 번호를 지워도 재사용하지 않는다", async () => {
+  const user = await signupUser();
+  await addBean(user.auth); // 001
+  await importCsv(user.auth, [seq(user.usercode, 50)]);
+  expect((await addBean(user.auth)).data.key).toBe(seq(user.usercode, 51));
+
+  // 마지막 순번(51)보다 큰 번호를 복원한 뒤 그것만 지운다 — 원두 테이블엔 더 이상 없지만 라벨은 있다
+  await importCsv(user.auth, [seq(user.usercode, 80)]);
+  await deleteBean(user.auth, seq(user.usercode, 80));
+  expect((await addBean(user.auth)).data.key).toBe(seq(user.usercode, 81));
+});
+
+test("순번은 유저·연도마다 따로 센다", async () => {
+  const a = await signupUser();
+  const b = await signupUser();
+  const other = YY === "20" ? "21" : "20";
+  await addBean(a.auth);
+  await addBean(a.auth);
+  await deleteBean(a.auth, seq(a.usercode, 2));
+
+  expect((await addBean(b.auth)).data.key).toBe(seq(b.usercode, 1));
+  expect((await addBean(a.auth, { YEAR: other })).data.key).toBe(seq(a.usercode, 1, other));
+  expect((await addBean(a.auth)).data.key).toBe(seq(a.usercode, 3));
+  expect((await addBean(a.auth, { YEAR: other })).data.key).toBe(seq(a.usercode, 2, other));
+});
+
+test("연도 내 순번 999를 넘으면 400 — 거절이 카운터를 올리지 않고, 999를 지워도 다시 내주지 않는다", async () => {
+  const user = await signupUser();
+  const other = YY === "20" ? "21" : "20";
+  const third = YY === "22" ? "23" : "22";
+  const lastSeq = async (yy: string) =>
+    (
+      await env.DB.prepare("SELECT last_seq FROM bean_seq WHERE usercode = ? AND yy = ?")
+        .bind(user.usercode, yy)
+        .first<{ last_seq: number }>()
+    )?.last_seq;
+
+  await importCsv(user.auth, [seq(user.usercode, 998, other)]);
+  expect((await addBean(user.auth, { YEAR: other })).data.key).toBe(seq(user.usercode, 999, other));
+  for (let i = 0; i < 2; i++) {
+    const over = await addBean(user.auth, { YEAR: other });
+    expect(over.res.status).toBe(400);
+    expect(over.data).toEqual({ ok: false, error: "연도 내 순번(999) 초과" });
+  }
+  expect(await lastSeq(other)).toBe(999);
+
+  // 등록을 한 번도 시도하지 않은 연도에서 복원한 999를 지운다 — 퇴역(retireSeq)만으로 막혀야 한다
+  await importCsv(user.auth, [seq(user.usercode, 999, third)]);
+  await deleteBean(user.auth, seq(user.usercode, 999, third));
+  expect(await lastSeq(third)).toBe(999);
+  expect((await addBean(user.auth, { YEAR: third })).res.status).toBe(400);
+  expect((await addBean(user.auth)).data.key).toBe(seq(user.usercode, 1)); // 다른 연도는 그대로
+});
+
+test("bean_seq 테이블이 아직 없는 DB에서도 등록·삭제가 된다 — 배포 순서가 틀려도 500이 되지 않게", async () => {
+  const user = await signupUser();
+  await env.DB.prepare("DROP TABLE bean_seq").run();
+  try {
+    const first = await addBean(user.auth);
+    expect(first.data).toEqual({ ok: true, key: seq(user.usercode, 1) });
+    await deleteBean(user.auth, first.data.key);
+    expect((await addBean(user.auth)).res.status).toBe(200);
+  } finally {
+    await env.DB.prepare(
+      "CREATE TABLE IF NOT EXISTS bean_seq (usercode TEXT NOT NULL, yy TEXT NOT NULL, last_seq INTEGER NOT NULL, PRIMARY KEY (usercode, yy))",
+    ).run();
+  }
+});
+
+test('등록: 번호 충돌이 아닌 DB 오류는 "채번 충돌"로 감추지 않고 로그를 남긴 500으로 답한다', async () => {
+  const user = await signupUser();
+  // D1 일시 장애를 흉내 낸다 — UNIQUE 위반이 아닌 오류로 INSERT가 실패한다
+  await env.DB.prepare(
+    "CREATE TRIGGER fail_bean_insert BEFORE INSERT ON beans BEGIN SELECT RAISE(ABORT, 'simulated D1 outage'); END",
+  ).run();
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const { res, data } = await addBean(user.auth);
+    expect(res.status).toBe(500);
+    expect(data.ok).toBe(false);
+    expect(data.error).not.toContain("채번 충돌");
+    // 질의문·바인딩 값(원두 내용)은 응답에 내보내지 않는다 — 원인은 로그에만
+    expect(data.error).not.toMatch(/insert into|params:|DANCHE/i);
+    const line = JSON.parse(String(logged.mock.calls[0]?.[0])) as { path: string; causes?: string[] };
+    expect(line.path).toBe("/api/beans");
+    expect(line.causes?.join("\n")).toContain("simulated D1 outage");
+  } finally {
+    logged.mockRestore();
+    await env.DB.prepare("DROP TRIGGER fail_bean_insert").run();
+  }
+  // 실패한 요청은 번호 하나만 태운다(재시도로 셋을 태우지 않는다)
+  expect((await addBean(user.auth)).data.key).toBe(seq(user.usercode, 2));
+});
+
+// 발급과 INSERT 사이에 같은 번호가 들어오는 경우(CSV 복원 등)는 재현이 어려워, 트리거가 UNIQUE 위반 문구로
+// INSERT를 거절하게 해 흉내 낸다 — isUniqueViolation은 오류 사슬의 그 문구로 판정한다.
+test('등록: 번호 충돌이면 다음 번호로 다시 발급하고, 세 번 연달아 충돌하면 "채번 충돌" 500', async () => {
+  const user = await signupUser();
+  const first = seq(user.usercode, 1);
+  await env.DB.prepare(
+    `CREATE TRIGGER clash_once BEFORE INSERT ON beans WHEN NEW.key = '${first}' BEGIN SELECT RAISE(ABORT, 'UNIQUE constraint failed: beans.key'); END`,
+  ).run();
+  try {
+    expect((await addBean(user.auth)).data).toEqual({ ok: true, key: seq(user.usercode, 2) });
+  } finally {
+    await env.DB.prepare("DROP TRIGGER clash_once").run();
+  }
+
+  await env.DB.prepare(
+    `CREATE TRIGGER clash_always BEFORE INSERT ON beans WHEN NEW.usercode = '${user.usercode}' BEGIN SELECT RAISE(ABORT, 'UNIQUE constraint failed: beans.key'); END`,
+  ).run();
+  try {
+    const { res, data } = await addBean(user.auth);
+    expect(res.status).toBe(500);
+    expect(data).toEqual({ ok: false, error: "채번 충돌 반복 (재시도 요망)" });
+  } finally {
+    await env.DB.prepare("DROP TRIGGER clash_always").run();
+  }
+  // 세 번의 재시도가 번호 셋(003~005)을 썼다 — 다음은 006
+  expect((await addBean(user.auth)).data.key).toBe(seq(user.usercode, 6));
 });
 
 test("목록: 내 원두만 KEY 순으로", async () => {

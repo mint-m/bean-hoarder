@@ -97,3 +97,12 @@ CREATE TABLE IF NOT EXISTS settings (
   value      TEXT NOT NULL,
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- 원두 KEY 순번 — 유저코드·연도별로 마지막에 쓴 순번. 지운 원두의 번호를 다시 내주지 않기 위해서다
+-- (인쇄된 QR 라벨이 /{KEY}를 가리킨다). 발급·삭제 규칙은 packages/api/src/lib/keyseq.ts.
+CREATE TABLE IF NOT EXISTS bean_seq (
+  usercode TEXT NOT NULL,             -- KEY 앞 4자리
+  yy       TEXT NOT NULL,             -- KEY 5~6번째 자리(연도 2자리)
+  last_seq INTEGER NOT NULL,          -- 마지막으로 발급했거나 지운 순번
+  PRIMARY KEY (usercode, yy)
+);

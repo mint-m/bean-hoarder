@@ -90,14 +90,17 @@ function RecoveryModal({
 export default function AuthView({
   onSignedIn,
   notice = "",
+  initialUsercode = "",
 }: {
   onSignedIn: (account: Account) => void;
   /** 로그인 화면으로 돌아온 이유 (세션 만료 등) — 비어 있으면 표시하지 않는다 */
   notice?: string;
+  /** 세션이 만료된 계정 — 다시 로그인할 때 유저코드를 또 치지 않게 미리 채운다(#193) */
+  initialUsercode?: string;
 }) {
   const [tab, setTab] = useState<Tab>("login");
   const [status, setStatus] = useState<{ msg: string; ok: boolean }>({ msg: "", ok: true });
-  const [fields, setFields] = useState({ usercode: "", pin: "", invite: "", recovery: "" });
+  const [fields, setFields] = useState({ usercode: initialUsercode, pin: "", invite: "", recovery: "" });
   const [pending, setPending] = useState<{ account: Account; recoveryKey: string } | null>(null);
 
   const set = (k: keyof typeof fields) => (e: React.ChangeEvent<HTMLInputElement>) =>
@@ -134,10 +137,8 @@ export default function AuthView({
   async function signup() {
     const invite = fields.invite.trim();
     const pin = fields.pin.trim();
-    if (!invite) {
-      setStatus({ msg: "초대코드를 입력하세요.", ok: false });
-      return;
-    }
+    // 초대코드는 여기서 검사하지 않는다 — 가입 모드(invite·open·closed)는 서버만 안다. open이면 비워도
+    // 가입되고, invite·closed면 서버의 403 메시지가 아래 status로 그대로 뜬다.
     if (!/^\d{4}$/.test(pin)) {
       setStatus({ msg: "암호는 숫자 4자리여야 합니다.", ok: false });
       return;
@@ -269,9 +270,14 @@ export default function AuthView({
           <div>
             <div className="row2">
               <div className="field">
-                <label>초대코드</label>
+                <label htmlFor="signup-invite">초대코드 (받은 경우)</label>
                 <input
-                  type="password"
+                  id="signup-invite"
+                  type="text"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   placeholder="운영자에게 받은 코드"
                   value={fields.invite}
                   onChange={set("invite")}

@@ -5,7 +5,7 @@
 // 들어오지 않고 secret 회전 절차도 그대로다. 행이 없으면 invite — 마이그레이션 전 환경과 같은 동작.
 import { eq, sql } from "drizzle-orm";
 import type { Db } from "../db";
-import { schema } from "../db";
+import { isMissingTable, schema } from "../db";
 
 export const SIGNUP_MODES = ["invite", "open", "closed"] as const;
 export type SignupMode = (typeof SIGNUP_MODES)[number];
@@ -32,14 +32,6 @@ export async function getSignupMode(db: Db): Promise<SignupMode> {
     if (isMissingTable(e)) return "invite";
     throw e;
   }
-}
-
-/** D1(SQLite)의 "no such table" — drizzle이 원인을 cause로 감싸므로 사슬을 따라가며 본다. */
-function isMissingTable(e: unknown): boolean {
-  for (let cur: unknown = e; cur; cur = (cur as { cause?: unknown }).cause) {
-    if (String((cur as { message?: unknown }).message ?? cur).includes("no such table")) return true;
-  }
-  return false;
 }
 
 export async function setSignupMode(db: Db, mode: SignupMode): Promise<void> {

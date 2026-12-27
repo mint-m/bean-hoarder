@@ -104,3 +104,14 @@ export const settings = sqliteTable("settings", {
   value: text().notNull(),
   updated_at: text().notNull().default(sql`(datetime('now'))`),
 });
+
+// 원두 KEY 순번 — 유저코드·연도별 마지막 순번. 지운 KEY를 다시 내주지 않기 위해서다. 근거는 lib/keyseq.ts.
+export const beanSeq = sqliteTable(
+  "bean_seq",
+  {
+    usercode: text().notNull(),
+    yy: text().notNull(),
+    last_seq: integer().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.usercode, t.yy] })],
+);

@@ -17,9 +17,23 @@ const EXPIRED_NOTICE = "로그인이 만료되었습니다. 다시 로그인해 
 const ADMIN_HASH = "#admin";
 const wantsAdmin = () => location.hash === ADMIN_HASH;
 
+/**
+ * 주소의 원두 링크(`?edit=KEY` 수정 중·`?print=KEY` 덱의 재인쇄)를 지운다 — 로그아웃·다른 계정 로그인이 앞 사람의
+ * 원두를 다시 열지 않게(등록 화면의 readDeepLink가 둘 다 읽는다)
+ */
+function dropDeepLinkParams(): void {
+  const q = new URLSearchParams(location.search);
+  if (!q.has("edit") && !q.has("print")) return;
+  q.delete("edit");
+  q.delete("print");
+  const search = q.toString();
+  history.replaceState(history.state, "", location.pathname + (search ? `?${search}` : "") + location.hash);
+}
+
 export default function App() {
   const [account, setAccount] = useState<Account | null>(null); // null = 세션 부트 중
   const [expired, setExpired] = useState(false);
+  const [expiredUser, setExpiredUser] = useState(""); // 만료된 계정 — 로그인 화면이 유저코드를 미리 채운다
   // 설정 서랍은 보통 톱바 버튼으로 열지만, 인식이 부실했을 때 그 자리에서도 열 수 있어야 한다
   // (실패를 해결할 UI를 실패 안내 옆에 두는 규칙 — DESIGN.md §1).
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -135,7 +149,29 @@ export default function App() {
   // 암호를 확인하세요"만 떴다(방금 아무것도 입력하지 않았는데도).
   // ⚠️ useCallback으로 신원을 고정할 것 — 매 렌더 새 함수가 되면 Workspace의 call →
   // refreshList/refreshLogos → useEffect가 끝없이 재실행된다.
+  // 쓰던 원두 폼은 Workspace가 내려가면서 탭에 보관하고, 같은 계정으로 다시 로그인하면 되살린다(lib/draft.ts).
+  // 스스로 로그아웃하면 주소의 원두 링크를 지운다 — 다음에 이 탭으로 들어오는 사람이 이 원두의 화면으로
+  // 끌려가지 않게. 로그아웃 순간에 바로 지우면, 막 도착한 목록으로 원두를 여는 등록 화면의 효과가 아직 남아 있다가
+  // 주소를 되살린다 — 그래서 등록 화면이 내려간 뒤(로그아웃을 반영한 렌더의 효과)에 지운다.
+  // 로그아웃마다 번호를 올려 효과를 깨운다 — 로그인 여부만 보면, 이미 로그인 화면인 채로(만료가 먼저 온 경우)
+  // 로그아웃이 끝났을 때 효과가 다시 돌지 않는다.
+  const [signOutSeq, setSignOutSeq] = useState(0);
+  const handledSignOut = useRef(0);
+  // 로그아웃 중(서버 세션 폐기를 기다리는 동안) — 그 사이 다른 요청이 받은 401은 만료가 아니다
+  const signingOut = useRef(false);
+  useEffect(() => {
+    if (signedIn || handledSignOut.current === signOutSeq) return;
+    handledSignOut.current = signOutSeq;
+    signingOut.current = false;
+    dropDeepLinkParams();
+  }, [signedIn, signOutSeq]);
+
   const handleSessionExpired = useCallback(() => {
+    // 이미 로그인 화면이거나 스스로 나가는 중이다 — 병렬 요청의 두 번째 401이 만료 계정을 지우거나, 로그아웃
+    // 도중·직후에 온 401이 "만료" 안내를 띄우지 않게
+    if (!signedInUser.current || signingOut.current) return;
+    setExpiredUser(signedInUser.current);
+    signedInUser.current = null; // 다음 렌더 전에 같은 틱에 온 401도 여기서 멈추게
     clearSession();
     clearAdminToken(); // 관리 토큰도 함께 — 같은 탭에서 다시 로그인했을 때 키 없이 열리지 않게
     setAccount({ usercode: "", token: "" });
@@ -148,12 +184,23 @@ export default function App() {
     setAiRemaining({ value: remaining, at: performance.now() });
   }, []);
 
-  const handleSignedIn = useCallback((next: Account) => {
-    setExpired(false);
-    setAccount(next);
-  }, []);
+  const handleSignedIn = useCallback(
+    (next: Account) => {
+      // 만료된 계정이 아닌 다른 계정으로 들어왔다 — 앞 계정이 고치던 원두의 주소를 물려받지 않는다
+      // (같은 계정이면 남겨 둔다: 그 원두를 다시 열어 고치던 값을 되살린다)
+      if (expired && next.usercode !== expiredUser) dropDeepLinkParams();
+      signingOut.current = false; // 새 세션이다 — 아직 안 끝난 앞 로그아웃이 이 세션을 지우지 않게(아래 signOut)
+      setExpired(false);
+      setAccount(next);
+    },
+    [expired, expiredUser],
+  );
 
   async function signOut() {
+    // 한 번만 — 느린 망에서 버튼을 연타하면 폐기 요청이 여러 번 가고, 늦게 끝난 것이 그 사이 다시 로그인한
+    // 세션까지 지웠다
+    if (signingOut.current) return;
+    signingOut.current = true;
     // 서버 세션 폐기는 최선 노력 — 실패해도 로컬 세션은 지운다
     try {
       await fetch("/api/session", {
@@ -163,8 +210,10 @@ export default function App() {
     } catch (_e) {
       /* 무시 */
     }
+    if (!signingOut.current) return; // 기다리는 사이 새로 로그인했다 — 그 세션은 건드리지 않는다
     clearSession();
     clearAdminToken(); // 관리 토큰도 함께 — 같은 탭에서 다시 로그인했을 때 키 없이 열리지 않게
+    setSignOutSeq((n) => n + 1); // 주소의 원두 링크는 등록 화면이 내려간 뒤 지운다(위 효과)
     setAccount({ usercode: "", token: "" });
     setExpired(false); // 스스로 나간 것이지 만료가 아니다
   }
@@ -235,7 +284,11 @@ export default function App() {
           onAiRemaining={handleAiRemaining}
         />
       ) : (
-        <AuthView onSignedIn={handleSignedIn} notice={expired ? EXPIRED_NOTICE : ""} />
+        <AuthView
+          onSignedIn={handleSignedIn}
+          notice={expired ? EXPIRED_NOTICE : ""}
+          initialUsercode={expired ? expiredUser : ""}
+        />
       )}
     </>
   );
