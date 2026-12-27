@@ -1458,11 +1458,15 @@ test("랩 인증: 탭은 tab 역할이고, PIN은 탭마다 따로라 로그인�
 
   // 보조 키 조합(Alt/Cmd+← 뒤로 가기 등)은 브라우저 몫이다 — 탭을 바꾸지 않는다(실제 뒤로 가지 않는 조합으로 본다)
   await recoverTab.focus();
-  for (const key of ["Alt+ArrowRight", "Shift+ArrowLeft", "Control+Home", "Meta+End"]) {
+  for (const key of ["Alt+ArrowRight", "Shift+ArrowLeft", "Control+Home"]) {
     await page.keyboard.press(key);
     await expect(recoverTab).toHaveAttribute("aria-selected", "true");
   }
   await page.keyboard.press("Home");
+  await expect(loginTab).toHaveAttribute("aria-selected", "true");
+  await expect(loginTab).toBeFocused();
+  // Meta+End는 첫 탭에서 눌러야 가드가 빠졌을 때 마지막 탭으로 뛰어 드러난다
+  await page.keyboard.press("Meta+End");
   await expect(loginTab).toHaveAttribute("aria-selected", "true");
   await expect(page.getByLabel("암호 (숫자 4자리)", { exact: true })).toHaveValue("1111"); // 제 탭의 값은 남는다
 });
