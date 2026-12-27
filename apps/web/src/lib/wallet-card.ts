@@ -22,7 +22,12 @@ export function walletCardHTML(b: HeadlineRow, { notes: notesEnabled, menu }: Wa
   // 때문이다 — 그 둘은 "어느 봉지인가"(식별)이고 경과일은 "지금 어떤 상태인가"다.
   // 오른쪽 끝에 고정하면 스택의 모든 카드에서 같은 x좌표에 줄 서서, 덱을 훑으며 신선도를 세로로
   // 비교할 수 있다 — 덱 정렬은 등록 순(KEY 내림차순)이라 순서로는 신선도가 드러나지 않는다.
-  const dday = n != null ? `<span class="dday">D+${n}</span>` : "";
+  // "D+N"만으로는 무엇의 경과일인지 알 수 없다 — 툴팁과 스크린리더용 글(theme.css .sr-only)에 뜻을 붙인다.
+  // span의 aria-label은 쓰지 않는다: generic 역할이라 ARIA 1.2가 이름을 금지하고 보조기기가 무시한다.
+  const dday =
+    n != null
+      ? `<span class="dday" title="로스팅 후 ${n}일"><span aria-hidden="true">D+${n}</span><span class="sr-only">로스팅 후 ${n}일</span></span>`
+      : "";
   // 헤드라인이 이미 쓴 필드(세부지역 등)는 메타에서 제외 — 라벨과 동일하게 중복 방지
   const usedInHead = headlineUsedFields(b);
   const meta = ["REGION", "VARIETY", "PROCESS"]
