@@ -36,6 +36,9 @@ export interface FormState {
 
 export type FormKey = keyof FormState;
 
+/** 자동 채우기의 출처 — 검증 스텝의 배지가 이대로 말한다(#192) */
+export type FillSource = "ai" | "rule";
+
 export function emptyForm(): FormState {
   return {
     ROASTERY: "",

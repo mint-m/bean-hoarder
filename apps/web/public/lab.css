@@ -262,6 +262,16 @@ h2 {
   border-radius: var(--radius-pill);
   padding: 1px 7px;
 }
+/* 찾은 값이 아니라 넣어 둔 추정값(로스팅일 기본값, #192) — 출처 배지보다 진하게, 점선으로 "아직 아님"을 말한다.
+   오류가 아니므로 --bad를 쓰지 않고, 장식이 아니므로 accent도 쓰지 않는다. */
+.ai-tag.estimate {
+  color: var(--ink);
+  border-style: dashed;
+  border-color: var(--ink);
+}
+.roast-estimate {
+  color: var(--ink);
+}
 .row2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -715,6 +725,10 @@ details.acc > summary {
 /* 확인이 막힌 이유 — 버튼 바로 위에서 말한다. 한 번 흔들어 눈이 가게 하고 그 뒤엔 조용히 남는다 */
 .step-blocked {
   margin: var(--sp-3) 0 0;
+  /* 칸을 다 채워 문구가 비어도 한 줄 자리를 지킨다 — 아래 버튼이 밀려 올라오지 않게(#204).
+     줄 높이를 못 박아 두어야 문구가 있을 때와 빌 때의 높이가 소수점까지 같다 */
+  line-height: 1.5;
+  min-height: 1.5em;
   color: var(--bad);
   font-size: 12.5px;
   animation: shake 0.32s ease;

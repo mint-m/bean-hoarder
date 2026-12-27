@@ -133,17 +133,20 @@ function PinField({
 export default function AuthView({
   onSignedIn,
   notice = "",
+  initialUsercode = "",
 }: {
   onSignedIn: (account: Account) => void;
   /** 로그인 화면으로 돌아온 이유 (세션 만료 등) — 비어 있으면 표시하지 않는다 */
   notice?: string;
+  /** 세션이 만료된 계정 — 다시 로그인할 때 유저코드를 또 치지 않게 미리 채운다(#193) */
+  initialUsercode?: string;
 }) {
   const [tab, setTab] = useState<Tab>("login");
   const [status, setStatus] = useState<{ msg: string; ok: boolean }>({ msg: "", ok: true });
   // PIN은 탭마다 따로 둔다 — 하나를 같이 쓰면 로그인에서 틀린 PIN이 가입 "사용할 암호"·복구 "새 암호"에
   // 그대로 남아, 그냥 누르면 의도하지 않은 PIN이 설정된다(#194).
   const [fields, setFields] = useState({
-    usercode: "",
+    usercode: initialUsercode,
     loginPin: "",
     signupPin: "",
     recoverPin: "",

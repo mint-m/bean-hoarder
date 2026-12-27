@@ -5,6 +5,7 @@
 // 사본이 됐다 — 게다가 CI는 남의 로컬 D1을 볼 수 없어 어긋남을 검사할 수도 없었다.
 // 저장소 한 곳으로 좁힌 대신, 폼이 대신 봐 주던 검증을 이 테스트가 맡는다.
 import { BEAN_FIELDS, KEY_RE, missingRequired, pickFields, REQUIRED_LABELS } from "@bnhd/schema";
+import { canonicalNote, parseNotes } from "@bnhd/schema/flavor";
 import { assert, expect, test } from "vitest";
 import demoBeans from "./demo-beans.json";
 
@@ -49,5 +50,17 @@ test("등록 폼과 같은 필수 항목 규칙을 지킨다", () => {
     // 등록 API가 쓰는 변환을 그대로 태운다 — 검사 규칙이 갈라지지 않게
     const missing = missingRequired(b.ROASTERY ?? "", pickFields(b), REQUIRED_LABELS);
     expect(missing, `${b.KEY}: 필수 항목 누락`).toEqual([]);
+  }
+});
+
+// 데모는 손으로 써서 랩의 표기 정리(어휘 표기로 되돌리기·첫 글자 대문자)를 거치지 않는다. 그래서 한 카드 안에
+// "Blackcurrant / grapefruit"처럼 섞였다(#204). 어휘에 있는 노트는 어휘 표기 그대로(canonicalNote — 조회 카드의
+// 향미 색도 이 표기로 정해진다), 다단어 노트는 어휘처럼 낱말마다 대문자로(White Peach, Black Tea) 쓴다.
+test("향미 노트는 어휘 표기 그대로, 낱말마다 대문자로 시작한다", () => {
+  for (const b of beans) {
+    for (const seg of parseNotes(b.TASTING_NOTE ?? "")) {
+      expect(canonicalNote(seg), `${b.KEY}: "${seg}"는 어휘 표기가 아니다`).toBe(seg);
+      expect(/(^|\s)[a-z]/.test(seg), `${b.KEY}: "${seg}"`).toBe(false);
+    }
   }
 });

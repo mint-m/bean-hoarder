@@ -11,6 +11,7 @@ import {
   fitChipCount,
   isBlend,
   optionValue,
+  unpickedNotes,
   visibleChips,
 } from "./suggest";
 
@@ -253,4 +254,20 @@ test("같은 수면 이름순, 빈 목록은 빈 배열", () => {
   expect(collectMyNotes([bean("Zeta, Alpha")])).toEqual(["Alpha", "Zeta"]);
   expect(collectMyNotes(null)).toEqual([]);
   expect(collectMyNotes([bean("")])).toEqual([]);
+});
+
+// 이미 담은 노트(Jasmine, Peach)가 추천 칩에 다시 나와, 눌러도 아무 일이 없는 칩이 됐다(#204).
+test("추천 플레이버 칩은 이미 고른 노트를 대소문자 무시하고 뺀다", () => {
+  expect(unpickedNotes(["Jasmine", "Bergamot", "Peach", "Black Tea"], "jasmine, Peach")).toEqual([
+    "Bergamot",
+    "Black Tea",
+  ]);
+  expect(unpickedNotes(["Jasmine"], "")).toEqual(["Jasmine"]);
+  // 옛 원두의 한글 표기도 이미 고른 것으로 본다(저장 형식의 구분자는 콤마뿐이다 — parseNotes)
+  expect(unpickedNotes(["Jasmine", "Peach", "Caramel"], "자스민, 복숭아")).toEqual(["Caramel"]);
+});
+
+test("노트 덧붙이기도 같은 기준이다 — 한글 표기로 이미 있으면 그대로 둔다", () => {
+  expect(appendNote("자스민, 복숭아", "Jasmine")).toBe("자스민, 복숭아");
+  expect(appendNote("자스민", "Caramel")).toBe("자스민, Caramel");
 });
