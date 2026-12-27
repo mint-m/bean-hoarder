@@ -1599,10 +1599,20 @@ test("랩: 붙여넣기 — Finder 파일 복사(한글 이름이 NFD로 와도)
 });
 
 // 사진 준비 중 브라우저 내부 예외(PhotoError가 아닌 것) — 영문 원문 대신 일반 안내를 보이고, 잠금도 풀린다.
+// 버튼이 켜졌는지만 보면 진입 잠금(ref)이 남은 회귀를 놓친다 — 첫 번만 실패시키고 다시 골라 인식까지 나가는지 본다.
 test("랩: 사진을 준비하다 예상 못 한 오류가 나면 일반 안내를 보이고 다시 고를 수 있다", async ({ page }) => {
   await page.addInitScript(() => {
-    HTMLCanvasElement.prototype.toDataURL = () => {
-      throw new Error("SecurityError: The operation is insecure.");
+    const orig = HTMLCanvasElement.prototype.toDataURL;
+    let thrown = false;
+    HTMLCanvasElement.prototype.toDataURL = function (
+      this: HTMLCanvasElement,
+      ...args: Parameters<typeof orig>
+    ) {
+      if (!thrown) {
+        thrown = true;
+        throw new Error("SecurityError: The operation is insecure.");
+      }
+      return orig.apply(this, args);
     };
   });
   let calls = 0;
@@ -1611,14 +1621,15 @@ test("랩: 사진을 준비하다 예상 못 한 오류가 나면 일반 안내�
     return route.fulfill({ json: { ok: true, fields: {}, remaining: 9 } });
   });
   await labLogin(page);
-  await page
-    .locator('input[type="file"]')
-    .setInputFiles({ name: "bag.png", mimeType: "image/png", buffer: PNG_1PX });
+  const input = page.locator('input[type="file"]');
+  await input.setInputFiles({ name: "bag.png", mimeType: "image/png", buffer: PNG_1PX });
   await expect(page.locator(".intake-status")).toHaveText(
     "사진을 준비하지 못했습니다 — 다른 사진으로 해 보세요.",
   );
   await expect(page.getByRole("button", { name: "사진으로 채우기" })).toBeEnabled();
   expect(calls).toBe(0);
+  await input.setInputFiles({ name: "bag2.png", mimeType: "image/png", buffer: PNG_1PX });
+  await expect.poll(() => calls).toBe(1);
 });
 
 test("랩: 같은 순간 두 번 붙여넣어도 사진 인식은 한 번만 나가고, 끝나면 다시 할 수 있다", async ({
