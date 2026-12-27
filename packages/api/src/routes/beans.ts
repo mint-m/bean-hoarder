@@ -80,7 +80,10 @@ export async function addBean(c: Context<AppEnv>): Promise<Response> {
     } catch (e) {
       // 같은 번호가 이미 있을 때만(발급과 INSERT 사이의 CSV 복원 등) 재채번한다. 발급이 번호를 영구히
       // 소비하므로, 다른 DB 오류까지 재시도하면 실패한 요청 하나가 번호를 셋씩 태운다.
-      if (!isUniqueViolation(e)) break;
+      // 그 밖의 오류(D1 일시 장애 등)는 삼키지 않고 전역 핸들러로 넘겨 구조화 로그를 남긴다 — 충돌이
+      // 없었는데 "채번 충돌"로 답하면 원인을 찾을 길이 없다. 원래 오류는 cause로만 싣는다: drizzle 오류의
+      // 문자열엔 질의문과 바인딩 값이 들어 있어, 그대로 던지면 전역 핸들러가 응답 본문에 내보낸다.
+      if (!isUniqueViolation(e)) throw new Error("원두를 저장하지 못했습니다", { cause: e });
     }
   }
   return json({ ok: false, error: "채번 충돌 반복 (재시도 요망)" }, 500);
