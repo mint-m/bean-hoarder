@@ -3640,6 +3640,7 @@ describe("#173 수렴 — 가능성 지적·test-gap 검증 묶음·라운드 �
 
 describe("#210 라운드 1 지적 — 건너뛴 라운드는 상한을 소진하지 않음, test-gap·바깥 파일 검증 묶음 분리", () => {
   const bot = (body) => ({ body, user: { login: "github-actions[bot]" } });
+  const GAP_LOW = { ...HIGH, severity: "low", category: "test-gap", description: "경계 테스트 없음" };
 
   it("소스 변경이 없어 건너뛴 라운드는 검토 커밋만 옮기고 라운드 수에는 세지 않는다", () => {
     const h = roundHistory([
@@ -3716,6 +3717,35 @@ describe("#210 라운드 1 지적 — 건너뛴 라운드는 상한을 소진하
     expect(gapPrompt).not.toContain("에서 한도가 깨진다");
     expect(refPrompt).toContain("outMarker");
     expect(refPrompt).not.toContain("guardsLimitEdge");
+  });
+
+  it("test-gap 검증은 이번 push에 바뀐 테스트를 앞 라운드에 바뀐 큰 테스트보다 먼저 싣는다", async () => {
+    const SRC = "packages/api/src/lib/limit.ts";
+    // 이름순으로도 앞에 오는 옛 테스트 — 정렬이 없으면 이것이 한도를 먼저 채운다
+    const OLD = "packages/api/test/a-old.test.ts";
+    const NEW = "packages/api/test/z-new.test.ts";
+    const diffOf = (f) => `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -1 +1,2 @@\n a\n+x\n`;
+    const gh = fakeGitHub({ headSha: SHA2, diff: diffOf(OLD) + diffOf(SRC) + diffOf(NEW) });
+    gh.reviews.push({ body: REVIEWED_TAG(SHA1) });
+    const repo = fakeRepo({
+      [SHA1]: {},
+      [SHA2]: {
+        [SRC]: "a\nx\n",
+        [OLD]: `a\noldMarker\n${"o".repeat(200_000)}`,
+        [NEW]: `a\nnewMarker\n${"n".repeat(200_000)}`,
+      },
+      delta: diffOf(SRC) + diffOf(NEW),
+    });
+    const gemini = fakeGemini({
+      review: [{ summary: "s", findings: [{ ...GAP_LOW, file: SRC, line: 2 }], verdict: "COMMENT" }],
+      verify: [{ checks: [{ index: 0, verdict: "REFUTED", reason: "z-new.test.ts 2행" }] }],
+    });
+    await harness({ gh, gemini, repo }).go({ EVENT_NAME: "pull_request", EVENT_ACTION: "synchronize" });
+
+    const verifies = gemini.prompts.filter((_, i) => gemini.calls[i] === "verify");
+    expect(verifies).toHaveLength(1);
+    expect(verifies[0]).toContain("newMarker");
+    expect(verifies[0]).not.toContain("oldMarker"); // 둘 다는 한도에 못 싣는다
   });
 
   it("status 설명은 차단 지적 수를 가능성 제외 기준으로 적는다", () => {
