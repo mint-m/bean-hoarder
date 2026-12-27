@@ -46,7 +46,8 @@ export function roastLevelValue(l: RoastLevel): string {
  * 적으면 "#84는 Medium Light인데 범위는 Light"처럼 둘이 어긋날 수 있다.
  */
 export function roastRange(l: RoastLevel): string {
-  const i = ROAST_LEVELS.indexOf(l);
+  const i = ROAST_LEVELS.findIndex((x) => x.agtron === l.agtron);
+  if (i < 0) return "";
   const lowest = (at: number): number | null => {
     const cur = ROAST_LEVELS[at];
     const darker = ROAST_LEVELS[at + 1];
@@ -57,20 +58,29 @@ export function roastRange(l: RoastLevel): string {
   return `${min ?? ""}~${brighterMin === null ? "" : brighterMin - 1}`;
 }
 
-// 예전 저장 형식 "#95 (Light)"·"#95 (라이트)" — 숫자가 6단계 대푯값이면 칩이 넣은 것이라 잰 값이 아니다
-const OLD_FORMAT = /^#?(\d{2,3})\s*\(.+\)$/;
-const AGTRON_TEXT = /~?\d{2,3}(?:\s*[-–~]\s*\d{2,3}|~)?/;
+// 예전 저장 형식 "#95 (Light)"·"#95 (라이트)". 숫자와 괄호 안 이름이 같은 단계일 때만 칩이 넣은 값이다 —
+// "#95 (실측)"·"#75 (whole) / #85 (ground)"처럼 직접 적은 값까지 여기 걸리면 저장할 때 숫자와 메모가 사라진다.
+const OLD_FORMAT = /^#?(\d{2,3})\s*\(([^()]+)\)$/;
+
+function isOldFormat(s: string): boolean {
+  const [, num, name = ""] = OLD_FORMAT.exec(s) ?? [];
+  const n = name.trim().toLowerCase();
+  return ROAST_LEVELS.some((l) => l.agtron === Number(num) && (n === l.en.toLowerCase() || n === l.ko));
+}
+
+const AGTRON_TEXT = /~?\d{2,3}(?:\s*[-–~]\s*#?\d{2,3}|~)?/g;
 
 /**
  * 직접 적은 숫자(또는 "88~92" 같은 범위) — 없으면 빈 문자열.
- * 예전 형식의 대푯값과, 화면·프롬프트의 표기를 옮겨 적은 그 단계의 범위("Light (85~107)")는 잰 값이 아니다.
+ * 예전 형식의 대푯값과, 화면·프롬프트의 표기를 옮겨 적은 그 단계의 범위("Light (85~107)", 구분자는 하이픈이나
+ * 공백이 섞여도)는 잰 값이 아니다.
  */
 function measuredAgtron(s: string): string {
-  const old = Number(OLD_FORMAT.exec(s)?.[1]);
-  if (ROAST_LEVELS.some((l) => l.agtron === old)) return "";
-  const text = AGTRON_TEXT.exec(s)?.[0] ?? "";
+  if (isOldFormat(s)) return "";
   const lv = parseRoastLevel(s);
-  return lv && text === roastRange(lv) ? "" : text;
+  const ownRange = lv ? roastRange(lv) : "";
+  const found = (s.match(AGTRON_TEXT) ?? []).map((t) => t.replace("#", ""));
+  return found.find((t) => t.replace(/\s*[-–~]\s*/, "~") !== ownRange) ?? "";
 }
 
 /**
@@ -86,12 +96,12 @@ export function canonicalRoast(v: string): string {
 }
 
 /**
- * 화면·라벨에 보일 이름과 애그트론. 못 알아본 값은 원문을 이름 자리에 그대로 둔다(뒤 괄호만 뗀다).
+ * 화면·라벨에 보일 이름과 애그트론. 못 알아본 값은 원문을 이름 자리에 그대로 둔다.
  */
 function roastParts(v: string): { name: string; measured: string; range: string } {
   const s = String(v ?? "").trim();
   const lv = parseRoastLevel(s);
-  if (!lv) return { name: s.replace(/\s*\(.*\)\s*$/, ""), measured: "", range: "" };
+  if (!lv) return { name: s, measured: "", range: "" };
   return { name: lv.en, measured: measuredAgtron(s), range: roastRange(lv) };
 }
 
@@ -101,10 +111,11 @@ export function roastAgtron(v: string): string {
   return measured || range ? `#${measured || range}` : "";
 }
 
-/** 좁은 자리(덱 카드·인쇄 라벨)의 표기 — "Light". 직접 적은 숫자가 있을 때만 "Light (#88)" */
+/** 좁은 자리(덱 카드·인쇄 라벨)의 표기 — "Light". 직접 적은 숫자가 있을 때만 "Light (#88)". 못 알아본 값은 끝 괄호를 뗀다. */
 export function roastShortText(v: string): string {
   const { name, measured } = roastParts(v);
-  return measured ? `${name} (#${measured})` : name;
+  if (measured) return `${name} (#${measured})`;
+  return name.replace(/\s*\([^()]*\)$/, "") || name;
 }
 
 /** 넉넉한 자리의 표기 — "Light (#85~107)", 직접 적은 숫자가 있으면 "Light (#88)" */

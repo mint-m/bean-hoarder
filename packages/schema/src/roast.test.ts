@@ -83,6 +83,10 @@ test("범위 안의 숫자는 전부 그 단계로 읽힌다", () => {
   }
 });
 
+test("범위는 단계 객체의 복사본으로도 찾는다", () => {
+  for (const l of ROAST_LEVELS) assert.equal(roastRange({ ...l }), roastRange(l));
+});
+
 // ── 표기 정규화 ────────────────────────────────────────────────
 // 예전 형식("#숫자 (이름)")으로 저장된 행은 편집으로 열 때 여기서 맞춰진다.
 
@@ -91,7 +95,11 @@ test("예전 형식과 이름의 여러 표기를 영문 이름으로 되돌린�
   assert.equal(canonicalRoast("#55 (Medium Dark)"), "Medium Dark");
   assert.equal(canonicalRoast("울트라라이트"), "Ultra Light");
   assert.equal(canonicalRoast("Full City"), "Dark");
-  assert.equal(canonicalRoast("Light(85~107)"), "Light"); // AI가 프롬프트 표기를 통째로 옮긴 경우
+  // AI나 사용자가 화면·프롬프트의 범위를 통째로 옮긴 경우 — 구분자가 달라도 잰 값이 아니다
+  for (const v of ["Light(85~107)", "Light (85-107)", "Light (85 ~ 107)", "Light (#85~#107)"]) {
+    assert.equal(canonicalRoast(v), "Light", v);
+    assert.equal(roastShortText(v), "Light", v);
+  }
 });
 
 test("이미 이름이면 그대로다", () => {
@@ -104,6 +112,14 @@ test("이미 이름이면 그대로다", () => {
 // 저장값까지 옮기면 사용자가 적어 넣은 수치가 소리 없이 사라진다.
 test("직접 적은 숫자는 손대지 않는다", () => {
   for (const v of ["#88", "#95", "70", "#88 (Light)", "Light (#88)", "", "맛있음"]) {
+    assert.equal(canonicalRoast(v), v);
+  }
+  // 대푯값과 같은 숫자여도 괄호 안이 단계 이름이 아니면 예전 형식이 아니다
+  for (const v of ["#95 (실측)", "#65 (ground)", "#75 (whole) / #85 (ground)", "#95 (Dark)"]) {
+    assert.equal(canonicalRoast(v), v);
+  }
+  // 범위로 적은 값 — "#108~#120"이 단계의 열린 범위 "108~"로 읽히면 안 된다
+  for (const v of ["#85~#95", "#108~#120", "#88-#92", "Light (85~107) 실측 #92"]) {
     assert.equal(canonicalRoast(v), v);
   }
 });
@@ -130,12 +146,18 @@ test("직접 적은 숫자는 범위 대신 그대로 보인다", () => {
     assert.equal(roastShortText(v), "Light (#88)");
   }
   assert.equal(roastFullText("#95"), "Light (#95)");
+  assert.equal(roastFullText("#95 (실측)"), "Light (#95)");
   assert.equal(roastFullText("#88-92"), "Light (#88-92)");
+  assert.equal(roastFullText("#85~#95"), "Light (#85~95)");
+  assert.equal(roastFullText("#108~#120"), "Ultra Light (#108~120)");
+  assert.equal(roastFullText("Light (85~107) 실측 #92"), "Light (#92)");
 });
 
 test("못 알아본 값은 원문을 그대로, 빈 값은 빈 채로 둔다", () => {
-  assert.equal(roastFullText("맛있음"), "맛있음");
-  assert.equal(roastShortText("맛있음 (메모)"), "맛있음");
+  assert.equal(roastFullText("맛있음 (메모)"), "맛있음 (메모)");
+  assert.equal(roastShortText("맛있음 (메모)"), "맛있음"); // 좁은 자리만 끝 괄호를 뗀다
+  assert.equal(roastShortText("약배전 (홀빈) / 중배전 (분쇄)"), "약배전 (홀빈) / 중배전");
+  for (const text of [roastShortText, roastFullText]) assert.equal(text("(약배전)"), "(약배전)");
   assert.equal(roastAgtron("맛있음"), "");
   assert.equal(roastFullText(""), "");
   assert.equal(roastShortText(""), "");

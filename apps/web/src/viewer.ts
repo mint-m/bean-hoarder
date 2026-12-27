@@ -3,7 +3,7 @@
 // 이 페이지는 파일이 아닌 경로(/{KEY})로도 열린다 — Pages가 매치 없는 경로에 index.html을 주고,
 // 여기서 location.pathname을 읽어 KEY를 뽑는다. 그 계약은 e2e/routing.spec.ts가 지킨다.
 import { buildHeadline, type HeadlineRow, headlineUsedFields } from "@bnhd/schema/headline";
-import { parseRoastLevel, roastAgtron, roastShortText } from "@bnhd/schema/roast";
+import { parseRoastLevel, roastAgtron } from "@bnhd/schema/roast";
 import { loadSession } from "@bnhd/session";
 import { flavorGradient, originSignature } from "./lib/coffee-color";
 import { daysSince, el, escapeHtml, safeHttpUrl } from "./lib/dom";
@@ -256,7 +256,7 @@ function render(row: HeadlineRow, isPreview: boolean): void {
   // 로스팅은 레벨 이름이 앞선다 — 카드를 읽는 사람이 알고 싶은 것은 "얼마나 볶았나"다. 색 견본이 그 축을
   // 한눈에 말하고, 애그트론은 괄호로 덧붙인다(#216). 못 알아본 값은 원문 그대로 둔다.
   const roast = parseRoastLevel(g("AGTRON"));
-  const roastText = roast ? roast.en : roastShortText(g("AGTRON"));
+  const roastText = roast ? roast.en : g("AGTRON");
   el("f-roastpt-box").classList.toggle("hidden", !roastText);
   if (roastText) {
     const dd = el("f-roastpt");
