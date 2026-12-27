@@ -1,5 +1,6 @@
 // "베이직" 스타일 라벨 배치 — 로스터리·헤드라인·스펙·실선·하단 칸·우하단 QR.
 import { buildHeadlineParts, displayValue, headlineUsedFields, stripParen } from "@bnhd/schema/headline";
+import { roastShortText } from "@bnhd/schema/roast";
 import qrcode from "qrcode-generator";
 import { MONO, SANS, SERIF } from "./fonts.js";
 import { BASE_URL, dotPitch, qrDotsFor } from "./qr.js";
@@ -188,7 +189,7 @@ export function buildBasicLabelSVG(row, design, logoDataUrl, opts = {}) {
   const specPoolKeys = new Set(SPEC_POOL.map(([k]) => k));
   const labelOf = (k) => (SPEC_POOL.find(([key]) => key === k) || [k, k])[1];
   const specVal = (f) => {
-    if (f === "AGTRON") return g(f).split(/\s+/)[0];
+    if (f === "AGTRON") return roastShortText(g(f));
     if (f === "PROCESS" || f === "VARIETY") return displayValue(g(f));
     return g(f);
   };

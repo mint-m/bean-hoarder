@@ -182,6 +182,23 @@ test("스펙: 블렌드만 괄호 설명을 떼고 인쇄한다 (같은 카드�
   assert.ok(svg.includes("블렌드"), "값 자체는 남는다");
 });
 
+test("로스팅 레벨은 애그트론 숫자가 아니라 이름으로 찍는다(#216)", () => {
+  for (const style of ["basic", "band"]) {
+    const d = designFor("50x60", style);
+    d.specFields = ["AGTRON"];
+    const print = (AGTRON) => buildLabelSVG({ ...ROW, AGTRON }, d).svg;
+    // 라벨은 자리가 좁아 범위를 붙이지 않는다. 예전 형식("#75 (…)")도 이름으로 나온다.
+    for (const v of ["Medium Light", "#75 (미디움라이트)"]) {
+      const svg = print(v);
+      assert.ok(svg.includes("Medium Light"), `${style}: ${v}`);
+      assert.ok(!svg.includes("#75") && !svg.includes("70~84"), `${style}: ${v}`);
+    }
+    assert.ok(print("#88").includes("Light (#88)"), `${style}: 직접 적은 숫자는 함께 찍는다`);
+  }
+  const { svg } = buildLabelSVG(ROW, { ...designFor("50x60"), specFields: ["AGTRON"] });
+  assert.ok(svg.includes(">ROAST<") && !svg.includes(">AGTRON<"), "항목 이름도 ROAST");
+});
+
 test("스펙 항목이 너무 많아 세로 공간을 넘치면 우선순위 낮은(나중 선택) 항목부터 자동으로 줄인다", () => {
   const d = designFor("50x30");
   d.specFields = ["NET_WEIGHT", "AGTRON", "PROCESS", "VARIETY", "ALTITUDE", "HARVEST"];
@@ -440,15 +457,15 @@ test("203dpi 기본 경로: 기본값과 dpi:203 명시가 바이트 단위로 �
     "50x30": "15e8d6f2432e15c2",
     "50x60": "9129aa2f0cba7309",
   };
-  // 전체 SVG 해시 — 라벨 리디자인(주/부 헤드라인·하단 칸 ROASTED·PACKED·NET·실선)으로 다시 뽑았다.
-  // 글자 배치를 일부러 바꿀 때만 갱신한다.
+  // 전체 SVG 해시 — 라벨 리디자인(주/부 헤드라인·하단 칸 ROASTED·PACKED·NET·실선)으로 다시 뽑았고,
+  // 로스팅 레벨을 이름으로 찍으며(#216) 한 번 더 뽑았다. 글자 배치를 일부러 바꿀 때만 갱신한다.
   const expected = {
-    "40x20 mono": "c106fbdcdb72a647",
-    "40x20 color": "68431625288c3532",
-    "50x30 mono": "cc85ba0ed0cd07a4",
-    "50x30 color": "426606136f9d1c10",
-    "50x60 mono": "065b04801ef38eac",
-    "50x60 color": "3e63fbb044dada54",
+    "40x20 mono": "8466261747733216",
+    "40x20 color": "31bb2a9eb0f964af",
+    "50x30 mono": "32fb9bdd9d7b96fe",
+    "50x30 color": "0578620854c595da",
+    "50x60 mono": "9d2a20fba5bf46ea",
+    "50x60 color": "de96861d7d6ad308",
   };
   const qrOf = (svg) =>
     [...svg.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="\3" fill="#000"\/>/g)]

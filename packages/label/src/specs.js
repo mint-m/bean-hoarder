@@ -12,7 +12,7 @@ export const SPEC_POOL = [
   ["NET_WEIGHT", "NET", "용량"],
   ["PROCESS", "PROCESS", "가공"],
   ["VARIETY", "VARIETY", "품종"],
-  ["AGTRON", "AGTRON", "로스팅 레벨"],
+  ["AGTRON", "ROAST", "로스팅 레벨"],
   ["ALTITUDE", "ALTITUDE", "고도"],
   ["HARVEST", "HARVEST", "수확시기"],
 ];

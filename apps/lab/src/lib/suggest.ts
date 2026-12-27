@@ -22,7 +22,7 @@ const PREV_YY = String(Number(YY) - 1).padStart(2, "0");
  */
 export const CHIP_LIMIT = 4;
 
-/** 문자열이면 값=표시, 객체면 표시와 값을 따로 (날짜의 "오늘 → 2026-08-17", 로스팅 레벨 등) */
+/** 문자열이면 값=표시, 객체면 표시와 값을 따로 (날짜의 "오늘 → 2026-08-17" 등) */
 export type ChipOption = string | { label: string; value: string };
 export const optionValue = (o: ChipOption): string => (typeof o === "string" ? o : o.value);
 export const optionLabel = (o: ChipOption): string => (typeof o === "string" ? o : o.label);
@@ -102,13 +102,10 @@ export const VARIETY_OPTIONS: readonly ChipOption[] = [
 ];
 
 /**
- * 로스팅 레벨 추천 — 칩에는 레벨 이름만 보이고, 들어가는 값은 예전 그대로 "#120 (울트라라이트)"다.
+ * 로스팅 레벨 추천 — 칩에 보이는 이름이 곧 들어가는 값이다(#216).
  * 6단계의 단일 소스는 @bnhd/schema/roast (프롬프트·라벨·조회 카드가 함께 쓴다).
  */
-export const ROASTPOINT_OPTIONS: readonly ChipOption[] = ROAST_LEVELS.map((l) => ({
-  label: l.en,
-  value: roastLevelValue(l),
-}));
+export const ROASTPOINT_OPTIONS: readonly ChipOption[] = ROAST_LEVELS.map(roastLevelValue);
 
 export const HARVEST_OPTIONS = [`${PREV_YY}/${YY}`, YY, PREV_YY];
 
