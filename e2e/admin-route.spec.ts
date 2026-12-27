@@ -96,3 +96,19 @@ test("랩 #admin: 관리자가 아니면 주소를 지우고 등록 화면을 �
   await expect(page).toHaveURL(/\/lab\/$/);
   await expect(page.getByRole("button", { name: "관리" })).toHaveCount(0);
 });
+
+test("랩 #admin: 로그아웃하면 주소의 #admin을 지운다", async ({ page }) => {
+  await loginAsTest(page, "/lab/#admin");
+  await expect(page.getByRole("heading", { name: /관리 잠금/ })).toBeVisible();
+  await page.getByRole("button", { name: "로그아웃" }).click();
+  await expect(page.getByRole("button", { name: "이 브라우저에 로그인" })).toBeVisible();
+  await expect(page).toHaveURL(/\/lab\/$/);
+
+  // replaceState는 hashchange를 일으키지 않는다 — 화면 상태까지 풀렸는지 같은 탭에서 다시 로그인해 본다
+  await page.getByPlaceholder("ABCD").fill("TEST");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await expect(page.getByRole("button", { name: "관리" })).toBeVisible(); // /api/me가 관리자라고 답한 뒤에도
+  await expect(page.getByRole("button", { name: /직접 입력으로 시작하기/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /관리 잠금/ })).toHaveCount(0);
+});
