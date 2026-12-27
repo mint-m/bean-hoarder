@@ -231,9 +231,11 @@ function normalizeHarvestMonths(s) {
 // 다음 줄의 날짜도 받지만, 맨 "로스팅"·"roast"는 같은 줄만 본다 — 로스터리 이름 끝의 "로스팅"이 다음 줄의
 // 다른 날짜를 먹지 않게.
 // 단서 안의 띄어쓰기는 같은 줄만 받는다 — "…로스팅\n날짜: …"·"…Roast\nDate: …"가 한 단서가 되지 않게.
+// 같은 줄 띄어쓰기(HSP)에는 웹 복사에 흔한 NBSP(U+00A0)·전각 공백(U+3000)도 넣는다.
 // 단서와 날짜 사이의 줄바꿈은 아래 ROAST_RE의 구분자가 날짜 단서에만 허용한다.
-const ROAST_CUE_DATE = String.raw`(?:로스팅[ \t]*(?:일자|일|날짜|날)|볶은[ \t]*날(?:짜)?|(?<![a-z])roast(?:ed|ing)?[ \t]*(?:date|day)(?![a-z])|(?<![a-z])roasted(?![a-z])(?:[ \t]+on)?)`;
-const ROAST_CUE_BARE = String.raw`(?:로스팅|(?<![a-z])roast(?:ing)?(?![a-z])(?:[ \t]+on)?)`;
+const HSP = String.raw`[ \t\u00a0\u3000]`;
+const ROAST_CUE_DATE = `(?:로스팅${HSP}*(?:일자|일|날짜|날)|볶은${HSP}*날(?:짜)?|(?<![a-z])roast(?:ed|ing)?${HSP}*(?:date|day)(?![a-z])|(?<![a-z])roasted(?![a-z])(?:${HSP}+on)?)`;
+const ROAST_CUE_BARE = `(?:로스팅|(?<![a-z])roast(?:ing)?(?![a-z])(?:${HSP}+on)?)`;
 const ROAST_DATE_FORMS = [
   // 2026년 12월 3일
   [String.raw`(20\d{2})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일?`, (m) => [m[0], m[1], m[2]]],
@@ -251,10 +253,12 @@ const ROAST_DATE_FORMS = [
   ],
 ];
 const ROAST_RE = new RegExp(
-  `(?:${ROAST_CUE_DATE}[\\s:：\\-–—(]*|${ROAST_CUE_BARE}[ \\t:：\\-–—(]*)(?:${ROAST_DATE_FORMS.map(([src]) => `(?:${src})`).join("|")})\\)?`,
+  `(?:${ROAST_CUE_DATE}[\\s:：\\-–—(]*|${ROAST_CUE_BARE}(?:${HSP}|[:：\\-–—(])*)(?:${ROAST_DATE_FORMS.map(([src]) => `(?:${src})`).join("|")})(?:${HSP}*\\))?`,
   "gi",
 );
 const GROUP_COUNTS = ROAST_DATE_FORMS.map(([src]) => new RegExp(`${src}|`).exec("").length - 1);
+const OPEN_PAREN_END = new RegExp(`\\(${HSP}*$`);
+const CLOSE_PAREN_END = new RegExp(`${HSP}*\\)$`);
 
 /** 실제 달력에 있는 날짜면 yy.mm.dd, 아니면 null(2026.02.30·2026.04.31 등) */
 function calendarDot(y, mo, d) {
@@ -288,13 +292,14 @@ function extractRoastDate(text) {
     if (!dot) continue;
     value ??= dot;
     // 괄호는 짝을 이룰 때만 함께 지운다 — "(로스팅일: 2026.12.15)"처럼 단서 바로 앞의 '('와 짝이면 둘 다
-    // 지워 빈 "( )"가 값에 남지 않게 하고, "(에티오피아, 로스팅일 2026.12.15)"처럼 바깥 괄호면 ')'를 남긴다
+    // 지워 빈 "( )"가 값에 남지 않게 하고, "(에티오피아, 로스팅일 2026.12.15)"처럼 바깥 괄호면 ')'를 남긴다.
+    // ')' 앞의 같은 줄 공백은 ')'와 한 몸으로 다룬다 — 짝이면 함께 지우고, 바깥 괄호면 함께 남긴다.
     let start = hit.index;
     let cut = hit[0];
     if (cut.endsWith(")") && !cut.includes("(")) {
-      const open = /\([ \t]*$/.exec(text.slice(pos, start));
+      const open = OPEN_PAREN_END.exec(text.slice(pos, start));
       if (open) start -= open[0].length;
-      else cut = cut.slice(0, -1);
+      else cut = cut.replace(CLOSE_PAREN_END, "");
     }
     rest += `${text.slice(pos, start)}${cut.includes("\n") ? "\n" : " "}`;
     pos = hit.index + cut.length;

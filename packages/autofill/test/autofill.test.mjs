@@ -442,3 +442,37 @@ test("괄호째 적힌 로스팅일을 떼어 내도 빈 괄호가 값에 남지
   assert.equal(outer.ROAST_DATE, "26.12.15");
   assert.match(outer.MEMO, /^\(에티오피아,\s+\)$/);
 });
+
+// #212 리뷰 라운드 3
+test("단서 안·뒤의 NBSP·전각 공백도 같은 줄 띄어쓰기로 받는다", () => {
+  for (const text of [
+    "Roast\u00a0Date: 2026-12-15",
+    "Roasted\u00a0on 2026-12-15",
+    "로스팅\u00a0날짜: 2026.12.15",
+    "로스팅\u3000일자: 2026.12.15",
+    "볶은\u00a0날 2026.12.15",
+    "로스팅\u00a02026.12.15",
+    "Roast\u3000on 2026-12-15",
+  ]) {
+    const out = parseBeanText(text);
+    assert.equal(out.ROAST_DATE, "26.12.15", JSON.stringify(text));
+    assert.equal(out.HARVEST, undefined, JSON.stringify(text));
+  }
+});
+
+test("NBSP가 있어도 줄바꿈이 끼면 한 단서가 아니다", () => {
+  const en = parseBeanText("Roastery: Acme Roast\u00a0\nDate: 2026-12-15");
+  assert.equal(en.ROAST_DATE, undefined);
+  const ko = parseBeanText("로스터리: 프릳츠 로스팅\u3000\n2025/2026 수확");
+  assert.equal(ko.ROAST_DATE, undefined);
+  assert.equal(ko.HARVEST, "25/26");
+});
+
+test("닫는 괄호 앞 공백도 짝 괄호와 함께 지운다", () => {
+  assert.equal(parseBeanText("산지: 에티오피아 ( 로스팅일: 2026.12.15 )").ORIGIN, "ETHIOPIA");
+  assert.equal(parseBeanText("품종: Gesha ( 로스팅일: 2026.12.15\u00a0)").VARIETY, "Gesha");
+  // 바깥 괄호면 ')'는 남는다
+  const outer = parseBeanText("메모: (에티오피아, 로스팅일 2026.12.15 )");
+  assert.equal(outer.ROAST_DATE, "26.12.15");
+  assert.match(outer.MEMO, /^\(에티오피아,\s+\)$/);
+});
