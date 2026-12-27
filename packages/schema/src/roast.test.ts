@@ -95,11 +95,41 @@ test("예전 형식과 이름의 여러 표기를 영문 이름으로 되돌린�
   assert.equal(canonicalRoast("#55 (Medium Dark)"), "Medium Dark");
   assert.equal(canonicalRoast("울트라라이트"), "Ultra Light");
   assert.equal(canonicalRoast("Full City"), "Dark");
-  // AI나 사용자가 화면·프롬프트의 범위를 통째로 옮긴 경우 — 구분자가 달라도 잰 값이 아니다
-  for (const v of ["Light(85~107)", "Light (85-107)", "Light (85 ~ 107)", "Light (#85~#107)"]) {
-    assert.equal(canonicalRoast(v), "Light", v);
-    assert.equal(roastShortText(v), "Light", v);
+});
+
+// 양 끝 단계의 열린 범위("108~"·"~49")까지 여섯 단계를 모두 본다.
+test("이름과 함께 옮겨 적은 단계 범위는 표기가 달라도 잰 값이 아니다", () => {
+  for (const l of ROAST_LEVELS) {
+    const [min = "", max = ""] = roastRange(l).split("~");
+    const [a, b] = [min && `#${min}`, max && `#${max}`];
+    for (const range of [
+      `${min}~${max}`,
+      `#${min}~${max}`,
+      `${min}-${max}`,
+      `${min} ~ ${max}`,
+      `${a}~${b}`,
+    ]) {
+      for (const v of [`${l.en} (${range})`, `${l.en}(${range})`, `${l.ko} (${range})`]) {
+        assert.equal(canonicalRoast(v), l.en, v);
+        assert.equal(roastShortText(v), l.en, v);
+      }
+    }
   }
+});
+
+test("이름 없이 적은 범위는 단계 범위와 같아도 직접 적은 값이다", () => {
+  for (const l of ROAST_LEVELS) {
+    const range = roastRange(l);
+    for (const v of [range, `#${range}`, `#${range} (실측)`, `#${range} (${l.en})`]) {
+      assert.equal(canonicalRoast(v), v);
+      assert.equal(roastShortText(v), `${l.en} (#${range})`, v);
+    }
+  }
+  for (const v of ["#60-69", "#60-69 (실측)", "#60-69 (Dark)", "#70~#84 (whole~ground)", "~#45"]) {
+    assert.equal(canonicalRoast(v), v);
+  }
+  assert.equal(roastShortText("#60-69 (실측)"), "Medium (#60-69)");
+  assert.equal(roastFullText("~#45"), "Dark (#~45)");
 });
 
 test("이미 이름이면 그대로다", () => {
@@ -119,7 +149,7 @@ test("직접 적은 숫자는 손대지 않는다", () => {
     assert.equal(canonicalRoast(v), v);
   }
   // 범위로 적은 값 — "#108~#120"이 단계의 열린 범위 "108~"로 읽히면 안 된다
-  for (const v of ["#85~#95", "#108~#120", "#88-#92", "Light (85~107) 실측 #92"]) {
+  for (const v of ["#85~#95", "#108~#120", "#88-#92", "Light (85~107) 실측 #92", "Light (85~107) 메모"]) {
     assert.equal(canonicalRoast(v), v);
   }
 });

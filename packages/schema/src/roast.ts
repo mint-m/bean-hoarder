@@ -58,40 +58,51 @@ export function roastRange(l: RoastLevel): string {
   return `${min ?? ""}~${brighterMin === null ? "" : brighterMin - 1}`;
 }
 
-// 예전 저장 형식 "#95 (Light)"·"#95 (라이트)". 숫자와 괄호 안 이름이 같은 단계일 때만 칩이 넣은 값이다 —
-// "#95 (실측)"·"#75 (whole) / #85 (ground)"처럼 직접 적은 값까지 여기 걸리면 저장할 때 숫자와 메모가 사라진다.
-const OLD_FORMAT = /^#?(\d{2,3})\s*\(([^()]+)\)$/;
+// ── 직접 적은 숫자와 앱이 만든 숫자를 가른다 ──
+// 숫자가 든 값은 사용자가 적은 것으로 보고 그대로 두는 것이 기본이다. 예외는 앱이 만든 두 표기뿐이고, 둘 다
+// 숫자와 이름이 같은 단계를 가리킬 때만 인정한다 — "#95 (실측)"·"#60-69 (실측)"까지 예외로 보면 저장할 때
+// 숫자와 메모가 소리 없이 사라진다.
 
-function isOldFormat(s: string): boolean {
-  const [, num, name = ""] = OLD_FORMAT.exec(s) ?? [];
+/** 단계 이름과 정확히 같을 때만 — parseRoastLevel처럼 비슷한 표현을 붙여 주지 않는다. */
+function levelByName(name: string): RoastLevel | undefined {
   const n = name.trim().toLowerCase();
-  return ROAST_LEVELS.some((l) => l.agtron === Number(num) && (n === l.en.toLowerCase() || n === l.ko));
+  return ROAST_LEVELS.find((l) => n === l.en.toLowerCase() || n === l.ko);
 }
 
-const AGTRON_TEXT = /~?\d{2,3}(?:\s*[-–~]\s*#?\d{2,3}|~)?/g;
+/** 예외 1 — 예전 저장 형식 "#95 (Light)"·"#95 (라이트)" */
+function isOldFormat(s: string): boolean {
+  const m = /^#?(\d{2,3})\s*\(([^()]+)\)$/.exec(s);
+  return !!m && levelByName(m[2] ?? "")?.agtron === Number(m[1]);
+}
 
 /**
- * 직접 적은 숫자(또는 "88~92" 같은 범위) — 없으면 빈 문자열.
- * 예전 형식의 대푯값과, 화면·프롬프트의 표기를 옮겨 적은 그 단계의 범위("Light (85~107)", 구분자는 하이픈이나
- * 공백이 섞여도)는 잰 값이 아니다.
+ * 예외 2 — 화면·프롬프트의 표기를 옮겨 적은 "Light (#85~107)". 앞에 붙은 그 부분을 뗀 나머지를 돌려준다.
+ * 구분자·공백·#은 달라도 된다("Dark (~ 49)"). 이름 없이 범위만 있으면 직접 적은 값이라 떼지 않는다.
  */
+function withoutCopiedRange(s: string): string {
+  const m = /^([^()\d]+)\(([^()]+)\)/.exec(s);
+  const lv = levelByName(m?.[1] ?? "");
+  const range = (m?.[2] ?? "").replace(/[\s#]/g, "").replace(/[-–]/, "~");
+  return m && lv && range === roastRange(lv) ? s.slice(m[0].length).trim() : s;
+}
+
+/** 직접 적은 숫자나 범위("88" · "88~92" · "~45") — 없으면 빈 문자열. */
 function measuredAgtron(s: string): string {
   if (isOldFormat(s)) return "";
-  const lv = parseRoastLevel(s);
-  const ownRange = lv ? roastRange(lv) : "";
-  const found = (s.match(AGTRON_TEXT) ?? []).map((t) => t.replace("#", ""));
-  return found.find((t) => t.replace(/\s*[-–~]\s*/, "~") !== ownRange) ?? "";
+  const m = /(?:~\s*#?)?\d{2,3}(?:\s*[-–~]\s*#?\d{2,3}|\s*~)?/.exec(withoutCopiedRange(s));
+  return (m?.[0] ?? "").replace(/[\s#]/g, "");
 }
 
 /**
- * 저장된 값을 지금의 표기로 되돌린다 — 예전 형식과 이름의 여러 표기를 "Light" 하나로.
+ * 저장된 값을 지금의 표기로 되돌린다 — 앱이 만든 두 표기와 이름의 여러 표현을 "Light" 하나로.
  *
- * 사용자가 적어 넣은 숫자("#88"·"#95")는 손대지 않는다. parseRoastLevel이 단계로 붙여 주지만 그건
- * 색과 이름을 고르기 위한 근사이고, 저장값까지 옮기면 적어 넣은 수치가 소리 없이 사라진다.
+ * 그 밖에 숫자가 든 값("#88"·"#95")은 손대지 않는다. parseRoastLevel이 단계로 붙여 주지만 그건 색과
+ * 이름을 고르기 위한 근사이고, 저장값까지 옮기면 적어 넣은 수치가 소리 없이 사라진다.
  */
 export function canonicalRoast(v: string): string {
   const s = String(v ?? "").trim();
-  const lv = measuredAgtron(s) ? null : parseRoastLevel(s);
+  const ours = isOldFormat(s) || !withoutCopiedRange(s);
+  const lv = ours || !/\d/.test(s) ? parseRoastLevel(s) : null;
   return lv ? roastLevelValue(lv) : s;
 }
 
