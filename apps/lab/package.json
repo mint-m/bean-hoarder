@@ -16,7 +16,7 @@
     "@fontsource/ibm-plex-mono": "5.3.2",
     "@fontsource/ibm-plex-sans-condensed": "5.3.1",
     "@fontsource/ibm-plex-serif": "5.3.1",
-    "@mmote/niimbluelib": "0.50.0",
+    "@mmote/niimbluelib": "0.50.1",
     "qrcode-generator": "^2.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
