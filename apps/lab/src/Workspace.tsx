@@ -757,7 +757,8 @@ export default function Workspace({
   // biome-ignore lint/correctness/useExhaustiveDependencies: isDirty는 ref만 읽는다 — 한 번만 건다
   useEffect(() => {
     const onLeave = (e: BeforeUnloadEvent) => {
-      if (isDirty()) e.preventDefault();
+      // 인테이크 중이면 보관할 폼이 없다 — 링크만 채워진 상태로 경고하지 않는다(언마운트 보관과 같은 기준)
+      if (startedRef.current && isDirty()) e.preventDefault();
     };
     window.addEventListener("beforeunload", onLeave);
     return () => window.removeEventListener("beforeunload", onLeave);
