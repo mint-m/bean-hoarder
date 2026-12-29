@@ -74,6 +74,8 @@ function openSheet(key: string): void {
   // 덱 안에서 뒤로 미는 정리 기능이라 "보관"이라 부른다 — QR 카드는 계속 공개다(#203)
   const archiveLabel = archiveBtn?.querySelector(".sheet-label");
   if (archiveLabel) archiveLabel.textContent = bean.ARCHIVED ? "보관 해제" : "보관";
+  // "보관해도 공개" 안내는 보관할 때만 — 보관 해제 버튼 밑에 붙으면 거꾸로 읽힌다
+  archiveBtn?.querySelector(".sheet-sub")?.classList.toggle("hidden", Boolean(bean.ARCHIVED));
   sheetBackdrop.classList.add("open");
 }
 

@@ -12,7 +12,7 @@ Cloudflare Pages + Functions + D1 하나로 동작하며 **총 운영 비용 0�
 |---|---|
 | 조회 (QR 스캔 대상) | **[bnhd.pages.dev](https://bnhd.pages.dev)** — 인증 없음 |
 | 랩 (등록·라벨 인쇄) | **[bnhd.pages.dev/lab](https://bnhd.pages.dev/lab)** — 가입/로그인 필요 |
-| 덱 (내 원두 보기·관리) | **[bnhd.pages.dev/deck](https://bnhd.pages.dev/deck)** — 로그인 필요 |
+| 덱 (내 원두 보기·정리) | **[bnhd.pages.dev/deck](https://bnhd.pages.dev/deck)** — 로그인 필요 |
 | 데모 (로그인 없이 둘러보기) | **[bnhd.pages.dev/demo](https://bnhd.pages.dev/demo)** — 정적 페이지 |
 | 문서 한 장 (사람용 — 아래 문서 넷을 렌더한 생성물) | [HOW_IT_WORKS.html](HOW_IT_WORKS.html) |
 | 디자인 시스템 · 저장소 구조 · 작업 원칙 | [DESIGN.md](DESIGN.md) · [STRUCTURE.md](STRUCTURE.md) · [CLAUDE.md](CLAUDE.md) |

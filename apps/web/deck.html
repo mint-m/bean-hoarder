@@ -33,7 +33,7 @@
   .status { text-align: center; padding: 48px 20px; color: var(--sub); font-size: 14px;
     background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); }
 
-  /* ── 카드 탭 시 상세 이동 전 확인 메뉴 (인쇄·상세보기·수정·숨기기·삭제) ── */
+  /* ── 카드 탭 시 상세 이동 전 확인 메뉴 (인쇄·상세보기·수정·보관·삭제) ── */
   .sheet-backdrop {
     position: fixed; inset: 0; background: var(--scrim);
     opacity: 0; pointer-events: none; transition: opacity var(--t); z-index: 100;
@@ -78,7 +78,7 @@
   <a class="btn" href="/lab">랩 열기 →</a>
 </header>
 <main>
-  <input type="search" id="filter" placeholder="검색 — 산지, 로스터리, 키, 노트…" autocomplete="off" class="hidden">
+  <input type="search" id="filter" placeholder="검색 — 산지, 로스터리, KEY, 노트…" autocomplete="off" class="hidden">
   <label id="note-toggle-row" class="note-toggle hidden">
     <input type="checkbox" id="note-toggle" checked> 카드에 노트 표시
   </label>
@@ -93,7 +93,7 @@
     <button type="button" class="sheet-btn" data-act="print">라벨 인쇄 →</button>
     <button type="button" class="sheet-btn" data-act="detail">상세보기 →</button>
     <button type="button" class="sheet-btn" data-act="edit">정보 수정 →</button>
-    <button type="button" class="sheet-btn" data-act="archive"><span class="sheet-label">보관</span><span class="sheet-sub" aria-hidden="true">보관해도 QR 카드는 계속 공개돼요</span></button>
+    <button type="button" class="sheet-btn" data-act="archive"><span class="sheet-label">보관</span> <span class="sheet-sub" aria-hidden="true">보관해도 QR 카드는 계속 공개돼요</span></button>
     <button type="button" class="sheet-btn danger" data-act="delete">삭제</button>
     <button type="button" class="sheet-btn cancel" data-act="cancel">취소</button>
   </div>
