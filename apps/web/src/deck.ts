@@ -60,7 +60,7 @@ function renderDeck(beans: HeadlineRow[]): void {
   disposeCardFocus = enableCardFocus(deck);
 }
 
-// ── 카드 메뉴(⋯): 라벨 인쇄 · 상세보기 · 정보 수정 · 숨기기(보관) · 삭제 ──
+// ── 카드 메뉴(⋯): 라벨 인쇄 · 상세보기 · 정보 수정 · 보관 · 삭제 ──
 const sheetBackdrop = el("sheet-backdrop");
 const sheetTitle = el("sheet-title");
 let sheetKey: string | null = null;
@@ -71,7 +71,14 @@ function openSheet(key: string): void {
   sheetKey = key;
   sheetTitle.innerHTML = `<b>${escapeHtml(buildHeadline(bean) || key)}</b> · ${escapeHtml(key)}`;
   const archiveBtn = sheetBackdrop.querySelector('[data-act="archive"]');
-  if (archiveBtn) archiveBtn.textContent = bean.ARCHIVED ? "숨기기 해제" : "숨기기";
+  // 덱 안에서 뒤로 미는 정리 기능이라 "보관"이라 부른다 — QR 카드는 계속 공개다(#203)
+  const archiveLabel = archiveBtn?.querySelector(".sheet-label");
+  if (archiveLabel) archiveLabel.textContent = bean.ARCHIVED ? "보관 해제" : "보관";
+  // "보관해도 공개" 안내는 보관할 때만 — 보관 해제 버튼 밑에 붙으면 거꾸로 읽힌다
+  // 버튼 이름은 라벨만, 안내는 설명으로 읽힌다 — 숨길 땐 설명 연결도 함께 끊는다
+  archiveBtn?.querySelector(".sheet-sub")?.classList.toggle("hidden", Boolean(bean.ARCHIVED));
+  if (bean.ARCHIVED) archiveBtn?.removeAttribute("aria-describedby");
+  else archiveBtn?.setAttribute("aria-describedby", "sheet-archive-sub");
   sheetBackdrop.classList.add("open");
 }
 
@@ -112,7 +119,7 @@ function cardMenu(key: string): HTMLElement | null {
   return el("deck").querySelector<HTMLElement>(`.wcard[data-key="${CSS.escape(key)}"] .wcard-menu`);
 }
 
-/** 숨기기 토글 — 성공하면 true */
+/** 보관 토글 — 성공하면 true */
 async function toggleArchive(key: string): Promise<boolean> {
   const bean = allBeans.find((b) => b.KEY === key);
   if (!bean) return false;
@@ -142,10 +149,10 @@ async function deleteBeanFromDeck(key: string): Promise<void> {
     body:
       "삭제하면 되돌릴 수 없고, 인쇄된 라벨의 QR은 더 이상 조회되지 않습니다." +
       (offerArchive
-        ? "\n라벨을 이미 인쇄했다면 숨기기를 권합니다 — 카드만 덱 맨 아래로 접히고 QR 조회는 그대로입니다."
+        ? "\n라벨을 이미 인쇄했다면 보관을 권합니다 — 카드만 덱 맨 아래로 접히고 QR 조회는 그대로입니다."
         : ""),
     actions: [
-      ...(offerArchive ? [{ id: "archive", label: "숨기기", kind: "primary" as const }] : []),
+      ...(offerArchive ? [{ id: "archive", label: "보관", kind: "primary" as const }] : []),
       { id: "delete", label: "삭제", kind: "danger" },
     ],
     focus: "cancel", // 되돌릴 수 없는 동작 앞이라 엔터 한 번에 지워지지 않게

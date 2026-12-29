@@ -365,7 +365,7 @@ async function main(): Promise<void> {
   }
   if (!KEY_RE.test(code)) {
     show(
-      `올바른 코드 형식이 아닙니다.<br><span class="code">${escapeHtml(code)}</span><br><br><a href="/">처음으로 ←</a>`,
+      `올바른 원두 KEY 형식이 아닙니다.<br><span class="code">${escapeHtml(code)}</span><br><br><a href="/">처음으로 ←</a>`,
     );
     return;
   }
@@ -376,7 +376,7 @@ async function main(): Promise<void> {
     const bean = (demoBeans as HeadlineRow[]).find((b) => String(b.KEY) === code);
     if (!bean) {
       show(
-        `데모에 없는 코드입니다.<br><span class="code">${escapeHtml(code)}</span><br><br><a href="/demo">데모 덱으로 ←</a>`,
+        `데모에 없는 원두 KEY입니다.<br><span class="code">${escapeHtml(code)}</span><br><br><a href="/demo">데모 덱으로 ←</a>`,
       );
       return;
     }
@@ -393,7 +393,7 @@ async function main(): Promise<void> {
   }
   if (res.status === 404) {
     show(
-      `등록되지 않은 코드입니다.<br><span class="code">${escapeHtml(code)}</span><br><br><a href="/">처음으로 ←</a>`,
+      `등록되지 않았거나 삭제된 원두 KEY입니다.<br><span class="code">${escapeHtml(code)}</span><br><br><a href="/">처음으로 ←</a>`,
     );
     return;
   }

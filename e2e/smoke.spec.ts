@@ -69,7 +69,7 @@ test("공개 조회: ?c= 쿼리 진입도 같은 카드를 연다", async ({ pag
 // 던지면 안내조차 못 띄우고 "불러오는 중…"에서 멈춘다(안내는 KEY_RE 검사 뒤에 있다).
 test("공개 조회: 깨진 퍼센트 인코딩 경로에서도 안내가 뜬다", async ({ page }) => {
   await page.goto("/%E0%A4");
-  await expect(page.locator("body")).toContainText("올바른 코드 형식이 아닙니다");
+  await expect(page.locator("body")).toContainText("올바른 원두 KEY 형식이 아닙니다");
 });
 
 // 데모는 "정적"이 요점이다 — D1도 API도 타지 않아야 라이브와 어긋날 여지가 없다.
@@ -346,7 +346,7 @@ test("정보 수정: 덱 카드 메뉴에서 편집으로 열고, 뒤로가기 �
 
 // 삭제는 되돌릴 수 없고 인쇄된 라벨의 QR까지 죽인다(#197). 브라우저 confirm 대신 확인 시트로 묻고, 같은 시트에서
 // 덜 파괴적인 숨기기를 권한다. 취소·Esc는 아무것도 바꾸지 않고 포커스를 연 카드 메뉴(⋯)로 돌려준다.
-test("덱: 삭제는 확인 시트로 묻고, 취소·Esc는 그대로 두며, 숨기기를 함께 권한다", async ({ page }) => {
+test("덱: 삭제는 확인 시트로 묻고, 취소·Esc는 그대로 두며, 보관을 함께 권한다", async ({ page }) => {
   const native: string[] = [];
   page.on("dialog", (d) => {
     native.push(d.message());
@@ -377,6 +377,15 @@ test("덱: 삭제는 확인 시트로 묻고, 취소·Esc는 그대로 두며, �
   const card = page.locator(`.wcard[data-key="${key}"]`);
   const menu = card.locator(".wcard-menu");
   const sheet = page.getByRole("dialog", { name: `${key} 를 삭제할까요?` });
+  const menuSheet = page.locator("#sheet-backdrop");
+  const archiveItem = menuSheet.locator('[data-act="archive"]');
+
+  // 카드 메뉴의 보관 버튼은 이름이 "보관"이고, 공개 유지 안내는 설명으로 읽힌다
+  await menu.click();
+  await expect(archiveItem).toHaveAccessibleName("보관");
+  await expect(archiveItem).toHaveAccessibleDescription("보관해도 QR 카드는 계속 공개돼요");
+  await expect(archiveItem.locator(".sheet-sub")).toBeVisible();
+  await menuSheet.getByRole("button", { name: "취소", exact: true }).click();
   const openDelete = async () => {
     await menu.click();
     await page.locator("#sheet-backdrop").getByRole("button", { name: "삭제", exact: true }).click();
@@ -385,7 +394,7 @@ test("덱: 삭제는 확인 시트로 묻고, 취소·Esc는 그대로 두며, �
 
   // 되돌릴 수 없는 동작 앞이라 처음 포커스는 취소 — 엔터 한 번에 지워지지 않는다
   await openDelete();
-  await expect(sheet).toContainText("라벨을 이미 인쇄했다면 숨기기를 권합니다");
+  await expect(sheet).toContainText("라벨을 이미 인쇄했다면 보관을 권합니다");
   await expect(sheet.getByRole("button", { name: "취소" })).toBeFocused();
   await sheet.getByRole("button", { name: "취소" }).click();
   await expect(sheet).toHaveCount(0);
@@ -399,27 +408,48 @@ test("덱: 삭제는 확인 시트로 묻고, 취소·Esc는 그대로 두며, �
   await expect(menu).toBeFocused();
   expect(writes, "취소·Esc는 아무것도 바꾸지 않는다").toEqual([]);
 
-  // 숨기기는 덱의 숨기기 동작 그대로 — 카드는 남고 흐리게 맨 아래로 간다
+  // 보관은 덱의 보관 동작 그대로 — 카드는 남고 흐리게 맨 아래로 간다
   await openDelete();
-  await sheet.getByRole("button", { name: "숨기기", exact: true }).click();
+  await sheet.getByRole("button", { name: "보관", exact: true }).click();
   await expect(sheet).toHaveCount(0);
   await expect(card).toHaveClass(/archived/);
   expect(writes).toEqual([`PATCH /api/bean/${key}/archive`]);
-  expect((await page.request.get(`/api/bean/${key}`)).status(), "숨긴 원두의 QR은 그대로 열린다").toBe(200);
+  expect((await page.request.get(`/api/bean/${key}`)).status(), "보관한 원두의 QR은 그대로 열린다").toBe(200);
 
-  // 이미 숨긴 원두에는 숨기기를 권하지 않는다 — 덱의 숨기기는 토글이라 그 버튼은 숨김을 푼다
+  // 보관한 뒤 카드 메뉴는 "보관 해제"가 되고, "보관해도…" 안내는 보이지도 읽히지도 않는다
+  await menu.click();
+  await expect(archiveItem).toHaveAccessibleName("보관 해제");
+  await expect(archiveItem).toHaveAccessibleDescription("");
+  await expect(archiveItem.locator(".sheet-sub")).toBeHidden();
+
+  // 보관을 풀고 다시 열면 같은 시트에 안내와 설명 연결이 되살아난다 — 그 뒤 다시 보관해 둔다
+  await archiveItem.click();
+  await expect(card).not.toHaveClass(/archived/);
+  await menu.click();
+  await expect(archiveItem).toHaveAccessibleName("보관");
+  await expect(archiveItem).toHaveAccessibleDescription("보관해도 QR 카드는 계속 공개돼요");
+  await expect(archiveItem.locator(".sheet-sub")).toBeVisible();
+  await archiveItem.click();
+  await expect(card).toHaveClass(/archived/);
+
+  // 이미 보관한 원두에는 보관을 권하지 않는다 — 덱의 보관은 토글이라 그 버튼은 보관을 푼다
   await openDelete();
-  await expect(sheet.getByRole("button", { name: "숨기기", exact: true })).toHaveCount(0);
+  await expect(sheet.getByRole("button", { name: "보관", exact: true })).toHaveCount(0);
   await expect(sheet).not.toContainText("권합니다");
   await sheet.getByRole("button", { name: "삭제", exact: true }).click();
   await expect(card).toHaveCount(0);
-  expect(writes).toEqual([`PATCH /api/bean/${key}/archive`, `DELETE /api/bean/${key}`]);
+  expect(writes).toEqual([
+    `PATCH /api/bean/${key}/archive`,
+    `PATCH /api/bean/${key}/archive`,
+    `PATCH /api/bean/${key}/archive`,
+    `DELETE /api/bean/${key}`,
+  ]);
   expect((await page.request.get(`/api/bean/${key}`)).status()).toBe(404);
   expect(native, "브라우저 기본 확인 창을 띄웠다").toEqual([]);
 });
 
 // 숨기기·삭제 실패는 alert() 대신 토스트로 알린다(#197) — 화면을 막지 않고, 스크린리더엔 바로 읽힌다.
-test("덱: 숨기기가 실패하면 브라우저 alert 대신 토스트로 알린다", async ({ page }) => {
+test("덱: 보관이 실패하면 브라우저 alert 대신 토스트로 알린다", async ({ page }) => {
   const native: string[] = [];
   page.on("dialog", (d) => {
     native.push(d.message());
@@ -432,7 +462,7 @@ test("덱: 숨기기가 실패하면 브라우저 alert 대신 토스트로 알�
   await page.goto("/deck");
   await page.locator("#filter").fill("TEST26-001");
   await page.locator('.wcard[data-key="TEST26-001"] .wcard-menu').click();
-  await page.locator("#sheet-backdrop").getByRole("button", { name: "숨기기", exact: true }).click();
+  await page.locator("#sheet-backdrop").getByRole("button", { name: "보관", exact: true }).click();
   await expect(page.getByRole("alert")).toHaveText("숨기기 서버 오류");
   await expect(page.locator('.wcard[data-key="TEST26-001"]')).not.toHaveClass(/archived/);
   expect(native, "브라우저 기본 alert를 띄웠다").toEqual([]);
