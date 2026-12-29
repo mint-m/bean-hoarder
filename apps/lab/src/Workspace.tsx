@@ -9,6 +9,7 @@ import { canonicalizeNotes, parseNotes, serializeNotes } from "@bnhd/schema/flav
 import { canonicalRoast } from "@bnhd/schema/roast";
 import type { Account } from "@bnhd/session";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useConfirm } from "./components/ConfirmSheet";
 import DesignCard from "./components/DesignCard";
 import IntakeCard from "./components/IntakeCard";
 import PrintPanel from "./components/PrintPanel";
@@ -184,6 +185,9 @@ export default function Workspace({
   roastEstimatedRef.current = roastEstimated;
   // 인테이크(링크 붙여넣기)를 지나 검증 단계에 들어섰는지
   const [started, setStarted] = useState(!!newDraft);
+  // 언마운트 정리(초안 보관)가 최신 값을 읽게 — 인테이크 중이면 아직 보관할 폼이 없다
+  const startedRef = useRef(started);
+  startedRef.current = started;
   // 폼이 통째로 갈아끼워지는 시점(새 입력·편집 진입)에 검증 스텝 상태를 초기화하기 위한 키
   const [formSeq, setFormSeq] = useState(0);
   // 서비스 키로 남은 AI 인식 횟수 — 3회 이하로 떨어졌을 때만 알린다 (0이면 소진)
@@ -281,6 +285,8 @@ export default function Workspace({
   const restoreSyncPending = useRef(false);
   const applyRestoreList = useRef<(list: BeanPublicRow[] | null) => void>(() => {});
   const openSeq = useRef(0); // 처음부터·다른 원두 열기마다 오른다 — 늦게 온 저장 응답이 지금 화면의 것인지 가린다
+  const { ask, cancel: cancelConfirm, sheet: confirmSheet } = useConfirm();
+  const askingRef = useRef(false); // 저장 전 확인 시트에 답을 기다리는 중
   function isDirty(): boolean {
     const saved = savedFormRef.current;
     return (Object.keys(saved) as FormKey[]).some((k) => formRef.current[k] !== saved[k]);
@@ -743,6 +749,9 @@ export default function Workspace({
     return () => {
       // 초안을 덮기 전에(목록 도착 전) 또 내려가면 그 초안을 그대로 다시 맡긴다
       if (editDraft.current) return saveDraft(editDraft.current);
+      // 인테이크(링크 가져오기·붙여넣기)를 마치기 전이면 폼은 아직 비어 있다 — 링크를 가져온 뒤 인식이 401·0건으로
+      // 끝난 채 내려가도 SOURCE_URL만 든 초안을 남기지 않는다. 남기면 다시 열 때 인테이크를 건너뛰고 빈 폼이 뜬다.
+      if (!startedRef.current) return;
       if (!isDirty()) return;
       const { mode: m, confirmedKey: key } = openBean.current;
       saveDraft({
@@ -758,7 +767,8 @@ export default function Workspace({
   // biome-ignore lint/correctness/useExhaustiveDependencies: isDirty는 ref만 읽는다 — 한 번만 건다
   useEffect(() => {
     const onLeave = (e: BeforeUnloadEvent) => {
-      if (isDirty()) e.preventDefault();
+      // 인테이크 중이면 보관할 폼이 없다 — 링크만 채워진 상태로 경고하지 않는다(언마운트 보관과 같은 기준)
+      if (startedRef.current && isDirty()) e.preventDefault();
     };
     window.addEventListener("beforeunload", onLeave);
     return () => window.removeEventListener("beforeunload", onLeave);
@@ -767,6 +777,7 @@ export default function Workspace({
   // ── 저장 / 초기화 / 편집 / 삭제 ─────────────────────────────
   async function save() {
     if (savingRef.current) return; // 이미 보낸 저장의 응답을 기다리는 중이다 — 검사·확인 창도 다시 띄우지 않는다
+    if (askingRef.current) return; // 확인 시트에 답을 기다리는 중이다 — 연타로 시트를 다시 열지 않는다
     const missing: string[] = [];
     let firstMissing: FormKey | null = null;
     const need = (filled: string, key: FormKey, label: string) => {
@@ -797,43 +808,78 @@ export default function Workspace({
       setStatus({ msg: RESTORING_MSG, cls: "error" });
       return;
     }
+    // 확인 시트는 confirm()과 달리 JS를 멈추지 않는다 — 답을 기다리는 동안에도 응답이 도착하고 화면이 바뀔 수
+    // 있다. 그래서 묻는 동안엔 다시 들어오지 않고, 답을 받으면 그사이 바뀐 것이 없는지 다시 본다.
+    // 다른 원두로 넘어갔다면(openSeq) 그 답으로는 아무것도 하지 않는다 — 취소 문구도 새 화면에 찍지 않는다.
+    const askedSeq = openSeq.current;
+    const askSave = async (o: Parameters<typeof ask>[0]) => {
+      askingRef.current = true;
+      try {
+        return await ask(o);
+      } finally {
+        askingRef.current = false;
+      }
+    };
+    // 수정 저장을 지금 보내면 안 되는 이유 — 묻기 전에도, 답을 받은 뒤에도 같은 기준으로 본다
+    const editBlocked = (): string | null => {
+      if (mode !== "edit") return null;
+      // 복원한 값이 아직 화면에 오지 않았다 — 지금 저장하면 복원 전 폼으로 방금 복원한 값을 덮어쓴다
+      if (restoreLocked()) return SYNCING_MSG;
+      // 목록에 없는 원두는 저장할 곳이 없다 — 지워진 KEY로 보내지 않는다
+      if (staleRef.current === "missing") return staleMsg();
+      return null;
+    };
     if (mode === "new") {
       const dup = findDuplicate(beans || [], row);
-      if (
-        dup &&
-        !confirm(
-          `이미 같은 원두가 등록돼 있습니다 — ${dup.KEY}\n` +
-            `산지·지역·농장·생산자·랏·품종·가공방식·로스팅일 등이 모두 같습니다.\n\n` +
-            `같은 원두는 기존 KEY의 라벨을 다시 뽑으세요. 그래도 새로 등록할까요?`,
-        )
-      ) {
-        setStatus({
-          msg: `등록을 취소했습니다 — 기존 ${dup.KEY}는 덱의 카드 메뉴에서 다시 인쇄할 수 있습니다.`,
-          cls: "",
+      if (dup) {
+        const ok = await askSave({
+          title: "이미 같은 원두가 등록돼 있습니다",
+          body:
+            `${dup.KEY} 와 산지·지역·농장·생산자·랏·품종·가공방식·로스팅일 등이 모두 같습니다.\n` +
+            "같은 원두는 기존 KEY의 라벨을 다시 뽑으세요.",
+          confirmLabel: "그래도 새로 등록",
+          cancelLabel: "등록 취소",
         });
-        return;
+        if (openSeq.current !== askedSeq) return;
+        if (!ok) {
+          setStatus({
+            msg: `등록을 취소했습니다 — 기존 ${dup.KEY}는 덱의 카드 메뉴에서 다시 인쇄할 수 있습니다.`,
+            cls: "",
+          });
+          return;
+        }
       }
     }
-    // 복원한 값이 아직 화면에 오지 않았다 — 지금 저장하면 복원 전 폼으로 방금 복원한 값을 덮어쓴다
-    if (mode === "edit" && restoreLocked()) {
-      setStatus({ msg: SYNCING_MSG, cls: "error" });
-      return;
-    }
-    // 목록에 없는 원두는 저장할 곳이 없다 — 지워진 KEY로 보내지 않는다
-    if (mode === "edit" && staleRef.current === "missing") {
-      setStatus({ msg: staleMsg(), cls: "error" });
+    const blocked = editBlocked();
+    if (blocked) {
+      setStatus({ msg: blocked, cls: "error" });
       return;
     }
     // 복원 뒤 다시 읽지 못했다면 이 폼은 복원 전 값일 수 있다 — 저장은 방금 복원한 서버 값을 덮어쓴다
-    if (
-      mode === "edit" &&
-      staleRef.current &&
-      !confirm(
-        "복원 뒤 원두를 다시 읽지 못해, 이 화면이 복원 전 값일 수 있습니다.\n" +
-          "지금 저장하면 방금 복원한 값을 이 화면의 값으로 덮어씁니다. 계속할까요?",
-      )
-    ) {
-      setStatus({ msg: STALE_MSG, cls: "error" });
+    if (mode === "edit" && staleRef.current) {
+      const ok = await askSave({
+        title: "복원한 값을 덮어쓸까요?",
+        body:
+          "복원 뒤 원두를 다시 읽지 못해, 이 화면이 복원 전 값일 수 있습니다.\n" +
+          "지금 저장하면 방금 복원한 값을 이 화면의 값으로 덮어씁니다.",
+        confirmLabel: "덮어쓰고 저장",
+        danger: true,
+      });
+      if (openSeq.current !== askedSeq) return;
+      if (!ok) {
+        // 묻는 동안 다시 읽기가 상태를 바꿨다면(목록에 없음·다시 읽음) 그쪽이 띄운 문구를 덮지 않는다
+        if (staleRef.current === "reread") setStatus({ msg: STALE_MSG, cls: "error" });
+        return;
+      }
+      const after = editBlocked();
+      if (after) {
+        setStatus({ msg: after, cls: "error" });
+        return;
+      }
+    }
+    // 묻는 동안 폼이 바뀌었다(복원 맞추기 등) — 물어본 값이 아니니 보내지 않는다
+    if (formRef.current !== form) {
+      setStatus({ msg: "확인하는 동안 화면의 값이 바뀌었습니다 — 다시 눌러 주세요.", cls: "error" });
       return;
     }
     const payload: Record<string, string> = { ...row, YEAR: YY };
@@ -898,6 +944,7 @@ export default function Workspace({
   function startNew() {
     abandonPendingOpen();
     openSeq.current++;
+    cancelConfirm(); // 앞 원두에 대해 묻던 시트를 닫는다 — 그 답은 openSeq가 버린다
     const next = emptyForm();
     setForm(next);
     savedFormRef.current = next;
@@ -979,6 +1026,7 @@ export default function Workspace({
     const { next, retyped } = rowToForm(b);
     const shown = draftForm ?? next;
     openSeq.current++;
+    cancelConfirm();
     setForm(shown);
     savedFormRef.current = next;
     setStale(false);
@@ -1402,6 +1450,7 @@ export default function Workspace({
           />
         </PrintPanel>
       )}
+      {confirmSheet}
     </div>
   );
 }

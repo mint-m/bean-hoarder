@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import type { WriteGate } from "../lib/restoring";
 import type { StatusLine } from "../types";
 import BackupSettings from "./BackupSettings";
+import { useConfirm } from "./ConfirmSheet";
 
 const THEME_KEY = "bh_theme";
 
@@ -79,6 +80,13 @@ export default function SettingsMenu({
       alive.current = false;
     };
   }, []);
+  // 복원 확인 시트는 서랍 칸(BackupSettings)이 아니라 여기서 그린다 — 칸은 서랍을 닫으면 사라지지만, 파일을
+  // 읽는 동안 서랍을 닫아도 읽기가 끝나면 물어야 한다. 서랍과 같은 상자 안이라 시트를 눌러도 "바깥 누름"이 아니다.
+  const { ask, cancel, sheet } = useConfirm();
+  // 로그인 화면으로 돌아갔다(세션 만료) — 그 위에 복원을 묻지 않는다
+  useEffect(() => {
+    if (!account) cancel();
+  }, [account, cancel]);
 
   // 바깥을 누르거나 Esc를 누르면 닫힌다 — 팝오버의 기본 기대치
   useEffect(() => {
@@ -200,6 +208,7 @@ export default function SettingsMenu({
               onRestoring={onRestoring}
               onSessionExpired={() => alive.current && onSessionExpired()}
               isAlive={() => alive.current}
+              ask={ask}
             />
           )}
 
@@ -218,6 +227,7 @@ export default function SettingsMenu({
           )}
         </div>
       )}
+      {account && sheet}
     </div>
   );
 }

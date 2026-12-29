@@ -8,10 +8,11 @@
 // 사진(#1)은 같은 칸에 이미지를 붙여넣거나 "사진으로 채우기"로 고른다 — 원두 봉투 사진, 또는 상세 정보가
 // 통이미지인 상품 페이지에서 원두 정보 부분을 캡처한 것. 올리기 전에 긴 변 1,536px JPEG로 줄인다(downscalePhoto).
 import type { AiImage } from "@bnhd/autofill/ai";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ApiResult } from "../lib/api";
 import { downscalePhoto, PhotoError } from "../lib/format";
 import type { StatusLine } from "../types";
+import { useConfirm } from "./ConfirmSheet";
 
 interface Props {
   autofillText: string;
@@ -48,6 +49,18 @@ function asUrl(raw: string): string | null {
 
 export default function IntakeCard(p: Props) {
   const [busy, setBusy] = useState(false);
+  const { ask, sheet } = useConfirm();
+  // 확인 시트에 답을 기다리는 중 — 연타·Enter로 다시 들어와 시트를 겹쳐 열지 않는다
+  const asking = useRef(false);
+  // 묻는 중에 이 카드가 사라지면 답은 "취소"로 끝난다 — 그때는 부모 상태줄에 "멈췄습니다"를 찍지 않는다
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true; // StrictMode의 setup → cleanup → setup 뒤에도 마운트로 남게
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   // 상태(busy)는 다음 렌더에야 바뀐다 — 같은 틱에 두 번 불리면 둘 다 통과하므로 재진입은 ref로 막는다
   const busyRef = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -55,7 +68,7 @@ export default function IntakeCard(p: Props) {
   // 읽는 동안(busy)에는 채우기·사진·직접 입력을 모두 잠근다 — 늦게 온 인식 결과가 그사이 시작한
   // 다른 인식이나 직접 입력한 값을 덮어쓰지 않게. 해제는 finally로, 예외가 새도 잠긴 채 남지 않게.
   async function locked(task: () => Promise<boolean>) {
-    if (busyRef.current) return;
+    if (asking.current || busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
     let filled = false;
@@ -88,7 +101,7 @@ export default function IntakeCard(p: Props) {
   }
 
   async function run() {
-    if (busyRef.current) return;
+    if (asking.current || busyRef.current) return;
     const raw = p.autofillText.trim();
     if (!raw) {
       p.setStatus({ msg: "상품 페이지 링크나 페이지 내용을 붙여넣어 주세요.", cls: "error" });
@@ -99,15 +112,24 @@ export default function IntakeCard(p: Props) {
     if (url) {
       // 같은 페이지로 이미 등록했는지 **가져오기 전에** 본다 — 중복이면 페이지 fetch도 AI 호출도 헛일이다
       const dupKey = p.findByUrl(url);
-      if (
-        dupKey &&
-        !confirm(
-          `이 상품 페이지로 이미 등록한 원두가 있습니다 — ${dupKey}\n\n` +
-            `다른 로스팅 배치를 새로 등록하는 경우라면 그대로 진행하세요. 계속할까요?`,
-        )
-      ) {
-        p.setStatus({ msg: `가져오기를 멈췄습니다 — 기존 ${dupKey}를 덱에서 확인해 보세요.`, cls: "" });
-        return;
+      if (dupKey) {
+        asking.current = true;
+        let ok: boolean;
+        try {
+          ok = await ask({
+            title: "이 상품 페이지로 등록한 원두가 있습니다",
+            body: `기존 원두: ${dupKey}\n다른 로스팅 배치를 새로 등록하는 경우라면 그대로 진행하세요.`,
+            confirmLabel: "계속 가져오기",
+            cancelLabel: "멈추기",
+          });
+        } finally {
+          asking.current = false;
+        }
+        if (!mounted.current) return;
+        if (!ok) {
+          p.setStatus({ msg: `가져오기를 멈췄습니다 — 기존 ${dupKey}를 덱에서 확인해 보세요.`, cls: "" });
+          return;
+        }
       }
 
       await locked(async () => {
@@ -232,6 +254,7 @@ export default function IntakeCard(p: Props) {
         {p.status.msg}
       </div>
       {nudge}
+      {sheet}
     </div>
   );
 }
