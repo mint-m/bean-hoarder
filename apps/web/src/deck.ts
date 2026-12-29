@@ -75,7 +75,10 @@ function openSheet(key: string): void {
   const archiveLabel = archiveBtn?.querySelector(".sheet-label");
   if (archiveLabel) archiveLabel.textContent = bean.ARCHIVED ? "보관 해제" : "보관";
   // "보관해도 공개" 안내는 보관할 때만 — 보관 해제 버튼 밑에 붙으면 거꾸로 읽힌다
+  // 버튼 이름은 라벨만, 안내는 설명으로 읽힌다 — 숨길 땐 설명 연결도 함께 끊는다
   archiveBtn?.querySelector(".sheet-sub")?.classList.toggle("hidden", Boolean(bean.ARCHIVED));
+  if (bean.ARCHIVED) archiveBtn?.removeAttribute("aria-describedby");
+  else archiveBtn?.setAttribute("aria-describedby", "sheet-archive-sub");
   sheetBackdrop.classList.add("open");
 }
 

@@ -377,6 +377,15 @@ test("덱: 삭제는 확인 시트로 묻고, 취소·Esc는 그대로 두며, �
   const card = page.locator(`.wcard[data-key="${key}"]`);
   const menu = card.locator(".wcard-menu");
   const sheet = page.getByRole("dialog", { name: `${key} 를 삭제할까요?` });
+  const menuSheet = page.locator("#sheet-backdrop");
+  const archiveItem = menuSheet.locator('[data-act="archive"]');
+
+  // 카드 메뉴의 보관 버튼은 이름이 "보관"이고, 공개 유지 안내는 설명으로 읽힌다
+  await menu.click();
+  await expect(archiveItem).toHaveAccessibleName("보관");
+  await expect(archiveItem).toHaveAccessibleDescription("보관해도 QR 카드는 계속 공개돼요");
+  await expect(archiveItem.locator(".sheet-sub")).toBeVisible();
+  await menuSheet.getByRole("button", { name: "취소", exact: true }).click();
   const openDelete = async () => {
     await menu.click();
     await page.locator("#sheet-backdrop").getByRole("button", { name: "삭제", exact: true }).click();
@@ -399,15 +408,22 @@ test("덱: 삭제는 확인 시트로 묻고, 취소·Esc는 그대로 두며, �
   await expect(menu).toBeFocused();
   expect(writes, "취소·Esc는 아무것도 바꾸지 않는다").toEqual([]);
 
-  // 숨기기는 덱의 숨기기 동작 그대로 — 카드는 남고 흐리게 맨 아래로 간다
+  // 보관은 덱의 보관 동작 그대로 — 카드는 남고 흐리게 맨 아래로 간다
   await openDelete();
   await sheet.getByRole("button", { name: "보관", exact: true }).click();
   await expect(sheet).toHaveCount(0);
   await expect(card).toHaveClass(/archived/);
   expect(writes).toEqual([`PATCH /api/bean/${key}/archive`]);
-  expect((await page.request.get(`/api/bean/${key}`)).status(), "숨긴 원두의 QR은 그대로 열린다").toBe(200);
+  expect((await page.request.get(`/api/bean/${key}`)).status(), "보관한 원두의 QR은 그대로 열린다").toBe(200);
 
-  // 이미 숨긴 원두에는 숨기기를 권하지 않는다 — 덱의 숨기기는 토글이라 그 버튼은 숨김을 푼다
+  // 보관한 뒤 카드 메뉴는 "보관 해제"가 되고, "보관해도…" 안내는 보이지도 읽히지도 않는다
+  await menu.click();
+  await expect(archiveItem).toHaveAccessibleName("보관 해제");
+  await expect(archiveItem).toHaveAccessibleDescription("");
+  await expect(archiveItem.locator(".sheet-sub")).toBeHidden();
+  await menuSheet.getByRole("button", { name: "취소", exact: true }).click();
+
+  // 이미 보관한 원두에는 보관을 권하지 않는다 — 덱의 보관은 토글이라 그 버튼은 보관을 푼다
   await openDelete();
   await expect(sheet.getByRole("button", { name: "보관", exact: true })).toHaveCount(0);
   await expect(sheet).not.toContainText("권합니다");
