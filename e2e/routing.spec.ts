@@ -10,7 +10,7 @@
 import { expect, test } from "@playwright/test";
 
 /** 조회 페이지(index.html)와 덱(deck.html)을 구분하는 안정적 표식 */
-const VIEWER = "<title>BEAN-HOARDER — 원두 조회</title>";
+const VIEWER = "<title>BEAN-HOARDER — 원두 라벨 &amp; 조회</title>";
 const DECK = "<title>BEAN-HOARDER — 내 원두 덱</title>";
 const DEMO = "<title>BEAN-HOARDER — 데모 덱</title>";
 
@@ -21,7 +21,7 @@ test("QR 계약: 등록된 KEY 경로가 조회 페이지로 떨어진다", asyn
   expect(await res.text()).toContain(VIEWER);
 });
 
-// 미등록 KEY도 조회 페이지가 받아 "등록되지 않은 코드입니다" 안내를 띄운다.
+// 미등록 KEY도 조회 페이지가 받아 "등록되지 않았거나 삭제된 원두 KEY입니다" 안내를 띄운다.
 // 서버가 404를 돌려주면 그 안내를 보여줄 기회조차 없다.
 test("QR 계약: 미등록 KEY도 404가 아니라 조회 페이지가 응답한다", async ({ request }) => {
   const res = await request.get("/ZZZZ99-999");

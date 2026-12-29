@@ -70,7 +70,9 @@ function openSheet(key: string): void {
   sheetKey = key;
   sheetTitle.innerHTML = `<b>${escapeHtml(buildHeadline(bean) || key)}</b> · ${escapeHtml(key)}`;
   const archiveBtn = sheetBackdrop.querySelector('[data-act="archive"]');
-  if (archiveBtn) archiveBtn.textContent = bean.ARCHIVED ? "숨기기 해제" : "숨기기";
+  // 덱 안에서 뒤로 미는 정리 기능이라 "보관"이라 부른다 — QR 카드는 계속 공개다(#203)
+  const archiveLabel = archiveBtn?.querySelector(".sheet-label");
+  if (archiveLabel) archiveLabel.textContent = bean.ARCHIVED ? "보관 해제" : "보관";
   sheetBackdrop.classList.add("open");
 }
 

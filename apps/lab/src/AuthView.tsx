@@ -398,7 +398,7 @@ export default function AuthView({
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
-                  placeholder="운영자에게 받은 코드"
+                  placeholder="운영자에게 받은 초대코드"
                   value={fields.invite}
                   onChange={(e) => setField("invite")(e.target.value)}
                 />

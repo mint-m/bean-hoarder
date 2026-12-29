@@ -39,7 +39,7 @@ test("공개 조회: ?c= 쿼리 진입도 같은 카드를 연다", async ({ pag
 // 던지면 안내조차 못 띄우고 "불러오는 중…"에서 멈춘다(안내는 KEY_RE 검사 뒤에 있다).
 test("공개 조회: 깨진 퍼센트 인코딩 경로에서도 안내가 뜬다", async ({ page }) => {
   await page.goto("/%E0%A4");
-  await expect(page.locator("body")).toContainText("올바른 코드 형식이 아닙니다");
+  await expect(page.locator("body")).toContainText("올바른 원두 KEY 형식이 아닙니다");
 });
 
 // 데모는 "정적"이 요점이다 — D1도 API도 타지 않아야 라이브와 어긋날 여지가 없다.
