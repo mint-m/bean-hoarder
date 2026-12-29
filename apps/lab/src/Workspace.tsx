@@ -3,6 +3,7 @@
 // 화면은 둘이다: ① 입력(IntakeCard → ReviewStepper) ② 인쇄(PrintPanel). 랩은 등록하고 찍는 곳이고,
 // 원두를 찾고 관리하는 일은 덱(/deck)이 맡는다(#141). 덱의 카드 메뉴가 `?edit=KEY`·`?print=KEY`로 여기를 연다.
 import { FIELD_LABELS_KO, parseBeanText } from "@bnhd/autofill";
+import type { AiImage, AiInput } from "@bnhd/autofill/ai";
 import { buildLabelSVG, buildQrSVG, type LabelDesign, SPEC_POOL, SUB_POOL, verifyQr } from "@bnhd/label";
 import { canonicalizeNotes, parseNotes, serializeNotes } from "@bnhd/schema/flavor";
 import { canonicalRoast } from "@bnhd/schema/roast";
@@ -12,6 +13,7 @@ import DesignCard from "./components/DesignCard";
 import IntakeCard from "./components/IntakeCard";
 import PrintPanel from "./components/PrintPanel";
 import QrExport from "./components/QrExport";
+import QuotaModal from "./components/QuotaModal";
 import ReviewStepper from "./components/ReviewStepper";
 import { api } from "./lib/api";
 import { effectiveLabelDesign, insertByPriority, loadDesign, saveDesign } from "./lib/design";
@@ -22,6 +24,8 @@ import { geminiExtract } from "./lib/gemini";
 import type { WriteGate } from "./lib/restoring";
 import { collectMyNotes, DEFAULT_PRINT_WEIGHT } from "./lib/suggest";
 import {
+  type AiQuotaNotice,
+  type AiQuotaScope,
   type BeanPublicRow,
   emptyForm,
   type FillSource,
@@ -111,6 +115,8 @@ function initialOpen(usercode: string): { link: ReturnType<typeof readDeepLink>;
 }
 
 // 세션 만료 뒤 재로그인과 관리 화면 왕복 둘 다 이 길로 오므로 "로그인 전"이라고 하지 않는다
+/** 남은 AI 인식이 이 횟수가 됐을 때만 알린다 — 3번은 한 달 몫(30번)의 10% */
+const QUOTA_NOTICE_AT = [3, 1];
 const RESTORED_MSG = "아까 쓰던 내용을 되살렸습니다 — 확인하고 등록하세요.";
 
 /** 원두 폼이 아니라 인쇄할 때 정하는 표시 항목 — 폼 값으로 정리하지 않는다(#112) */
@@ -123,7 +129,6 @@ export default function Workspace({
   importing = false,
   writeGate,
   onSessionExpired,
-  onOpenSettings,
   onAiRemaining,
 }: {
   account: Account;
@@ -136,7 +141,6 @@ export default function Workspace({
   /** 같은 계정의 저장과 복원을 서로 배제한다 — 복원이 도는 동안에는 저장을 보내지 않는다 */
   writeGate: WriteGate;
   onSessionExpired: () => void;
-  onOpenSettings: () => void;
   /** 서버가 알려 준 오늘 남은 AI 대행 횟수 — 설정 서랍의 "오늘 N번 남음"이 같은 숫자를 보게 App에 올린다(#103) */
   onAiRemaining: (remaining: number) => void;
 }) {
@@ -174,18 +178,16 @@ export default function Workspace({
   // 바로 위의 "규칙으로 채웠습니다" 안내와 어긋난다.
   const [fillSource, setFillSource] = useState<FillSource>("ai");
   // 로스팅일이 아직 기본값(오늘−10일)인지 — 찾은 값처럼 보이면 틀린 날짜가 라벨에 그대로 찍힌다(#192).
-  // 사용자가 고르거나 자동 채우기가 찾으면 꺼진다. 저장된 원두를 열면 처음부터 꺼져 있다.
-  const [roastEstimated, setRoastEstimated] = useState(true);
+  // 사용자가 고르거나 자동 채우기가 찾으면 꺼진다. 저장된 원두를 열면 처음부터 꺼져 있고, 되살린 초안은 쓰던 때 그대로다.
+  const [roastEstimated, setRoastEstimated] = useState(newDraft ? !!opening.draft?.roastEstimated : true);
   const roastEstimatedRef = useRef(roastEstimated);
   roastEstimatedRef.current = roastEstimated;
   // 인테이크(링크 붙여넣기)를 지나 검증 단계에 들어섰는지
   const [started, setStarted] = useState(!!newDraft);
   // 폼이 통째로 갈아끼워지는 시점(새 입력·편집 진입)에 검증 스텝 상태를 초기화하기 위한 키
   const [formSeq, setFormSeq] = useState(0);
-  // 규칙 기반 인식이 부실했을 때만 켜지는 AI 키 권유 (키가 있으면 절대 켜지지 않는다)
-  const [aiNudge, setAiNudge] = useState(false);
   // 서비스 키로 남은 AI 인식 횟수 — 3회 이하로 떨어졌을 때만 알린다 (0이면 소진)
-  const [aiQuotaLeft, setAiQuotaLeft] = useState<number | null>(null);
+  const [quotaNotice, setQuotaNotice] = useState<AiQuotaNotice | null>(null);
   // 서비스 키 대행이 응답하지 못했다 — 사용자에겐 규칙 기반 결과만 보이므로 이유를 한 줄 남긴다
   const [aiServiceDown, setAiServiceDown] = useState(false);
   // 등록이 필수 항목에서 막혔을 때 검증 스텝에 보내는 신호 — 그 칸이 있는 스텝을 열고 데려간다
@@ -743,7 +745,12 @@ export default function Workspace({
       if (editDraft.current) return saveDraft(editDraft.current);
       if (!isDirty()) return;
       const { mode: m, confirmedKey: key } = openBean.current;
-      saveDraft({ usercode: account.usercode, key: m === "edit" ? key : null, form: formRef.current });
+      saveDraft({
+        usercode: account.usercode,
+        key: m === "edit" ? key : null,
+        form: formRef.current,
+        roastEstimated: roastEstimatedRef.current,
+      });
     };
   }, []);
 
@@ -906,8 +913,7 @@ export default function Workspace({
     setStatus({ msg: "", cls: "" });
     setAiFilled(new Set());
     setRoastEstimated(true);
-    setAiNudge(false);
-    setAiQuotaLeft(null);
+    setQuotaNotice(null);
     setAiServiceDown(false);
     updatePrintWeight(DEFAULT_PRINT_WEIGHT);
     setPrintPackDate(isoOffset(0));
@@ -1014,8 +1020,10 @@ export default function Workspace({
     abandonPendingOpen(); // 덱 링크를 못 연 채로 새 원두를 채우기 시작했다 — 옛 초안이 이 입력을 덮지 않게
     // 실패했을 때 "왜 실패했는지"를 정확히 말하려면 두 경우를 갈라야 한다:
     // 아무것도 못 알아본 것과, 알아봤지만 이미 다 채워져 있는 것은 사용자가 할 일이 다르다.
+    // (아래에서 버릴 달력에 없는 로스팅일은 알아본 것으로 세지 않는다)
     const recognized = Object.entries(parsed).filter(
-      ([f, v]) => f in emptyForm() && !RETIRED_FIELDS.has(f) && !!v,
+      ([f, v]) =>
+        f in emptyForm() && !RETIRED_FIELDS.has(f) && !!v && (f !== "ROAST_DATE" || !!toCalendarIso(v)),
     ).length;
     const filled: string[] = [];
     const filledKeys = new Set<FormKey>();
@@ -1062,8 +1070,6 @@ export default function Workspace({
     setForm(next);
     pruneSelectionsAndAutoCheck(prev, next);
 
-    const hasAiKey = !!(localStorage.getItem("bh_gemini_key") || "").trim();
-
     if (filled.length) {
       setAiFilled(filledKeys);
       // 규칙 기반 호출만 sourceLabel이 비어 있다(아래 recognizeText의 마지막 단계)
@@ -1073,19 +1079,13 @@ export default function Workspace({
         msg: `${sourceLabel.trim() || "규칙"} 채움: ${filled.join(", ")} — 아래에서 순서대로 확인하세요.`,
         cls: "ok",
       });
-      // 규칙 기반이 몇 칸밖에 못 건졌다면 AI가 확실히 더 낫다 — 그 사실이 드러난 지금만 권한다.
-      // (잘 채워졌으면 권하지 않는다. 매번 띄우면 그냥 소음이다.)
-      if (!hasAiKey && filled.length <= 3) setAiNudge(true);
       return true;
     }
 
-    if (!hasAiKey) setAiNudge(true);
     setAutofillStatus({
       msg:
         recognized === 0
-          ? hasAiKey
-            ? "원두 정보를 찾지 못했습니다. 정보가 적힌 부분만 붙여넣어 보세요."
-            : "원두 정보를 찾지 못했습니다."
+          ? "원두 정보를 찾지 못했습니다. 정보가 적힌 부분만 붙여넣어 보세요."
           : "새로 채울 항목이 없습니다 — 기존 값은 그대로 뒀습니다.",
       cls: "error",
     });
@@ -1109,11 +1109,11 @@ export default function Workspace({
     });
   }
 
-  async function runAiRecognition(raw: string) {
+  async function runAiRecognition(input: AiInput) {
     const apiKey = (localStorage.getItem("bh_gemini_key") || "").trim();
     setAutofillStatus({ msg: "AI 인식 중…", cls: "" });
     try {
-      const parsed = await geminiExtract(apiKey, raw);
+      const parsed = await geminiExtract(apiKey, input);
       return fillParsed(parsed, "AI ", true);
     } catch (e) {
       setAutofillStatus({
@@ -1125,8 +1125,51 @@ export default function Workspace({
   }
 
   /**
+   * 서비스 키 대행(POST /api/extract) — 응답을 받아 채웠으면 그 결과(boolean), 못 받았으면 상태 코드와 문구.
+   * 못 받았을 때 다음 단계는 입력 종류마다 다르다: 텍스트는 규칙 기반으로, 사진은 내려갈 곳이 없다.
+   */
+  async function recognizeViaService(input: AiInput): Promise<boolean | { status: number; error?: string }> {
+    setAutofillStatus({ msg: "AI 인식 중…", cls: "" });
+    const { status, body } = await call<{
+      fields: Record<string, string>;
+      remaining: number;
+      scope?: AiQuotaScope;
+    }>("/api/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(typeof input === "string" ? { text: input } : input),
+    });
+    // 세션 만료 — 화면이 곧 로그인으로 바뀐다. 규칙 기반으로 내려가 폼을 채우면 그 부실한 값이 초안으로 보관된다
+    if (status === 401) return false;
+    if (body?.ok && body.fields) {
+      if (typeof body.remaining === "number") onAiRemaining(body.remaining);
+      const ok = fillParsed(body.fields, "AI ", true);
+      // 얼마 안 남은 순간에만 한 번씩 미리 알린다 — 쓸 때마다 띄우면 소음이고, 말이 없으면 갑자기 막힌다
+      if (ok && QUOTA_NOTICE_AT.includes(body.remaining)) setQuotaNotice({ left: body.remaining });
+      return ok;
+    }
+    // 소진 판정은 상태 코드로 한다: 서버가 429를 내는 경우는 이것뿐이고, 문구(AI_QUOTA_ERROR)는
+    // 사용자에게 보이는 말이라 다듬는 순간 조건이 빗나가도 테스트는 전부 통과한다.
+    // fallback 플래그로는 못 가른다 — 키 미설정(503)·호출 실패(502)도 같은 플래그를 준다.
+    if (status === 429) {
+      setQuotaNotice({ out: body?.scope ?? "day" });
+      onAiRemaining(0);
+    }
+    // 키 미설정(503)·상위 호출 실패(502)는 우리 쪽 사정이다. 조용히 내려가면 사용자는 "AI가 원래
+    // 이 정도"라고 오해하고, 우리는 기능이 죽은 줄도 모른다 — 서버 로그와 짝이 되는 화면 신호다.
+    if (status === 502 || status === 503) setAiServiceDown(true);
+    return { status, error: body?.error };
+  }
+
+  /** 지난 인식의 한도·장애 안내를 지운다 — 새 인식(본인 키 포함)의 결과와 섞이지 않게 */
+  function clearAiNotices() {
+    setQuotaNotice(null);
+    setAiServiceDown(false);
+  }
+
+  /**
    * 인식 사다리 — 좋은 것부터 시도하고, 안 되면 조용히 한 단계씩 내려간다.
-   *   ① 본인 키    → 브라우저에서 Google 직접 (무제한, 서비스 할당량 무관)
+   *   ① 본인 키    → 브라우저에서 Google 직접 (무제한, 서비스 할당량 무관) — 화면에서는 권하지 않는다(SettingsMenu)
    *   ② 서비스 키  → POST /api/extract (계정별·전역 하루 한도)
    *   ③ 규칙 기반  → parseBeanText (항상 동작, 네트워크 없음)
    * 어느 단계에서 멈추든 사용자는 "채워졌다/못 채웠다"만 보면 되므로 실패는 다음 단계로 흘린다.
@@ -1134,41 +1177,36 @@ export default function Workspace({
   async function recognizeText(raw: string): Promise<boolean> {
     // 지난 실패 표시는 **사다리에 들어서는 이 한 곳에서** 지운다. 아래 서비스 키 분기에서만
     // 지우면 자체 키를 등록해 ①로 갈아탄 뒤에는 성공해도 배너가 영영 남는다 — 실제로 그랬다.
-    setAiServiceDown(false);
+    clearAiNotices();
     if ((localStorage.getItem("bh_gemini_key") || "").trim()) return runAiRecognition(raw);
-
-    setAutofillStatus({ msg: "AI 인식 중…", cls: "" });
-    const { status, body } = await call<{ fields: Record<string, string>; remaining: number }>(
-      "/api/extract",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: raw }),
-      },
-    );
-    // 세션 만료 — 화면이 곧 로그인으로 바뀐다. 규칙 기반으로 내려가 폼을 채우면 그 부실한 값이 초안으로 보관된다
-    if (status === 401) return false;
-    if (body?.ok && body.fields) {
-      if (typeof body.remaining === "number") onAiRemaining(body.remaining);
-      const ok = fillParsed(body.fields, "AI ", true);
-      // 남은 횟수가 얼마 없으면 미리 알린다 — 갑자기 품질이 떨어진 것처럼 느끼지 않게
-      if (ok && typeof body.remaining === "number" && body.remaining <= 3) {
-        setAiQuotaLeft(body.remaining);
-      }
-      return ok;
-    }
+    const res = await recognizeViaService(raw);
+    if (typeof res === "boolean") return res;
     // 한도 소진·키 미설정·호출 실패 — 규칙 기반으로 내려간다 (fallback 플래그는 서버가 준다).
-    // 소진 판정은 상태 코드로 한다: 서버가 429를 내는 경우는 이것뿐이고, 문구(AI_QUOTA_ERROR)는
-    // 사용자에게 보이는 말이라 다듬는 순간 조건이 빗나가도 테스트는 전부 통과한다.
-    // fallback 플래그로는 못 가른다 — 키 미설정(503)·호출 실패(502)도 같은 플래그를 준다.
-    if (status === 429) {
-      setAiQuotaLeft(0);
-      onAiRemaining(0);
-    }
-    // 키 미설정(503)·상위 호출 실패(502)는 우리 쪽 사정이다. 조용히 내려가면 사용자는 "AI가 원래
-    // 이 정도"라고 오해하고, 우리는 기능이 죽은 줄도 모른다 — 서버 로그와 짝이 되는 화면 신호다.
-    if (status === 502 || status === 503) setAiServiceDown(true);
     return fillParsed(parseBeanText(raw), "", false);
+  }
+
+  /**
+   * 사진 인식(#1) — 사다리는 텍스트와 같되 ③이 없다. 사진은 AI만 읽을 수 있으므로, 대행이 막히면
+   * 왜 못 읽었는지와 다른 길(내용 붙여넣기)을 말하고 멈춘다.
+   */
+  async function recognizeImage(image: AiImage): Promise<boolean> {
+    clearAiNotices();
+    if ((localStorage.getItem("bh_gemini_key") || "").trim()) return runAiRecognition({ image });
+    const res = await recognizeViaService({ image });
+    if (typeof res === "boolean") return res;
+    // 대행 장애 배너는 "간단한 규칙으로 채웠습니다"라고 말한다 — 사진은 규칙으로 채우지 않았으므로 끄고,
+    // 장애 사실은 아래 상태 줄이 대신 말한다.
+    setAiServiceDown(false);
+    const msg =
+      res.status === 429
+        ? "사진은 AI만 읽을 수 있어요 — 내용을 글로 붙여넣으면 바로 내려 드릴게요."
+        : res.status === 413 || res.status === 415
+          ? `${res.error || "이 사진은 보낼 수 없습니다."} 다른 사진으로 해 보세요.`
+          : res.status === 502 || res.status === 503
+            ? "AI 인식이 지금 응답하지 않아 사진을 읽지 못했습니다 — 잠시 후 다시 시도하거나 내용을 붙여넣어 주세요."
+            : "사진을 읽지 못했습니다 — 잠시 후 다시 시도하거나 내용을 붙여넣어 주세요.";
+    setAutofillStatus({ msg, cls: "error" });
+    return false;
   }
 
   /**
@@ -1223,6 +1261,7 @@ export default function Workspace({
   // 한 화면에 한 맥락 (DESIGN.md §7): 입력 → 인쇄.
   return (
     <div className="flow" id="app-view">
+      {quotaNotice && <QuotaModal notice={quotaNotice} onClose={() => setQuotaNotice(null)} />}
       {view === "input" && (
         <>
           <IntakeCard
@@ -1232,6 +1271,7 @@ export default function Workspace({
             setStatus={setAutofillStatus}
             call={call}
             recognizeText={recognizeText}
+            recognizeImage={recognizeImage}
             sourceUrl={form.SOURCE_URL}
             setSourceUrl={(v) => updateField("SOURCE_URL", v)}
             findByUrl={findByUrl}
@@ -1245,13 +1285,7 @@ export default function Workspace({
             onReopen={startNew}
             editingKey={mode === "edit" ? confirmedKey : null}
             filledCount={aiFilled.size}
-            aiNudge={aiNudge}
-            aiQuotaLeft={aiQuotaLeft}
             aiServiceDown={aiServiceDown}
-            onOpenSettings={() => {
-              setAiNudge(false); // 한 번 안내했으면 충분하다
-              onOpenSettings();
-            }}
           />
 
           {started && (

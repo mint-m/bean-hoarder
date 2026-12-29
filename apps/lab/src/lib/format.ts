@@ -143,3 +143,85 @@ export function downscaleLogo(dataUrl: string): Promise<string> {
     img.src = dataUrl;
   });
 }
+
+/** 사진 인식에 보낼 긴 변 — 768px 타일 2×2에 맞는 크기. 더 키워도 토큰만 늘고 글자는 더 읽히지 않는다. */
+const PHOTO_MAX_SIDE = 1536;
+
+/**
+ * 세로로 긴 이미지를 받지 않는 기준 — 줄인 뒤 가로가 이보다 좁고, 글자가 원래의 3/4보다 작아질 때.
+ *
+ * 세로 통이미지 상세 페이지(860×6,000px 등)는 긴 변 1,536px에 맞추면 가로(글줄 방향)가 200px 안팎으로 뭉개져
+ * 읽을 수 없다. 하루 몫만 쓰고 빈손이 되므로 보내기 전에 원두 정보 부분만 캡처하라고 안내한다.
+ * - 가로가 긴 이미지(가로 라벨 띠·Retina 가로 캡처 3600×1000 등)는 막지 않는다 — 글줄이 긴 변을 따라 1,536px로
+ *   남아, 같은 비율의 작은 캡처(1800×500)와 결과가 같다.
+ * - 거의 줄지 않는 이미지(399×1537 등)도 막지 않는다 — 원래 해상도 그대로라 줄여서 잃는 것이 없다.
+ * 경계(가로 400px·축소 0.75배)는 양쪽 모두 읽을 만한 자리에 둔다: 폰 화면 캡처(약 1:2.2)는 가로 700px 안팎,
+ * 860×2,600 상세 일부는 508px로 통과하고, 600×3,000(307px)·750×3,072(375px)는 막힌다.
+ */
+const PHOTO_MIN_WIDTH = 400;
+const PHOTO_MIN_SCALE = 0.75;
+
+/** 인식용 크기 — 긴 변을 1,536px 안으로. 세로로 너무 길어 줄이면 글자가 뭉개질 이미지는 null. */
+export function photoSize(width: number, height: number): { w: number; h: number } | null {
+  const k = Math.min(1, PHOTO_MAX_SIDE / Math.max(width, height));
+  const w = Math.max(1, Math.round(width * k));
+  const h = Math.max(1, Math.round(height * k));
+  if (height > width && w < PHOTO_MIN_WIDTH && k < PHOTO_MIN_SCALE) return null;
+  return { w, h };
+}
+
+/** 사진 준비 실패 — 메시지는 할 일까지 담은 완성된 문장이라 호출부가 덧붙이지 않고 그대로 보여 준다. */
+export class PhotoError extends Error {}
+
+/**
+ * 인식용 사진 축소(#1) — 폰 원본(3~5MB)을 긴 변 1,536px JPEG로 줄여 base64로 돌려준다.
+ * 브라우저가 여는 형식이면(JPEG·PNG·WebP·캡처, Safari라면 HEIC도) JPEG 하나로 맞추므로 서버의 MIME 허용
+ * 목록과 바이트 상한 안에 든다. 투명 배경(PNG 캡처)은 흰 바탕에 그린다 — JPEG에는 알파가 없어 검게 나온다.
+ * 준비 단계의 실패는 모두 PhotoError(완성된 한국어 문장)로 던진다.
+ */
+export async function downscalePhoto(file: Blob): Promise<{ mimeType: string; data: string }> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () =>
+        reject(
+          new PhotoError(
+            "사진을 열 수 없습니다(이 브라우저가 못 여는 형식일 수 있습니다) — 다른 사진으로 해 보세요.",
+          ),
+        );
+      el.src = url;
+    });
+    // 크기 없는 SVG 등 — 0×0 캔버스는 빈 데이터("data:,")를 내 서버까지 헛걸음한다
+    if (!img.naturalWidth || !img.naturalHeight) {
+      throw new PhotoError("사진 크기를 읽을 수 없습니다 — 다른 사진으로 해 보세요.");
+    }
+    const size = photoSize(img.naturalWidth, img.naturalHeight);
+    if (!size) {
+      throw new PhotoError(
+        "너무 긴 이미지는 줄이면 글자가 뭉개집니다 — 원두 정보 부분만 캡처해 올려 주세요.",
+      );
+    }
+    const { w, h } = size;
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext("2d");
+    if (!ctx)
+      throw new PhotoError(
+        "사진을 처리할 메모리가 부족합니다 — 다른 앱을 닫거나 더 작은 사진으로 해 보세요.",
+      );
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    const dataUrl = c.toDataURL("image/jpeg", 0.85);
+    const prefix = "data:image/jpeg;base64,";
+    if (!dataUrl.startsWith(prefix) || dataUrl.length === prefix.length) {
+      throw new PhotoError("사진을 JPEG로 바꾸지 못했습니다 — 다른 사진으로 해 보세요.");
+    }
+    return { mimeType: "image/jpeg", data: dataUrl.slice(prefix.length) };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}

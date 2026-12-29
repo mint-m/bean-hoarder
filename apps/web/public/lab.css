@@ -536,6 +536,7 @@ details.acc > summary {
 }
 .intake-act {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-3);
   margin-top: var(--sp-3);
@@ -1056,6 +1057,58 @@ details.acc > summary {
   font-size: 12px;
   padding: 5px 12px;
   border-radius: var(--radius-pill);
+}
+
+/* AI 한도 안내 — 화면을 밀지 않고 위에 겹쳐 뜬다. 막혔을 때(.out)만 경고색 */
+.quota-modal {
+  width: min(380px, calc(100vw - 2 * var(--sp-4)));
+  padding: var(--sp-5);
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.quota-modal.out {
+  border: 2px solid var(--bad);
+}
+.quota-modal::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+.quota-modal-title {
+  display: block;
+  padding-right: 40px; /* X와 겹치지 않게 */
+  font-size: 19px;
+  line-height: 1.35;
+}
+.quota-modal.out .quota-modal-title {
+  color: var(--bad);
+}
+.quota-modal p {
+  margin: var(--sp-2) 0 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.quota-modal-x {
+  position: absolute;
+  top: var(--sp-2);
+  right: var(--sp-2);
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  background: none;
+  border: 0;
+  font-size: 16px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .quota-modal[open] {
+    animation: quota-modal-in 0.18s ease;
+  }
+}
+@keyframes quota-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
 }
 
 /* 대문자 체계인 칸(유저코드·복구키·로스터리) — 저장되는 값 자체가 대문자라
