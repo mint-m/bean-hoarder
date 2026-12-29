@@ -19,7 +19,7 @@
 //   PUT    /api/logos         로스터리 로고 저장/교체 (이미지 100KB 제한)
 //   DELETE /api/logos         로스터리 로고 삭제
 //   POST   /api/fetch         상품 페이지 텍스트/로고 이미지 프록시 (로그인 사용자 전용)
-//   POST   /api/extract       AI 인식 대행 (서비스 키, 계정별·전역 하루 한도 — 본인 키가 있으면 브라우저 직접)
+//   POST   /api/extract       AI 인식 대행 (서비스 키, 계정별 하루·한 달과 전역 하루 한도 — 본인 키가 있으면 브라우저 직접)
 //   GET    /api/me            내 계정 — 관리자 여부 + AI 한도/남은 횟수 (랩 문구가 이 값을 쓴다)
 //   POST   /api/admin/unlock             관리자 — ADMIN_KEY로 잠금 해제 → 1시간 관리 토큰 (X-Admin-Token)
 //   GET    /api/admin/stats              관리자 — 결정에 쓰이는 숫자(가입 문·규모·무료 한도까지의 거리)
@@ -75,7 +75,7 @@ app.put("/logos", authRequired, putLogo);
 app.delete("/logos", authRequired, deleteLogo);
 // 외부 페이지를 우리 서버가 대신 받아오는 프록시 — 가입(초대코드)을 통과한 계정만 쓸 수 있다.
 app.post("/fetch", authRequired, fetchExternal);
-// AI 인식 대행 — 서비스 키를 쓰므로 계정별·전역 하루 한도를 건다 (lib/ai-quota.ts)
+// AI 인식 대행 — 서비스 키를 쓰므로 계정별 하루·한 달, 전역 하루 한도를 건다 (lib/ai-quota.ts)
 app.post("/extract", authRequired, extractWithAi);
 
 app.get("/me", authRequired, getMe);

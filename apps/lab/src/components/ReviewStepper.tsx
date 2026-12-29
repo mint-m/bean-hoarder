@@ -5,7 +5,7 @@
 // 등록 시점의 Workspace.save()가 그대로 맡는다 — 여기서 막지 않는다.
 
 import { bandCodeOf, classifyBean } from "@bnhd/label";
-import { parseRoastLevel } from "@bnhd/schema/roast";
+import { parseRoastLevel, roastFullText } from "@bnhd/schema/roast";
 import { useEffect, useRef, useState } from "react";
 import { isoToDot, parseIso } from "../lib/format";
 import {
@@ -176,6 +176,7 @@ function summarize(step: StepDef, form: FormState, roastEstimated: boolean): str
       if (!v) return "";
       // 기본값으로 넣어 둔 로스팅일은 찾은 날짜처럼 읽히지 않게(#192)
       if (k === "ROAST_DATE" && roastEstimated) return `${isoToDot(v)}(추정)`;
+      if (k === "AGTRON") return roastFullText(v);
       // 여러 줄 값(블렌드 구성)은 접힌 한 줄에서 구분자로 — 줄바꿈이 요약 줄을 깨지 않게
       return k.endsWith("_DATE") ? isoToDot(v) : v.replace(/\s*\n\s*/g, " / ");
     })
@@ -522,13 +523,17 @@ export default function ReviewStepper(p: Props) {
       case "pack":
         return (
           <>
-            {/* 부르는 이름은 "로스팅 레벨" — 애그트론 숫자는 로스터의 계측값이고 읽는 맥락은
-                "얼마나 볶았나"다. 저장값(#120 (울트라라이트))과 컬럼은 그대로다. */}
-            <Field label="로스팅 레벨" tag={tagOf("AGTRON")}>
+            {/* 이름을 먼저 고르고 애그트론은 옆에 덧붙인다(#216) — 숫자가 적힌 봉투는 드물다.
+                숫자를 아는 사람은 그대로 적을 수 있고, 그때는 범위 대신 적은 숫자가 보인다. */}
+            <Field
+              label="로스팅 레벨"
+              tag={tagOf("AGTRON")}
+              aux={parseRoastLevel(p.form.AGTRON) ? roastFullText(p.form.AGTRON) : undefined}
+            >
               <input
                 type="text"
                 autoComplete="off"
-                placeholder="#95 (Light) — 숫자를 넣거나 아래에서 고르기"
+                placeholder="Light — 아래에서 고르거나 애그트론 숫자 입력"
                 {...bind("AGTRON")}
               />
             </Field>

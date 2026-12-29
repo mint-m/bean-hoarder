@@ -216,6 +216,9 @@ export default function App() {
     setSignOutSeq((n) => n + 1); // 주소의 원두 링크는 등록 화면이 내려간 뒤 지운다(위 효과)
     setAccount({ usercode: "", token: "" });
     setExpired(false); // 스스로 나간 것이지 만료가 아니다
+    // 주소에 #admin이 남으면 로그인 화면 주소가 관리 화면이고, 관리자가 다시 로그인하면 등록 대신 관리로 간다 — 해시만 지운다
+    if (wantsAdmin()) history.replaceState(null, "", location.pathname + location.search);
+    setAdminRoute(false);
   }
 
   if (account === null) return null; // 세션 부트 중 — 깜빡임 방지
@@ -280,7 +283,6 @@ export default function App() {
           importing={isRestoring(restoring, account.usercode)}
           writeGate={writeGate}
           onSessionExpired={handleSessionExpired}
-          onOpenSettings={() => setSettingsOpen(true)}
           onAiRemaining={handleAiRemaining}
         />
       ) : (

@@ -10,6 +10,8 @@ export interface Draft {
   /** 수정 중이던 원두의 KEY — 새 원두를 쓰던 중이면 null */
   key: string | null;
   form: FormState;
+  /** 로스팅일이 아직 기본값(추정)이었는지 — 날짜만 보고는 고른 값인지 알 수 없어 함께 보관한다 */
+  roastEstimated: boolean;
 }
 
 export function saveDraft(draft: Draft): void {
@@ -33,7 +35,12 @@ export function peekDraft(usercode: string): Draft | null {
   }
   if (!raw || !usercode) return null;
   try {
-    const d = JSON.parse(raw) as { usercode?: unknown; key?: unknown; form?: Record<string, unknown> };
+    const d = JSON.parse(raw) as {
+      usercode?: unknown;
+      key?: unknown;
+      form?: Record<string, unknown>;
+      roastEstimated?: unknown;
+    };
     if (d.usercode !== usercode || !d.form || typeof d.form !== "object" || Array.isArray(d.form))
       return null;
     const form = emptyForm();
@@ -41,7 +48,13 @@ export function peekDraft(usercode: string): Draft | null {
       const v = d.form[k];
       if (typeof v === "string") form[k] = v;
     }
-    return { usercode, key: typeof d.key === "string" && d.key ? d.key : null, form };
+    return {
+      usercode,
+      key: typeof d.key === "string" && d.key ? d.key : null,
+      form,
+      // 이 칸이 없던 옛 초안은 추정으로 본다 — 확인을 한 번 더 권하는 쪽이 안전하다
+      roastEstimated: d.roastEstimated !== false,
+    };
   } catch {
     return null;
   }

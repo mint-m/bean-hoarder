@@ -4,6 +4,7 @@
 // 보이는 카드는 같아야 하므로 마크업은 여기 한 곳에서만 만든다 — 짝이 되는 스타일은
 // public/deck.css에 있고, 클래스 이름이 그 파일과의 계약이다.
 import { buildHeadline, displayValue, type HeadlineRow, headlineUsedFields } from "@bnhd/schema/headline";
+import { roastShortText } from "@bnhd/schema/roast";
 import { flavorGradient, originSignature } from "./coffee-color";
 import { daysSince, escapeHtml } from "./dom";
 
@@ -35,7 +36,7 @@ export function walletCardHTML(b: HeadlineRow, { notes: notesEnabled, menu }: Wa
     .map((k) => displayValue(g(k)))
     .filter(Boolean)
     .join(" · ");
-  const foot = [g("ROAST_DATE") && `RSTD ${g("ROAST_DATE")}`, g("AGTRON").split(/\s+/)[0]]
+  const foot = [g("ROAST_DATE") && `RSTD ${g("ROAST_DATE")}`, roastShortText(g("AGTRON"))]
     .filter(Boolean)
     .join(" · ");
   const note = notesEnabled && g("TASTING_NOTE");
