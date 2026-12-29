@@ -834,6 +834,9 @@ test("분류 띠: 지역·농장 등이 없어 타이틀이 원산지면 윗줄�
     const { svg } = buildLabelSVG(onlyOrigin, designFor(size, "band"));
     const hits = [...svg.matchAll(/>([^<]*)</g)].filter((m) => m[1].trim().toUpperCase() === "ETHIOPIA");
     assert.equal(hits.length, 1, `${size}: ETHIOPIA는 한 번만`);
+    // 남는 건 원문 타이틀이고, 빠지는 건 대문자 원산지 윗줄이다
+    assert.ok(svg.includes(">Ethiopia<"), `${size}: 타이틀 유지`);
+    assert.ok(!svg.includes(">ETHIOPIA<"), `${size}: 원산지 윗줄 제외`);
   }
   // 지역이 있으면 윗줄 원산지 + 지역 타이틀은 그대로다
   const { svg } = buildLabelSVG({ ...onlyOrigin, REGION: "Yirgacheffe" }, designFor("50x30", "band"));
