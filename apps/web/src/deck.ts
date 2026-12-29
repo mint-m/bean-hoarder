@@ -2,6 +2,7 @@
 // 로그인한 사용자의 원두를 월렛 카드처럼 쌓아 보여주고, 카드 메뉴로 인쇄·수정(랩을 연다)·보관·삭제를 처리한다.
 import { buildHeadline, type HeadlineRow } from "@bnhd/schema/headline";
 import { type Account, loadSession, migrateLegacyPin } from "@bnhd/session";
+import { confirmSheet, showToast } from "./lib/confirm-sheet";
 import { enableCardFocus } from "./lib/deck-focus";
 import { el, escapeHtml } from "./lib/dom";
 import { sortBeans, walletCardHTML } from "./lib/wallet-card";
@@ -106,9 +107,15 @@ async function apiCall(path: string, opts: RequestInit = {}): Promise<ApiResult>
   }
 }
 
-async function toggleArchive(key: string): Promise<void> {
+/** 그 카드의 메뉴(⋯) 버튼 — 확인 시트를 닫은 뒤 포커스를 돌려줄 곳. 카드가 사라졌으면 null */
+function cardMenu(key: string): HTMLElement | null {
+  return el("deck").querySelector<HTMLElement>(`.wcard[data-key="${CSS.escape(key)}"] .wcard-menu`);
+}
+
+/** 숨기기 토글 — 성공하면 true */
+async function toggleArchive(key: string): Promise<boolean> {
   const bean = allBeans.find((b) => b.KEY === key);
-  if (!bean) return;
+  if (!bean) return false;
   const nextArchived = !bean.ARCHIVED;
   const { body } = await apiCall(`/api/bean/${key}/archive`, {
     method: "PATCH",
@@ -117,20 +124,47 @@ async function toggleArchive(key: string): Promise<void> {
   if (body?.ok) {
     bean.ARCHIVED = nextArchived;
     applyFilter();
-  } else {
-    alert(body?.error || "처리하지 못했습니다.");
+    return true;
   }
+  showToast(body?.error || "처리하지 못했습니다.");
+  return false;
 }
 
+// 삭제는 되돌릴 수 없고 인쇄된 라벨의 QR까지 죽인다. 라벨을 이미 붙였다면 대개 숨기기(덱 맨 아래로 접기,
+// 조회는 그대로)가 맞으므로 같은 시트에서 숨기기를 먼저 권한다. 이미 숨긴 원두에는 숨기기를 내지 않는다 —
+// 숨기기 동작은 토글이라 그 버튼이 숨김을 푼다.
 async function deleteBeanFromDeck(key: string): Promise<void> {
-  if (!confirm(`${key} 를 삭제할까요? 인쇄된 라벨의 QR은 더 이상 조회되지 않습니다.`)) return;
+  const bean = allBeans.find((b) => b.KEY === key);
+  if (!bean) return;
+  const offerArchive = !bean.ARCHIVED;
+  const choice = await confirmSheet({
+    title: `${key} 를 삭제할까요?`,
+    body:
+      "삭제하면 되돌릴 수 없고, 인쇄된 라벨의 QR은 더 이상 조회되지 않습니다." +
+      (offerArchive
+        ? "\n라벨을 이미 인쇄했다면 숨기기를 권합니다 — 카드만 덱 맨 아래로 접히고 QR 조회는 그대로입니다."
+        : ""),
+    actions: [
+      ...(offerArchive ? [{ id: "archive", label: "숨기기", kind: "primary" as const }] : []),
+      { id: "delete", label: "삭제", kind: "danger" },
+    ],
+    focus: "cancel", // 되돌릴 수 없는 동작 앞이라 엔터 한 번에 지워지지 않게
+    returnFocus: () => cardMenu(key),
+  });
+  if (choice === "archive") {
+    // 다시 그리면 포커스가 있던 메뉴 버튼이 사라져 body로 떨어진다 — 그때만 다시 그려진 카드로 옮긴다.
+    // 요청을 기다리는 동안 사용자가 검색칸 등으로 옮겼다면 빼앗지 않는다.
+    if ((await toggleArchive(key)) && document.activeElement === document.body) cardMenu(key)?.focus();
+    return;
+  }
+  if (choice !== "delete") return;
   const { body } = await apiCall(`/api/bean/${key}`, { method: "DELETE" });
   if (body?.ok) {
     allBeans = allBeans.filter((b) => b.KEY !== key);
     hideFilterIfAlone();
     applyFilter();
   } else {
-    alert(body?.error || "삭제하지 못했습니다.");
+    showToast(body?.error || "삭제하지 못했습니다.");
   }
 }
 
