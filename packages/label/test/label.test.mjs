@@ -828,6 +828,22 @@ test("분류 띠: 8조합이 모두 서로 다른 SVG를 만들고, 디카페인
   }
 });
 
+test("분류 띠: 지역·농장 등이 없어 타이틀이 원산지면 윗줄에 원산지를 한 번 더 쓰지 않는다 (#202)", () => {
+  const onlyOrigin = { ORIGIN: "Ethiopia", BAND_BLEND: "0", BAND_DECAF: "0", BAND_INFUSED: "0" };
+  for (const size of Object.keys(SIZE_SPECS)) {
+    const { svg } = buildLabelSVG(onlyOrigin, designFor(size, "band"));
+    const hits = [...svg.matchAll(/>([^<]*)</g)].filter((m) => m[1].trim().toUpperCase() === "ETHIOPIA");
+    assert.equal(hits.length, 1, `${size}: ETHIOPIA는 한 번만`);
+    // 남는 건 원문 타이틀이고, 빠지는 건 대문자 원산지 윗줄이다
+    assert.ok(svg.includes(">Ethiopia<"), `${size}: 타이틀 유지`);
+    assert.ok(!svg.includes(">ETHIOPIA<"), `${size}: 원산지 윗줄 제외`);
+  }
+  // 지역이 있으면 윗줄 원산지 + 지역 타이틀은 그대로다
+  const { svg } = buildLabelSVG({ ...onlyOrigin, REGION: "Yirgacheffe" }, designFor("50x30", "band"));
+  assert.ok(svg.includes(">ETHIOPIA<"), "원산지 윗줄 유지");
+  assert.ok(svg.includes("Yirgacheffe"), "지역 타이틀 유지");
+});
+
 test("분류 띠(06·08 블렌드 디카페인): 모든 사이즈에서 주 띠 속이 0.25mm 이상 비고 노트·푸터와 겹치지 않는다", () => {
   for (const size of Object.keys(SIZE_SPECS)) {
     for (const infused of ["0", "1"]) {
