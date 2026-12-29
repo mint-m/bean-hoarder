@@ -283,7 +283,6 @@ export default function App() {
           importing={isRestoring(restoring, account.usercode)}
           writeGate={writeGate}
           onSessionExpired={handleSessionExpired}
-          onOpenSettings={() => setSettingsOpen(true)}
           onAiRemaining={handleAiRemaining}
         />
       ) : (

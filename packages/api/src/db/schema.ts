@@ -68,7 +68,7 @@ export const authAttempts = sqliteTable(
   (t) => [index("idx_auth_attempts_reset_at").on(t.reset_at)],
 );
 
-// AI 인식 사용량 — 서비스 키로 대신 호출해 주는 몫의 하루 한도(계정별·전역).
+// AI 인식 사용량 — 서비스 키로 대신 호출해 주는 몫의 한도(계정별 하루·한 달, 전역 하루).
 // 사용자 본인 키는 브라우저에서 직접 나가므로 세지 않는다. 근거는 lib/ai-quota.ts.
 export const aiUsage = sqliteTable("ai_usage", {
   bucket: text().primaryKey(),
