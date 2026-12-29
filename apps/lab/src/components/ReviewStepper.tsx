@@ -352,12 +352,7 @@ export default function ReviewStepper(p: Props) {
                 renderChip={(o) => (p.withLogo.has(optionValue(o)) ? `★ ${optionLabel(o)}` : optionLabel(o))}
               />
             )}
-            <Field
-              label="원두 분류"
-              plain
-              aux={`${bandInfo.code} ${bandInfo.label}`}
-              tag={tagOf("DECAF") || tagOf("INFUSED")}
-            >
+            <Field label="원두 분류" plain aux={bandInfo.label} tag={tagOf("DECAF") || tagOf("INFUSED")}>
               <div className="toggles bean-type-row">
                 <label>
                   <input

@@ -185,6 +185,12 @@ body {
 /* 화면 머리의 되돌아가기 — 브라우저 뒤로가기와 같은 곳으로 간다 */
 .stage-head {
   margin-bottom: var(--sp-3);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+a.stage-back {
+  text-decoration: none;
 }
 .stage-back {
   border: 0;
@@ -935,6 +941,10 @@ details.acc > summary {
 .print-dest button {
   padding: 3px 9px;
   font-size: 11.5px;
+}
+.print-dest .qr-open {
+  font-size: 11.5px;
+  color: var(--sub);
 }
 .print-stage > .card.acc {
   margin-top: var(--sp-4);
