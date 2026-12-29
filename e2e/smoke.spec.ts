@@ -421,7 +421,16 @@ test("덱: 삭제는 확인 시트로 묻고, 취소·Esc는 그대로 두며, �
   await expect(archiveItem).toHaveAccessibleName("보관 해제");
   await expect(archiveItem).toHaveAccessibleDescription("");
   await expect(archiveItem.locator(".sheet-sub")).toBeHidden();
-  await menuSheet.getByRole("button", { name: "취소", exact: true }).click();
+
+  // 보관을 풀고 다시 열면 같은 시트에 안내와 설명 연결이 되살아난다 — 그 뒤 다시 보관해 둔다
+  await archiveItem.click();
+  await expect(card).not.toHaveClass(/archived/);
+  await menu.click();
+  await expect(archiveItem).toHaveAccessibleName("보관");
+  await expect(archiveItem).toHaveAccessibleDescription("보관해도 QR 카드는 계속 공개돼요");
+  await expect(archiveItem.locator(".sheet-sub")).toBeVisible();
+  await archiveItem.click();
+  await expect(card).toHaveClass(/archived/);
 
   // 이미 보관한 원두에는 보관을 권하지 않는다 — 덱의 보관은 토글이라 그 버튼은 보관을 푼다
   await openDelete();
@@ -429,7 +438,12 @@ test("덱: 삭제는 확인 시트로 묻고, 취소·Esc는 그대로 두며, �
   await expect(sheet).not.toContainText("권합니다");
   await sheet.getByRole("button", { name: "삭제", exact: true }).click();
   await expect(card).toHaveCount(0);
-  expect(writes).toEqual([`PATCH /api/bean/${key}/archive`, `DELETE /api/bean/${key}`]);
+  expect(writes).toEqual([
+    `PATCH /api/bean/${key}/archive`,
+    `PATCH /api/bean/${key}/archive`,
+    `PATCH /api/bean/${key}/archive`,
+    `DELETE /api/bean/${key}`,
+  ]);
   expect((await page.request.get(`/api/bean/${key}`)).status()).toBe(404);
   expect(native, "브라우저 기본 확인 창을 띄웠다").toEqual([]);
 });
