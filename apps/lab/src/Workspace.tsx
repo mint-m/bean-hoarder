@@ -185,6 +185,9 @@ export default function Workspace({
   roastEstimatedRef.current = roastEstimated;
   // 인테이크(링크 붙여넣기)를 지나 검증 단계에 들어섰는지
   const [started, setStarted] = useState(!!newDraft);
+  // 언마운트 정리(초안 보관)가 최신 값을 읽게 — 인테이크 중이면 아직 보관할 폼이 없다
+  const startedRef = useRef(started);
+  startedRef.current = started;
   // 폼이 통째로 갈아끼워지는 시점(새 입력·편집 진입)에 검증 스텝 상태를 초기화하기 위한 키
   const [formSeq, setFormSeq] = useState(0);
   // 서비스 키로 남은 AI 인식 횟수 — 3회 이하로 떨어졌을 때만 알린다 (0이면 소진)
@@ -746,6 +749,9 @@ export default function Workspace({
     return () => {
       // 초안을 덮기 전에(목록 도착 전) 또 내려가면 그 초안을 그대로 다시 맡긴다
       if (editDraft.current) return saveDraft(editDraft.current);
+      // 인테이크(링크 가져오기·붙여넣기)를 마치기 전이면 폼은 아직 비어 있다 — 링크를 가져온 뒤 인식이 401·0건으로
+      // 끝난 채 내려가도 SOURCE_URL만 든 초안을 남기지 않는다. 남기면 다시 열 때 인테이크를 건너뛰고 빈 폼이 뜬다.
+      if (!startedRef.current) return;
       if (!isDirty()) return;
       const { mode: m, confirmedKey: key } = openBean.current;
       saveDraft({
@@ -761,7 +767,8 @@ export default function Workspace({
   // biome-ignore lint/correctness/useExhaustiveDependencies: isDirty는 ref만 읽는다 — 한 번만 건다
   useEffect(() => {
     const onLeave = (e: BeforeUnloadEvent) => {
-      if (isDirty()) e.preventDefault();
+      // 인테이크 중이면 보관할 폼이 없다 — 링크만 채워진 상태로 경고하지 않는다(언마운트 보관과 같은 기준)
+      if (startedRef.current && isDirty()) e.preventDefault();
     };
     window.addEventListener("beforeunload", onLeave);
     return () => window.removeEventListener("beforeunload", onLeave);
