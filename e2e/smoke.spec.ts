@@ -346,7 +346,7 @@ test("정보 수정: 덱 카드 메뉴에서 편집으로 열고, 뒤로가기 �
 
 // 삭제는 되돌릴 수 없고 인쇄된 라벨의 QR까지 죽인다(#197). 브라우저 confirm 대신 확인 시트로 묻고, 같은 시트에서
 // 덜 파괴적인 숨기기를 권한다. 취소·Esc는 아무것도 바꾸지 않고 포커스를 연 카드 메뉴(⋯)로 돌려준다.
-test("덱: 삭제는 확인 시트로 묻고, 취소·Esc는 그대로 두며, 숨기기를 함께 권한다", async ({ page }) => {
+test("덱: 삭제는 확인 시트로 묻고, 취소·Esc는 그대로 두며, 보관을 함께 권한다", async ({ page }) => {
   const native: string[] = [];
   page.on("dialog", (d) => {
     native.push(d.message());
@@ -385,7 +385,7 @@ test("덱: 삭제는 확인 시트로 묻고, 취소·Esc는 그대로 두며, �
 
   // 되돌릴 수 없는 동작 앞이라 처음 포커스는 취소 — 엔터 한 번에 지워지지 않는다
   await openDelete();
-  await expect(sheet).toContainText("라벨을 이미 인쇄했다면 숨기기를 권합니다");
+  await expect(sheet).toContainText("라벨을 이미 인쇄했다면 보관을 권합니다");
   await expect(sheet.getByRole("button", { name: "취소" })).toBeFocused();
   await sheet.getByRole("button", { name: "취소" }).click();
   await expect(sheet).toHaveCount(0);
@@ -401,7 +401,7 @@ test("덱: 삭제는 확인 시트로 묻고, 취소·Esc는 그대로 두며, �
 
   // 숨기기는 덱의 숨기기 동작 그대로 — 카드는 남고 흐리게 맨 아래로 간다
   await openDelete();
-  await sheet.getByRole("button", { name: "숨기기", exact: true }).click();
+  await sheet.getByRole("button", { name: "보관", exact: true }).click();
   await expect(sheet).toHaveCount(0);
   await expect(card).toHaveClass(/archived/);
   expect(writes).toEqual([`PATCH /api/bean/${key}/archive`]);
@@ -409,7 +409,7 @@ test("덱: 삭제는 확인 시트로 묻고, 취소·Esc는 그대로 두며, �
 
   // 이미 숨긴 원두에는 숨기기를 권하지 않는다 — 덱의 숨기기는 토글이라 그 버튼은 숨김을 푼다
   await openDelete();
-  await expect(sheet.getByRole("button", { name: "숨기기", exact: true })).toHaveCount(0);
+  await expect(sheet.getByRole("button", { name: "보관", exact: true })).toHaveCount(0);
   await expect(sheet).not.toContainText("권합니다");
   await sheet.getByRole("button", { name: "삭제", exact: true }).click();
   await expect(card).toHaveCount(0);
@@ -419,7 +419,7 @@ test("덱: 삭제는 확인 시트로 묻고, 취소·Esc는 그대로 두며, �
 });
 
 // 숨기기·삭제 실패는 alert() 대신 토스트로 알린다(#197) — 화면을 막지 않고, 스크린리더엔 바로 읽힌다.
-test("덱: 숨기기가 실패하면 브라우저 alert 대신 토스트로 알린다", async ({ page }) => {
+test("덱: 보관이 실패하면 브라우저 alert 대신 토스트로 알린다", async ({ page }) => {
   const native: string[] = [];
   page.on("dialog", (d) => {
     native.push(d.message());
@@ -432,7 +432,7 @@ test("덱: 숨기기가 실패하면 브라우저 alert 대신 토스트로 알�
   await page.goto("/deck");
   await page.locator("#filter").fill("TEST26-001");
   await page.locator('.wcard[data-key="TEST26-001"] .wcard-menu').click();
-  await page.locator("#sheet-backdrop").getByRole("button", { name: "숨기기", exact: true }).click();
+  await page.locator("#sheet-backdrop").getByRole("button", { name: "보관", exact: true }).click();
   await expect(page.getByRole("alert")).toHaveText("숨기기 서버 오류");
   await expect(page.locator('.wcard[data-key="TEST26-001"]')).not.toHaveClass(/archived/);
   expect(native, "브라우저 기본 alert를 띄웠다").toEqual([]);

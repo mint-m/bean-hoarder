@@ -60,7 +60,7 @@ function renderDeck(beans: HeadlineRow[]): void {
   disposeCardFocus = enableCardFocus(deck);
 }
 
-// ── 카드 메뉴(⋯): 라벨 인쇄 · 상세보기 · 정보 수정 · 숨기기(보관) · 삭제 ──
+// ── 카드 메뉴(⋯): 라벨 인쇄 · 상세보기 · 정보 수정 · 보관 · 삭제 ──
 const sheetBackdrop = el("sheet-backdrop");
 const sheetTitle = el("sheet-title");
 let sheetKey: string | null = null;
@@ -114,7 +114,7 @@ function cardMenu(key: string): HTMLElement | null {
   return el("deck").querySelector<HTMLElement>(`.wcard[data-key="${CSS.escape(key)}"] .wcard-menu`);
 }
 
-/** 숨기기 토글 — 성공하면 true */
+/** 보관 토글 — 성공하면 true */
 async function toggleArchive(key: string): Promise<boolean> {
   const bean = allBeans.find((b) => b.KEY === key);
   if (!bean) return false;
@@ -144,10 +144,10 @@ async function deleteBeanFromDeck(key: string): Promise<void> {
     body:
       "삭제하면 되돌릴 수 없고, 인쇄된 라벨의 QR은 더 이상 조회되지 않습니다." +
       (offerArchive
-        ? "\n라벨을 이미 인쇄했다면 숨기기를 권합니다 — 카드만 덱 맨 아래로 접히고 QR 조회는 그대로입니다."
+        ? "\n라벨을 이미 인쇄했다면 보관을 권합니다 — 카드만 덱 맨 아래로 접히고 QR 조회는 그대로입니다."
         : ""),
     actions: [
-      ...(offerArchive ? [{ id: "archive", label: "숨기기", kind: "primary" as const }] : []),
+      ...(offerArchive ? [{ id: "archive", label: "보관", kind: "primary" as const }] : []),
       { id: "delete", label: "삭제", kind: "danger" },
     ],
     focus: "cancel", // 되돌릴 수 없는 동작 앞이라 엔터 한 번에 지워지지 않게
