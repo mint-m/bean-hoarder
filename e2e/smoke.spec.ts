@@ -1788,6 +1788,34 @@ test("랩: AI 대행이 세션 만료를 받으면 규칙으로 채운 값을 �
   await expect(page.getByText("되살렸습니다")).toHaveCount(0);
 });
 
+// 링크로 가져오기는 페이지를 받은 순간 SOURCE_URL을 채운다 — 이어진 인식이 401로 끝나 화면이 내려가도
+// 그 한 칸만 든 초안을 남기지 않는다. 남기면 다시 로그인했을 때 인테이크를 건너뛰고 빈 폼이 "되살렸습니다"로 떴다.
+test("랩: 링크를 가져온 뒤 인식이 세션 만료로 끝나면 링크만 든 초안을 남기지 않고 인테이크로 돌아온다", async ({
+  page,
+}) => {
+  await login(page);
+  await page.route("**/api/fetch", (route) =>
+    route.fulfill({ json: { ok: true, kind: "text", text: "Kenya AA washed" } }),
+  );
+  await page.route("**/api/extract", (route) =>
+    route.fulfill({ status: 401, json: { ok: false, error: "로그인이 필요합니다" } }),
+  );
+  await page
+    .getByPlaceholder("원두 [링크] 또는 [정보/노트] 붙여넣기")
+    .fill("https://example.com/products/intake-draft");
+  await page.getByRole("button", { name: "채우기" }).click();
+  await expect(page.locator(".auth-notice")).toContainText("로그인이 만료되었습니다");
+  expect(await page.evaluate(() => sessionStorage.getItem("bh_lab_draft"))).toBeNull();
+
+  await page.unroute("**/api/fetch");
+  await page.unroute("**/api/extract");
+  await page.getByPlaceholder("0000").fill("0000");
+  await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
+  await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
+  await expect(page.getByText("되살렸습니다")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "채우기" })).toBeVisible();
+});
+
 // 로그아웃하면 주소의 수정 표시를 지운다 — 다음 사람이 앞 사람의 원두 수정 화면으로 끌려가지 않게
 test("랩: 로그아웃하면 주소의 ?edit=KEY를 지운다", async ({ page }) => {
   await login(page);
