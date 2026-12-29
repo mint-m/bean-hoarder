@@ -1801,9 +1801,9 @@ test("랩: 링크를 가져온 뒤 인식이 세션 만료로 끝나면 링크�
     route.fulfill({ status: 401, json: { ok: false, error: "로그인이 필요합니다" } }),
   );
   await page
-    .getByPlaceholder("원두 [링크] 또는 [정보/노트] 붙여넣기")
+    .getByPlaceholder("원두 [링크] · [정보/노트] · [사진] 붙여넣기")
     .fill("https://example.com/products/intake-draft");
-  await page.getByRole("button", { name: "채우기" }).click();
+  await page.getByRole("button", { name: "채우기", exact: true }).click();
   await expect(page.locator(".auth-notice")).toContainText("로그인이 만료되었습니다");
   expect(await page.evaluate(() => sessionStorage.getItem("bh_lab_draft"))).toBeNull();
 
@@ -1813,7 +1813,36 @@ test("랩: 링크를 가져온 뒤 인식이 세션 만료로 끝나면 링크�
   await page.getByRole("button", { name: "이 브라우저에 로그인" }).click();
   await expect(page.getByRole("button", { name: "로그아웃" })).toBeVisible();
   await expect(page.getByText("되살렸습니다")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "채우기" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "채우기", exact: true })).toBeVisible();
+});
+
+// 같은 경로에서 인식이 0건으로 끝나면 인테이크 화면에 머문다 — 링크만 채워진 폼이라 덱으로 떠날 때 붙잡지 않는다.
+test("랩: 링크를 가져온 뒤 인식이 0건이면 인테이크에 머물고, 떠날 때 이탈 경고를 띄우지 않는다", async ({
+  page,
+}) => {
+  await login(page);
+  await page.route("**/api/fetch", (route) =>
+    route.fulfill({ json: { ok: true, kind: "text", text: "zzz" } }),
+  );
+  await page.route("**/api/extract", (route) =>
+    route.fulfill({ json: { ok: true, fields: {}, remaining: 9 } }),
+  );
+  await page
+    .getByPlaceholder("원두 [링크] · [정보/노트] · [사진] 붙여넣기")
+    .fill("https://example.com/products/intake-zero");
+  await page.getByRole("button", { name: "채우기", exact: true }).click();
+  await expect(page.getByText("원두 정보를 찾지 못했습니다")).toBeVisible();
+  await expect(page.getByRole("button", { name: "채우기", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "처음부터" })).toHaveCount(0);
+
+  const asked: string[] = [];
+  page.on("dialog", (d) => {
+    asked.push(d.type());
+    void d.accept();
+  });
+  await page.getByRole("link", { name: "덱 →", exact: true }).click();
+  await expect(page).toHaveURL(/\/deck$/);
+  expect(asked).toEqual([]);
 });
 
 // 로그아웃하면 주소의 수정 표시를 지운다 — 다음 사람이 앞 사람의 원두 수정 화면으로 끌려가지 않게
