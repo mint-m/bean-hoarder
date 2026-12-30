@@ -86,6 +86,10 @@ export default function PrintPanel(p: Props) {
         <button type="button" className="stage-back" onClick={p.onBack}>
           ← 입력으로
         </button>
+        {/* 재인쇄는 덱에서 시작하니 끝나면 덱으로 돌아가는 길도 둔다(#202) */}
+        <a className="stage-back" href="/deck">
+          덱으로 →
+        </a>
       </div>
 
       <h2>
@@ -187,6 +191,9 @@ export default function PrintPanel(p: Props) {
           {detailUrl}
         </a>
         <CopyButton label="URL 복사" onCopy={() => copyText(detailUrl)} />
+        <a className="qr-open" href={`/${p.confirmedKey}`} target="_blank" rel="noopener">
+          카드 보기 ↗
+        </a>
       </div>
 
       <details className="card acc">

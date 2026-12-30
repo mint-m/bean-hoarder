@@ -19,7 +19,7 @@
 //   PUT    /api/logos         로스터리 로고 저장/교체 (이미지 100KB 제한)
 //   DELETE /api/logos         로스터리 로고 삭제
 //   POST   /api/fetch         상품 페이지 텍스트/로고 이미지 프록시 (로그인 사용자 전용)
-//   POST   /api/extract       AI 인식 대행 (서비스 키, 계정별·전역 하루 한도 — 본인 키가 있으면 브라우저 직접)
+//   POST   /api/extract       AI 인식 대행 (서비스 키, 계정별 하루·한 달과 전역 하루 한도 — 본인 키가 있으면 브라우저 직접)
 //   GET    /api/me            내 계정 — 관리자 여부 + AI 한도/남은 횟수 (랩 문구가 이 값을 쓴다)
 //   POST   /api/admin/unlock             관리자 — ADMIN_KEY로 잠금 해제 → 1시간 관리 토큰 (X-Admin-Token)
 //   GET    /api/admin/stats              관리자 — 결정에 쓰이는 숫자(가입 문·규모·무료 한도까지의 거리)
@@ -75,7 +75,7 @@ app.put("/logos", authRequired, putLogo);
 app.delete("/logos", authRequired, deleteLogo);
 // 외부 페이지를 우리 서버가 대신 받아오는 프록시 — 가입(초대코드)을 통과한 계정만 쓸 수 있다.
 app.post("/fetch", authRequired, fetchExternal);
-// AI 인식 대행 — 서비스 키를 쓰므로 계정별·전역 하루 한도를 건다 (lib/ai-quota.ts)
+// AI 인식 대행 — 서비스 키를 쓰므로 계정별 하루·한 달, 전역 하루 한도를 건다 (lib/ai-quota.ts)
 app.post("/extract", authRequired, extractWithAi);
 
 app.get("/me", authRequired, getMe);
@@ -87,6 +87,16 @@ app.get("/admin/flavor-candidates", authRequired, adminRequired, adminUnlocked, 
 app.get("/admin/settings", authRequired, adminRequired, adminUnlocked, getSettings);
 app.put("/admin/settings", authRequired, adminRequired, adminUnlocked, putSettings);
 
+/** 오류의 cause 사슬을 문자열로 — 순환·과도한 깊이는 끊는다. 없으면 undefined(로그에서 빠진다). */
+function causeChain(err: unknown): string[] | undefined {
+  const out: string[] = [];
+  for (let cur = (err as { cause?: unknown })?.cause; cur !== undefined && out.length < 5; ) {
+    out.push(String(cur));
+    cur = (cur as { cause?: unknown })?.cause;
+  }
+  return out.length ? out : undefined;
+}
+
 app.notFound(() => json({ ok: false, error: "not found" }, 404));
 // 5xx는 구조화 JSON으로 로깅 — wrangler pages deployment tail / 대시보드 Real-time Logs에서
 // method·path·stack으로 바로 원인을 추적할 수 있게 한다. 응답 형태는 종전과 동일.
@@ -96,6 +106,8 @@ app.onError((err, c) => {
       level: "error",
       msg: String(err),
       stack: err instanceof Error ? err.stack : undefined,
+      // 실제 원인은 cause 사슬에 있다(drizzle은 D1 오류를 cause에 싣고, 라우트가 감싸 던지기도 한다) — 로그에서 빠지지 않게
+      causes: causeChain(err),
       method: c.req.method,
       path: new URL(c.req.url).pathname,
     }),

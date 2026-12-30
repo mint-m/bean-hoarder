@@ -148,6 +148,7 @@ td code { white-space: nowrap; }
 <li class="d2"><a href="#design-7-컴포넌트-패턴">7. 컴포넌트 패턴</a></li>
 <li class="d3"><a href="#design-필요할-때만-보여준다-점진적-노출">필요할 때만 보여준다 (점진적 노출)</a></li>
 <li class="d3"><a href="#design-테마">테마</a></li>
+<li class="d3"><a href="#design-용어-화면-readme-문서가-같은-말을-쓴다-203">용어 — 화면·README·문서가 같은 말을 쓴다 (#203)</a></li>
 <li class="d2"><a href="#design-8-해야-할-것-하지-말-것">8. 해야 할 것 · 하지 말 것</a></li>
 </ul></div>
 <div class="group"><a href="#structure">STRUCTURE.md</a></div>
@@ -156,12 +157,12 @@ td code { white-space: nowrap; }
 <main>
 <article id="readme">
 <div class="doc-head"><h1>README.md</h1><span class="badge">사람</span><a class="source" href="README.md">원본 README.md ↗</a><p class="blurb">서비스가 무엇이고 어떻게 쓰고 어떻게 운영하는지.</p></div>
-<p>여러 로스터리에서 원두를 사 모으는 <strong>원두 호더</strong>를 위한 라벨링 &amp; 조회 서비스.
+<p>여러 로스터리에서 원두를 사 모으는 <strong>원두 호더</strong>를 위한 원두 라벨 &amp; 조회 서비스.
 원두마다 QR을 붙이고 스캔하면 그 원두의 상세 정보가 뜬다. <strong>원두 데이터에는 소분을 저장하지 않는다 — 원두 하나에 KEY 하나, 소분 용량(<code>NET</code>)과 소분일(<code>PACKED</code>)은 라벨을 출력할 때만 입력한다.</strong> 서비스가 책임지는 것은 세 가지다 —
 <strong>① 최적화된 정보 입력</strong>(상품 페이지 링크를 넣으면 AI가 채우고, 우선순위대로 확인만 하면 된다)
 <strong>② 라벨 인쇄</strong>(40×20(가로/세로)·50×30(가로/세로)·50×60mm 도안을 Niimbot 감열 프린터로 바로 인쇄. 다른 양식·프린터를
 쓰면 203dpi 도트 격자에 맞춘 QR만 PNG·SVG로 받는다)
-<strong>③ 유지관리</strong>(덱에서 다시 인쇄·수정·숨기기·삭제, 랩 설정에서 CSV 백업·복원).
+<strong>③ 정리</strong>(덱에서 다시 인쇄·수정·보관·삭제, 랩 설정에서 CSV 백업·복원).
 Cloudflare Pages + Functions + D1 하나로 동작하며 <strong>총 운영 비용 0원</strong>.</p>
 <div class="table-wrap"><table>
 <thead>
@@ -179,7 +180,7 @@ Cloudflare Pages + Functions + D1 하나로 동작하며 <strong>총 운영 비�
 <td><strong><a href="https://bnhd.pages.dev/lab">bnhd.pages.dev/lab</a></strong> — 가입/로그인 필요</td>
 </tr>
 <tr>
-<td>덱 (내 원두 보기·관리)</td>
+<td>덱 (내 원두 보기·정리)</td>
 <td><strong><a href="https://bnhd.pages.dev/deck">bnhd.pages.dev/deck</a></strong> — 로그인 필요</td>
 </tr>
 <tr>
@@ -206,16 +207,16 @@ Cloudflare Pages + Functions + D1 하나로 동작하며 <strong>총 운영 비�
 <h2 id="readme-사용-흐름"><a class="anchor" href="#readme-사용-흐름" aria-hidden="true">#</a>사용 흐름</h2>
 <ol>
 <li><strong>가입</strong> — 운영자에게 받은 초대코드 + 내가 정한 숫자 4자리 암호 → 유저코드(4자리) 자동 발급 + <strong>복구키</strong>(오프라인 백업용, 1회만 표시) 발급. 브라우저에 저장되며, 유저코드+암호만 기억하면 어느 기기에서든 로그인. 복구키는 유저코드·암호를 모두 잊었을 때 재설정하는 유일한 수단.</li>
-<li><strong>입력</strong> — 상품 페이지 <strong>링크를 붙여넣으면 AI가 초안을 채운다</strong>. 그다음은 <strong>순서대로 확인만</strong> 하면 된다 — 로스터리·산지 → 가공·품종 → 로스팅일 → 플레이버·이름 → 로스팅 레벨 → 상세(선택) 순으로 한 번에 한 단계씩 열리고, <strong>각 단계는 건너뛸 수 있다</strong>. 상세 단계는 값이 있는 칸만 펼쳐 두고, 나머지(랏·고도·농장·생산자·세부 프로세싱·세부 지역·가공소·프로젝트·블렌드 구성 등)는 &quot;+ 항목 추가&quot;로 필요한 것만 꺼낸다 — 원두마다 주는 정보가 달라 고정 칸은 대부분 빈 채로 남기 때문이다. 칸마다 추천 칩(산지·가공·품종·로스팅일 스테퍼·로스팅 레벨 등)이 붙어 대부분 타이핑 없이 채워지고, AI가 채운 칸에는 &quot;확인&quot; 표시가 남아 무엇을 검토해야 하는지 드러난다. 링크가 막히는 사이트는 같은 칸에 페이지 내용을 그대로 붙여넣으면 된다 — 링크든 본문이든 한 칸에서 받는다. 같은 상품 페이지로 이미 등록한 원두가 있으면 가져오기 전에 알려 준다. 등록 버튼을 누르면 서버가 KEY(<code>{유저코드}{연도}-{순번}</code>)를 채번한다. 언제든 &quot;처음부터&quot;(입력 화면)나 &quot;새 원두 등록&quot;(인쇄 화면)으로 다시 시작할 수 있다.<ul>
-<li><strong>자동 채우기</strong>: 상품 페이지 URL 또는 붙여넣은 텍스트에서 휴리스틱 파서가 빈 칸을 채움 — &quot;라벨: 값&quot;이 한 줄에 붙은 형식뿐 아니라, 라벨과 값이 서로 다른 블록(줄)으로 나뉘는 사이트 구조도 인식한다. <strong>AI 인식은 키가 없어도 하루 10번</strong>(계정별) 쓸 수 있다 — 서비스 키로 서버가 대신 부른다. 더 쓰려면 설정에서 본인 Google AI 키를 넣으면 되고, 그 경우 브라우저에서 Google로 직접 전송돼 제한이 없다(키는 브라우저에만 저장). 한도를 다 쓰면 규칙 기반 인식으로 자동으로 내려간다 — 어느 경우에도 채우기는 동작한다.</li>
+<li><strong>입력</strong> — 상품 페이지 <strong>링크를 붙여넣으면 AI가 초안을 채운다</strong>. 그다음은 <strong>순서대로 확인만</strong> 하면 된다 — 로스터리·산지 → 가공·품종 → 로스팅일 → 플레이버·이름 → 로스팅 레벨 → 상세(선택) 순으로 한 번에 한 단계씩 열리고, <strong>각 단계는 건너뛸 수 있다</strong>. 상세 단계는 값이 있는 칸만 펼쳐 두고, 나머지(랏·고도·농장·생산자·세부 프로세싱·세부 지역·가공소·프로젝트·블렌드 구성 등)는 &quot;+ 항목 추가&quot;로 필요한 것만 꺼낸다 — 원두마다 주는 정보가 달라 고정 칸은 대부분 빈 채로 남기 때문이다. 칸마다 추천 칩(산지·가공·품종·로스팅일 스테퍼·로스팅 레벨 등)이 붙어 대부분 타이핑 없이 채워지고, AI가 채운 칸에는 &quot;확인&quot; 표시가 남아 무엇을 검토해야 하는지 드러난다. 링크가 막히는 사이트는 같은 칸에 페이지 내용을 그대로 붙여넣으면 된다 — 링크든 본문이든 한 칸에서 받는다. <strong>사진도 된다</strong> — 원두 봉투를 찍거나, 상세 정보가 통이미지인 페이지에서 원두 정보 부분을 캡처해 같은 칸에 붙여넣거나 &quot;사진으로 채우기&quot;로 고르면 AI가 읽는다(긴 변 1,536px로 줄여 보내고, 하루 한도는 텍스트와 같은 1회로 센다 — 페이지 통째처럼 아주 긴 이미지는 줄이면 글자가 뭉개져 받지 않고 부분 캡처를 안내한다). 사진은 AI만 읽을 수 있어 한도를 다 쓰면 본인 키나 붙여넣기로 안내한다. 같은 상품 페이지로 이미 등록한 원두가 있으면 가져오기 전에 알려 준다. 등록 버튼을 누르면 서버가 KEY(<code>{유저코드}{연도}-{순번}</code>)를 채번한다. 언제든 &quot;처음부터&quot;(입력 화면)나 &quot;새 원두 등록&quot;(인쇄 화면)으로 다시 시작할 수 있다.<ul>
+<li><strong>자동 채우기</strong>: 상품 페이지 URL 또는 붙여넣은 텍스트에서 휴리스틱 파서가 빈 칸을 채움 — &quot;라벨: 값&quot;이 한 줄에 붙은 형식뿐 아니라, 라벨과 값이 서로 다른 블록(줄)으로 나뉘는 사이트 구조도 인식한다. <strong>AI 인식은 키가 없어도 하루 10번, 한 달 30번까지</strong>(계정별) 쓸 수 있다 — 서비스 키로 서버가 대신 부른다. 본인 Google AI 키로 제한 없이 쓰는 길은 화면에서 권하지 않고 설정의 <strong>실험 · 개발자 기능</strong>(<code>/lab/?dev=1</code>)에만 둔다 — 그 경우 브라우저에서 Google로 직접 전송되고 키는 브라우저에만 저장된다. 한도를 다 쓰면 규칙 기반 인식으로 자동으로 내려간다 — 어느 경우에도 채우기는 동작한다.</li>
 <li><strong>로고 재사용</strong>: 로스터리 이름을 입력한 상태에서 로고를 올리면 서버(D1)에 저장되어, 다음부터 어느 기기에서든 이름만 입력하면 자동 적용. 로스터리 이름도 내 등록 이력에서 자동 제안.</li>
 <li><strong>기타 정보</strong>: 개인 감상평이 아니라 산지·로스터리·생산자의 스토리나 배경 정보를 적는 칸(예: &quot;About Beans&quot; 형식의 소개글) — QR 조회 페이지에 공개 표시된다. 자동 채우기가 상품 페이지의 소개글(About/Description/Story 등)도 후보로 인식한다.</li>
 </ul>
 </li>
 <li><strong>라벨 인쇄</strong> — 등록으로 KEY가 확정되면 인쇄 화면으로 넘어간다. 미리보기가 곧 찍힐 라벨이고, 소분 용량만 고르면 <strong>Niimbot 라벨 프린터로 바로 인쇄</strong>한다(Chrome·Edge, USB 또는 블루투스). 글꼴·크기·표시 항목은 &quot;라벨 도안 바꾸기&quot;에 접혀 있고 마지막 설정이 그대로 이어진다. **다시 인쇄할 때는 덱 카드 메뉴의 &quot;라벨 인쇄&quot;**로 그 원두의 인쇄 화면을 연다(프린터 연결은 랩 페이지를 벗어나면 끊겨, 덱을 오가면 프린터를 다시 고른다). 인쇄에는 설정이 없다(흑백·다이컷·기기 기본 농도, QR은 기기 해상도(203·300dpi) 격자에 스냅하고 인쇄 직전 디코드 검증). 라벨 글꼴은 감열 인쇄에 맞춰 굵기를 보정한 **IBM Plex Sans Condensed(기본) · IBM Plex Serif · IBM Plex Mono(OFL)**를 라벨에 심어 어느 기기에서든 같은 모양으로 찍는다. Web Serial·Web Bluetooth가 없는 Safari(iPhone은 브라우저 무관)에서는 직접 인쇄가 안 되므로 PNG를 내려받아 프린터 앱으로 찍는다. **소분 용량(<code>NET</code>, 필수, 기본 20g)**과 **소분일(<code>PACKED</code>, 기본값 오늘)**은 DB에 저장하지 않고 이 화면에서만 입력해 라벨에 인쇄하므로, 같은 KEY로 용량만 바꿔 여러 장 바로 뽑을 수 있다. 크기는 <code>40×20</code>(기본)·<code>50×30</code>·<code>50×60</code> 중 고르고, <code>40×20</code>·<code>50×30</code>은 <strong>가로 / 세로 방향</strong>을 전환할 수 있다(세로 도안은 기존 가로 롤 용지에 90° 회전해 그대로 인쇄하는 옵션 제공). 라벨 디자인은 **분류 띠(8종)**를 기본으로 써서 등록 시 선택한 원두 분류(싱글/블렌드 · 디카페인 · 인퓨즈드)를 별도 분류 텍스트 없이 띠 모양만으로 구분하고, <strong>향미 노트</strong>는 모든 사이즈에서 필수 표시하며 로스터리는 <code>[ROASTERY]</code> 형식으로 표기한다. 텍스트 줄바꿈은 어절 단위로만 진행하고 타이틀이 넘치면 폰트 크기를 줄여 맞춘다. 부제목·스펙 항목은 <strong>기본으로 전부 켜져 있고</strong>(값 없는 항목은 자동 제외), 자리가 모자라면 우선순위 낮은 스펙부터 꺼지며(↑↓로 순서 조정) 그 항목은 옵션에 &quot;자리 부족으로 꺼짐&quot;으로 보인다. 기존 베이직 유형·인쇄 색상·글자 크기 조정·로고 옵션은 <strong>실험 · 개발자 기능</strong>으로 숨겨 두었다(<code>/lab/?dev=1</code> 또는 관리자 설정 메뉴). QR은 스캔에 필요한 크기(300dpi 약 8.5mm / 203dpi 약 9.4mm)로 모든 사이즈에 동일하게 고정한다.</li>
 <li><strong>QR만 내려받기 — 선택</strong> — 쓰던 라벨 양식이나 다른 프린터가 있으면 인쇄 화면 아래 &quot;다른 프린터·양식용&quot;에서 인쇄용 QR만 받는다. 인쇄 크기는 <strong>203dpi 도트 격자의 정수배</strong>(약 9.4 / 12.5 / 15.6mm)로만 제시해 모듈 경계가 픽셀에 정확히 떨어지고, <strong>최소 여백(2모듈)이 이미지에 포함</strong>돼 어떤 라벨 소프트웨어에 얹어도 그대로 쓸 수 있다(주변은 흰 바탕이어야 한다 — 라벨의 흰 여백이 나머지를 대신한다). PNG·<strong>SVG(벡터)</strong> 다운로드와 QR 이미지·상세 URL 복사를 제공하며, KEY나 인쇄 크기가 바뀔 때마다 203dpi로 래스터화해 <strong>실제 디코드되는지 자동 검증</strong>한다(타이핑마다 돌지 않는다 — 검증 대상이 라벨 도안이 아니라 QR이기 때문). QR은 KEY를 담으므로 등록 전(예상 KEY)에는 내보내지 않는다 — 확정 전 QR을 인쇄하면 없는 곳을 가리키게 된다.</li>
-<li><strong>유지관리</strong> — 덱(<code>/deck</code>)에서 한다. 카드 메뉴(⋯)에 라벨 인쇄·상세보기·정보 수정·숨기기·삭제가 있고, 인쇄와 수정은 랩을 그 원두로 연다. <strong>CSV 백업 다운로드 / 복원</strong>은 랩 오른쪽 위 설정에 있다(내 유저코드 KEY만, 같은 KEY는 백업 내용으로 덮어쓰기 — 실수 삭제·악의적 변조를 백업 시점으로 되돌림).</li>
-<li><strong>조회</strong> — QR 스캔 → <code>bnhd.pages.dev/{KEY}</code> → 원두 카드(테이스팅 노트·기타 정보 포함). 누구나 볼 수 있고 빈 필드는 자동 숨김. 코드 없이 접속하면 랩(<code>/lab</code>)으로 안내. 조회 카드와 덱(<code>/deck</code>)은 **산지 시그니처 색(작은 스와치·닷)**과 <strong>향미 무드 그라데이션</strong>으로 원두를 구별한다 — 라벨 인쇄 색과는 무관한 화면 전용 표시다(<a href="#design">DESIGN.md</a> §3).</li>
+<li><strong>정리</strong> — 덱(<code>/deck</code>)에서 한다. 카드 메뉴(⋯)에 라벨 인쇄·상세보기·정보 수정·보관·삭제가 있고, 인쇄와 수정은 랩을 그 원두로 연다. <strong>CSV 백업 다운로드 / 복원</strong>은 랩 오른쪽 위 설정에 있다(내 유저코드 KEY만, 같은 KEY는 백업 내용으로 덮어쓰기 — 실수 삭제·악의적 변조를 백업 시점으로 되돌림).</li>
+<li><strong>조회</strong> — QR 스캔 → <code>bnhd.pages.dev/{KEY}</code> → 원두 카드(테이스팅 노트·기타 정보 포함). 누구나 볼 수 있고 빈 필드는 자동 숨김. KEY 없이 접속하면 랩(<code>/lab</code>)으로 안내. 조회 카드와 덱(<code>/deck</code>)은 **산지 시그니처 색(작은 스와치·닷)**과 <strong>향미 무드 그라데이션</strong>으로 원두를 구별한다 — 라벨 인쇄 색과는 무관한 화면 전용 표시다(<a href="#design">DESIGN.md</a> §3).</li>
 </ol>
 <h2 id="readme-구조"><a class="anchor" href="#readme-구조" aria-hidden="true">#</a>구조</h2>
 <p>Cloudflare Pages 프로젝트 하나에 D1(<code>bnhd-v2</code>)과 R2(<code>bnhd-logos</code>)가 붙은 단일 서비스다.</p>
@@ -282,7 +283,7 @@ merge-base가 옛날에 묶인 채 굳고, 다음 승격 PR이 <strong>내용 �
 </li>
 <li><p><strong>의존성 갱신</strong>: <code>.github/dependabot.yml</code>이 매주 월요일 <code>main</code>으로 PR을 연다(액션은 월 1회). 자동 병합은 켜지 않는다 — <code>main</code> 푸시가 프리뷰 배포를 트리거하므로 사람이 검사 결과를 보고 병합한다. Cloudflare 툴체인(<code>wrangler</code>·<code>miniflare</code>·<code>@cloudflare/*</code>)은 한 PR로 묶여 오고, <code>hono</code>·<code>drizzle-orm</code>·<code>zod</code> 같은 런타임 의존성은 API 계약에 닿으므로 개별 PR로 온다.</p>
 </li>
-<li><p><strong>AI 리뷰 루프</strong>: <code>.github/workflows/ai-review.yml</code>이 PR마다 <strong>Gemini 4 Neon</strong>으로 리뷰한다(선정 근거·비용 예측은 #143). 열릴 때는 바뀐 파일 전문까지 실어 전체를, push마다 직전 라운드 이후의 증분을 보고, 앞 라운드 지적이 고쳐졌으면 답글을 달고 스레드를 닫는다. 검증된 수정안은 GitHub suggestion으로 달려 <strong>Commit suggestion</strong> 한 번으로 반영된다. 지적에 동의하지 않으면 <strong>스레드에 이유를 답한다</strong> — 리뷰어가 코드를 다시 보고 수긍(닫기)·하향·유지 중 하나로 답한다(스레드당 3회까지, 그 뒤는 사람 판단). 수렴 여부는 커밋 status <strong><code>AI Review</code></strong> — 열린 지적 중 <code>medium</code> 이상이 있으면 failure. 필수 검사가 아니라 병합을 막지는 않는다. 전체를 다시 보려면 PR에 <code>/gemini review</code> 코멘트. 틀린 지적 스레드를 직접 resolve했다면 <code>/gemini status</code>로 status를 다시 센다(모델 호출 없음 — 스레드 resolve는 Actions 이벤트가 아니라 자동으로는 안 돈다).</p>
+<li><p><strong>AI 리뷰 루프</strong>: <code>.github/workflows/ai-review.yml</code>이 PR마다 <strong>Gemini 4 Neon</strong>으로 리뷰한다(선정 근거·비용 예측은 #143). 열릴 때는 바뀐 파일 전문까지 실어 전체를, push마다 직전 라운드 이후의 증분을 보고, 앞 라운드 지적이 고쳐졌으면 답글을 달고 스레드를 닫는다. 검증된 수정안은 GitHub suggestion으로 달려 <strong>Commit suggestion</strong> 한 번으로 반영된다. 지적에 동의하지 않으면 <strong>스레드에 이유를 답한다</strong> — 리뷰어가 코드를 다시 보고 수긍(닫기)·하향·유지 중 하나로 답한다(스레드당 3회까지, 그 뒤는 사람 판단). 수렴 여부는 커밋 status <strong><code>AI Review</code></strong> — 열린 지적 중 <code>medium</code> 이상이 있으면 failure. 단 검증이 <strong>가능성</strong>(🤔)으로 남긴 지적은 스레드만 남고 막지 않으며, 3라운드 뒤에 올라온 지적은 <code>high</code> 이상만 막는다(상한은 스크립트의 <code>AI_REVIEW_STRICT_ROUNDS</code>, 워크플로가 아직 넘기지 않아 기본 3). 필수 검사가 아니라 병합을 막지는 않는다. 전체를 다시 보려면 PR에 <code>/gemini review</code> 코멘트. 틀린 지적 스레드를 직접 resolve했다면 <code>/gemini status</code>로 status를 다시 센다(모델 호출 없음 — 스레드 resolve는 Actions 이벤트가 아니라 자동으로는 안 돈다).</p>
 <ul>
 <li><strong>키</strong>: Neon은 무료 티어가 없어 키의 Google Cloud 프로젝트에 결제가 필요하다. 서비스 키와 섞이지 않게 Actions secret <code>GEMINI_API_KEY_CI</code>를 따로 두고, <strong>Dependabot PR용으로 Dependabot secrets에도 같은 이름으로</strong> 넣는다(Dependabot이 띄운 실행은 그쪽만 읽는다). 키가 없으면 리뷰 대신 status error가 남는다. 결제가 없는 키면 Neon이 한도 0으로 거절되고 Flash가 대신 리뷰한다(리뷰 하단에 표시).</li>
 <li><strong>손잡이</strong>(Actions 변수): <code>GEMINI_MODEL</code>(기본 <code>gemini-4-neon</code>) · <code>AI_REVIEW_THINKING</code>(<code>LOW</code>·<code>MEDIUM</code>·<code>HIGH</code>·<code>XHIGH</code>, 기본 <code>HIGH</code>) · <code>AI_REVIEW_FAIL_ON</code>(<code>critical</code>·<code>high</code>·<code>medium</code>·<code>low</code>·<code>nit</code>·<code>none</code> 중 차단 기준, 기본 <code>medium</code>). 리뷰마다 하단에 토큰 사용량이 찍힌다.</li>
@@ -305,7 +306,7 @@ merge-base가 옛날에 묶인 채 굳고, 다음 승격 PR이 <strong>내용 �
 </li>
 <li><p><strong>향미 어휘 승격</strong>: 관리 화면 &quot;향미 승격 후보&quot;가 어휘(<code>packages/schema/src/flavor.ts</code>)에 없는데 등록된 노트를 사용자 수 순으로, 건수와 함께 보여 준다. 어휘와 한두 글자 다른 말에는 &quot;오타? →&quot;가 붙는다. <strong>승격은 PR로</strong> — 그 파일에 한 줄 + <code>apps/web/src/lib/coffee-color.ts</code>의 노트 색. 색 없이 노트만 더하면 <code>flavor-coverage.test.ts</code>가 막는다. 오타 후보(<code>Bergamott</code>)는 승격하지 않는다.</p>
 </li>
-<li><p><strong>AI 인식 키(선택)</strong>: <code>npx wrangler pages secret put GEMINI_API_KEY</code> — 키를 넣지 않으면 AI 대행이 503으로 응답하고 클라이언트가 규칙 기반 인식으로 내려가므로 서비스는 그대로 동작한다. 하루 한도는 계정별 10회·전역 100회(<code>packages/api/src/lib/ai-quota.ts</code>) — 무료 등급을 넘겨 조용히 죽는 대신 코드가 먼저 막는다.</p>
+<li><p><strong>AI 인식 키(선택)</strong>: <code>npx wrangler pages secret put GEMINI_API_KEY</code> — 키를 넣지 않으면 AI 대행이 503으로 응답하고 클라이언트가 규칙 기반 인식으로 내려가므로 서비스는 그대로 동작한다. 한도는 계정별 하루 10회·한 달 30회, 전역 하루 200회(<code>packages/api/src/lib/ai-quota.ts</code>) — 무료 등급을 넘겨 조용히 죽는 대신 코드가 먼저 막고, 유료 키로 바꾸면 전역 한도가 곧 지출 상한이 된다. 429 응답의 <code>scope</code>(<code>day</code>·<code>month</code>·<code>service</code>)가 무엇이 바닥났는지 알려 준다.</p>
 </li>
 <li><p><strong>무차별 대입 완화</strong>: 코드 레벨 rate limit 내장(인증 실패 유저코드당 10회/10분·IP당 30회/10분 → 429, D1 카운터). Cloudflare 대시보드 Rate Limiting 룰은 추가 방어층으로 선택 적용.</p>
 </li>
@@ -900,7 +901,10 @@ Medium −.04/×.95 · Medium Dark −.09/×.85 · Dark −.14/×.75 (명도 바
 </ul>
 <h3 id="design-로스팅-레벨-원두-색-견본"><a class="anchor" href="#design-로스팅-레벨-원두-색-견본" aria-hidden="true">#</a>로스팅 레벨 — 원두 색 견본</h3>
 <ul>
-<li>애그트론 6단계(<code>#120 울트라라이트</code> … <code>#45 다크</code>)에 <strong>실제 분쇄 원두 색에 가까운 단색</strong>을 하나씩 준다.
+<li><strong>이름이 먼저, 애그트론은 괄호</strong>(#216) — <code>Light (#85~107)</code>. 봉투에 숫자가 적힌 원두는 드물어 이름으로
+고르고 이름으로 저장한다. 직접 적은 숫자가 있으면 범위 대신 그 숫자(<code>Light (#88)</code>)를 보인다. 자리가 좁은
+덱 카드·인쇄 라벨은 이름만 쓰고, 직접 적은 숫자가 있을 때만 괄호를 붙인다.</li>
+<li>6단계(<code>Ultra Light</code> … <code>Dark</code>)에 <strong>실제 분쇄 원두 색에 가까운 단색</strong>을 하나씩 준다.
 국가·향미와 달리 이 색은 무드가 아니라 <strong>사실</strong>이다 — 그래서 생성하지 않고 손으로 고정한 표다.
 같은 축이 향미 그라데이션도 누른다(위 &quot;로스팅이 누른다&quot;) — 스와치는 사실을, 그늘은 인상을 맡는다.</li>
 <li><strong>구현</strong>: OKLCH, 밝기가 애그트론 순서를 그대로 따른다(숫자가 클수록 밝다). 값의 단일 소스는
@@ -1001,7 +1005,7 @@ overflow-wrap: break-word; /* 단, 한 덩어리가 줄보다 길면(긴 URL 등
 <li><p><strong>랩(화면 전환)</strong> — 단일 컬럼(최대 640px)이되 <strong>한 번에 한 화면만</strong> 보인다: 입력 / 인쇄가 서로를
 가리지 않는다(브라우저 뒤로가기가 이전 화면으로 돌아간다). 여러 카드가 한 페이지에 공존하면
 &quot;지금 무엇을 하는 중인지&quot;가 흐려지기 때문이다.
-페이지마다 맡는 일이 하나다 — <strong>랩은 등록하고 찍는 곳, 덱은 찾아보고 관리하는 곳</strong>이다. 작업마다 시작과 끝을
+페이지마다 맡는 일이 하나다 — <strong>랩은 등록하고 찍는 곳, 덱은 찾아보고 정리하는 곳</strong>이다. 작업마다 시작과 끝을
 한 곳씩만 둔다(#141):</p>
 <div class="table-wrap"><table>
 <thead>
@@ -1027,7 +1031,7 @@ overflow-wrap: break-word; /* 단, 한 덩어리가 줄보다 길면(긴 URL 등
 <td>랩 입력 화면</td>
 </tr>
 <tr>
-<td>숨기기·삭제</td>
+<td>보관·삭제</td>
 <td>덱 카드 메뉴</td>
 <td>덱</td>
 </tr>
@@ -1064,6 +1068,13 @@ QR 크기는 203dpi 도트의 정수배로만 제시하고, 화면에는 dpi·�
 </li>
 <li><p><strong>설정 서랍</strong> — 테마·AI 키·CSV 백업처럼 <strong>지금 할 일과 무관한 것</strong>은 우측 상단의 작은 버튼 뒤로 치운다
 (<a href="apps/lab/src/components/SettingsMenu.tsx">SettingsMenu</a>). 본 화면에 늘 펼쳐 두면 주 동선이 흐려진다.</p>
+</li>
+<li><p><strong>확인 시트</strong> — 되돌리기 어려운 동작(삭제·복원·덮어쓰기·중복 등록)은 브라우저 기본 <code>confirm()</code> 대신 덱 카드
+메뉴와 같은 바텀시트로 묻는다(#197): 제목은 질문, 설명은 결과, 주 동작 버튼은 무엇이 일어나는지 동사로
+(&quot;복원&quot;, &quot;삭제&quot;). 되돌릴 수 없는 동작이면 붉게 그리고 처음 포커스를 취소에 둔다. 더 가벼운 대안이 있으면
+같은 시트에 함께 권한다 — 덱 삭제 시트의 &quot;보관&quot;(라벨을 이미 붙였다면 대개 그쪽이 맞다). 오류는 <code>alert()</code>
+대신 토스트나 그 자리의 상태 문구로. 모양은 theme.css <code>.confirm-*</code>, 구현은 덱
+<a href="apps/web/src/lib/confirm-sheet.ts">confirm-sheet.ts</a> · 랩 <a href="apps/lab/src/components/ConfirmSheet.tsx">ConfirmSheet</a>.</p>
 </li>
 </ul>
 <h3 id="design-필요할-때만-보여준다-점진적-노출"><a class="anchor" href="#design-필요할-때만-보여준다-점진적-노출" aria-hidden="true">#</a>필요할 때만 보여준다 (점진적 노출)</h3>
@@ -1102,6 +1113,53 @@ QR 크기는 203dpi 도트의 정수배로만 제시하고, 화면에는 dpi·�
 <p><strong>기본은 라이트 고정</strong>이다 — OS 다크 설정을 따라가지 않는다. 다크는 설정에서 켜는 선택지이며
 <code>:root[data-theme=&quot;dark&quot;]</code>로만 적용된다(theme.css). 각 HTML의 head에 있는 인라인 스크립트가
 저장값을 첫 페인트 전에 붙여 깜빡임을 막는다 — 블로킹이어야 해서 세 진입점에 같은 사본을 둔다.</p>
+<h3 id="design-용어-화면-readme-문서가-같은-말을-쓴다-203"><a class="anchor" href="#design-용어-화면-readme-문서가-같은-말을-쓴다-203" aria-hidden="true">#</a>용어 — 화면·README·문서가 같은 말을 쓴다 (#203)</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>대상</th>
+<th>쓰는 말</th>
+<th>쓰지 않는 말</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>원두마다 붙는 <code>{유저코드4}{연도2}-{순번3}</code></td>
+<td><strong>원두 KEY</strong> (짧게 KEY)</td>
+<td>코드</td>
+</tr>
+<tr>
+<td>로그인 ID이자 KEY 앞 네 자리</td>
+<td><strong>유저코드</strong></td>
+<td>코드, 아이디</td>
+</tr>
+<tr>
+<td>가입할 때 운영자에게 받는 것</td>
+<td><strong>초대코드</strong></td>
+<td>코드</td>
+</tr>
+<tr>
+<td>덱 안에서 카드를 맨 뒤로 미는 기능(<code>archived</code>)</td>
+<td><strong>보관</strong> · 보관 해제 — QR 카드는 계속 공개라고 함께 알린다</td>
+<td>숨기기</td>
+</tr>
+<tr>
+<td>덱이 하는 일(다시 인쇄·수정·보관·삭제)</td>
+<td><strong>정리</strong></td>
+<td>관리, 유지관리</td>
+</tr>
+<tr>
+<td>운영자 전용 화면</td>
+<td><strong>관리</strong></td>
+<td>—</td>
+</tr>
+<tr>
+<td>서비스 한 줄 소개</td>
+<td><strong>원두 라벨 &amp; 조회</strong></td>
+<td>원두 조회, 원두 라벨 아카이브</td>
+</tr>
+</tbody></table>
+</div><p>&quot;코드&quot;만 따로 쓰지 않는다 — 셋 중 무엇인지 늘 밝힌다. 없는 KEY 안내는 지운 원두의 라벨을 찍은 사람도
+알아듣게 &quot;등록되지 않았거나 삭제된 원두 KEY입니다&quot;로 쓴다. 코드 이름(<code>archived</code>, API 경로)은 바꾸지 않는다.</p>
 <h2 id="design-8-해야-할-것-하지-말-것"><a class="anchor" href="#design-8-해야-할-것-하지-말-것" aria-hidden="true">#</a>8. 해야 할 것 · 하지 말 것</h2>
 <p><strong>Do</strong></p>
 <ul>
@@ -1224,6 +1282,10 @@ QR 크기는 203dpi 도트의 정수배로만 제시하고, 화면에는 dpi·�
 <tbody><tr>
 <td><code>e2e/admin-route.spec.ts</code></td>
 <td>관리 화면으로 가는 길 — 랜딩이 로그인을 알아보고, 관리 화면은 주소(/lab/#admin)를 가진다.</td>
+</tr>
+<tr>
+<td><code>e2e/autofill-fallback.spec.ts</code></td>
+<td>붙여넣기 규칙 인식(AI가 응답하지 않을 때의 대체 경로)과 로스팅일 기본값 표시(#192) — 랩 화면에서 검증한다.</td>
 </tr>
 <tr>
 <td><code>e2e/routing.spec.ts</code></td>

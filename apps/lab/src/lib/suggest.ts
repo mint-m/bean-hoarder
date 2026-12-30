@@ -22,7 +22,7 @@ const PREV_YY = String(Number(YY) - 1).padStart(2, "0");
  */
 export const CHIP_LIMIT = 4;
 
-/** 문자열이면 값=표시, 객체면 표시와 값을 따로 (날짜의 "오늘 → 2026-08-17", 로스팅 레벨 등) */
+/** 문자열이면 값=표시, 객체면 표시와 값을 따로 (날짜의 "오늘 → 2026-08-17" 등) */
 export type ChipOption = string | { label: string; value: string };
 export const optionValue = (o: ChipOption): string => (typeof o === "string" ? o : o.value);
 export const optionLabel = (o: ChipOption): string => (typeof o === "string" ? o : o.label);
@@ -102,13 +102,10 @@ export const VARIETY_OPTIONS: readonly ChipOption[] = [
 ];
 
 /**
- * 로스팅 레벨 추천 — 칩에는 레벨 이름만 보이고, 들어가는 값은 예전 그대로 "#120 (울트라라이트)"다.
+ * 로스팅 레벨 추천 — 칩에 보이는 이름이 곧 들어가는 값이다(#216).
  * 6단계의 단일 소스는 @bnhd/schema/roast (프롬프트·라벨·조회 카드가 함께 쓴다).
  */
-export const ROASTPOINT_OPTIONS: readonly ChipOption[] = ROAST_LEVELS.map((l) => ({
-  label: l.en,
-  value: roastLevelValue(l),
-}));
+export const ROASTPOINT_OPTIONS: readonly ChipOption[] = ROAST_LEVELS.map(roastLevelValue);
 
 export const HARVEST_OPTIONS = [`${PREV_YY}/${YY}`, YY, PREV_YY];
 
@@ -143,14 +140,23 @@ export function packageDateChips(): { label: string; value: string }[] {
   ];
 }
 
-/** 콤마 목록에 항목을 덧붙인다 — 이미 있으면 그대로 둔다(중복 방지). */
+/** 자주 쓰는 플레이버 중 아직 고르지 않은 것 — 이미 담은 노트를 다시 권하면 눌러도 아무 일이 없는 칩이 된다 */
+export function unpickedNotes(options: readonly string[], current: string): string[] {
+  const picked = pickedNoteKeys(current);
+  return options.filter((o) => !picked.has(noteKey(o)));
+}
+
+/**
+ * 같은 노트인지 견주는 열쇠 — 옛 원두의 한글 표기(자스민)도 어휘 영문(Jasmine)과 같게 본다.
+ * collectMyNotes와 같은 기준(parseNotes·canonicalNote)이다. 저장 형식의 구분자는 콤마뿐이다(parseNotes).
+ */
+const noteKey = (n: string): string => canonicalNote(n).toLowerCase();
+const pickedNoteKeys = (current: string): Set<string> => new Set(parseNotes(current).map(noteKey));
+
+/** 콤마 목록에 항목을 덧붙인다 — 이미 있으면(한글 표기로 있어도) 그대로 둔다(중복 방지). */
 export function appendNote(current: string, note: string): string {
-  const segs = current
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (segs.some((s) => s.toLowerCase() === note.toLowerCase())) return current;
-  return [...segs, note].join(", ");
+  if (pickedNoteKeys(current).has(noteKey(note))) return current;
+  return [...parseNotes(current), note].join(", ");
 }
 
 // ── 칩 줄 접기·정렬 ───────────────────────────────────────────

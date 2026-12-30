@@ -33,7 +33,7 @@
   .status { text-align: center; padding: 48px 20px; color: var(--sub); font-size: 14px;
     background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); }
 
-  /* ── 카드 탭 시 상세 이동 전 확인 메뉴 (인쇄·상세보기·수정·숨기기·삭제) ── */
+  /* ── 카드 탭 시 상세 이동 전 확인 메뉴 (인쇄·상세보기·수정·보관·삭제) ── */
   .sheet-backdrop {
     position: fixed; inset: 0; background: var(--scrim);
     opacity: 0; pointer-events: none; transition: opacity var(--t); z-index: 100;
@@ -58,7 +58,18 @@
   }
   .sheet-btn:hover, .sheet-btn:focus-visible { background: var(--hover); }
   .sheet-btn.danger { color: var(--bad); }
+  .sheet-sub { display: block; font-size: 12px; color: var(--sub); margin-top: 2px; }
   .sheet-btn.cancel { color: var(--sub); margin-top: 4px; border-top: 1px solid var(--line); border-radius: 0; }
+
+  /* ── 오류 토스트 — alert() 대신 화면 아래에 잠깐 (src/lib/confirm-sheet.ts showToast) ── */
+  .toast {
+    position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + var(--sp-5));
+    transform: translateX(-50%); width: max-content; max-width: calc(100% - var(--sp-6));
+    background: var(--ink); color: var(--bg); font-size: 13.5px; padding: 10px 16px;
+    border-radius: var(--radius-sm); box-shadow: var(--shadow); z-index: 400;
+    visibility: hidden; opacity: 0; transition: opacity var(--t), visibility var(--t);
+  }
+  .toast.show { visibility: visible; opacity: 1; }
 </style>
 </head>
 <body>
@@ -67,14 +78,14 @@
   <a class="btn" href="/lab">랩 열기 →</a>
 </header>
 <main>
-  <input type="search" id="filter" placeholder="검색 — 산지, 로스터리, 키, 노트…" autocomplete="off" class="hidden">
+  <input type="search" id="filter" placeholder="검색 — 산지, 로스터리, KEY, 노트…" autocomplete="off" class="hidden">
   <label id="note-toggle-row" class="note-toggle hidden">
     <input type="checkbox" id="note-toggle" checked> 카드에 노트 표시
   </label>
   <div id="deck-status" class="status">불러오는 중…</div>
   <div id="deck" class="deck"></div>
 </main>
-<footer>BEAN-HOARDER — 원두 라벨 아카이브</footer>
+<footer>BEAN-HOARDER — 원두 라벨 &amp; 조회</footer>
 
 <div id="sheet-backdrop" class="sheet-backdrop">
   <div class="sheet-panel" role="menu" aria-label="원두 카드 메뉴">
@@ -82,7 +93,7 @@
     <button type="button" class="sheet-btn" data-act="print">라벨 인쇄 →</button>
     <button type="button" class="sheet-btn" data-act="detail">상세보기 →</button>
     <button type="button" class="sheet-btn" data-act="edit">정보 수정 →</button>
-    <button type="button" class="sheet-btn" data-act="archive">숨기기</button>
+    <button type="button" class="sheet-btn" data-act="archive" aria-labelledby="sheet-archive-label" aria-describedby="sheet-archive-sub"><span class="sheet-label" id="sheet-archive-label">보관</span> <span class="sheet-sub" id="sheet-archive-sub">보관해도 QR 카드는 계속 공개돼요</span></button>
     <button type="button" class="sheet-btn danger" data-act="delete">삭제</button>
     <button type="button" class="sheet-btn cancel" data-act="cancel">취소</button>
   </div>

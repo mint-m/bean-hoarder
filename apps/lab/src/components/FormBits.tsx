@@ -1,5 +1,5 @@
 // 폼 공용 부품 — 필드 래퍼와 추천 칩, 날짜 스테퍼.
-// 검증 스텝(ReviewStepper)이 필드마다 같은 결(라벨·필수·AI 채움 표시·추천 칩)을 반복하므로
+// 검증 스텝(ReviewStepper)이 필드마다 같은 결(라벨·필수·채움 출처 표시·추천 칩)을 반복하므로
 // 그 반복을 여기 한 곳에 두고, 스텝 쪽은 "무엇을 묻는가"만 적게 한다.
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isoOffset, shiftIso } from "../lib/format";
@@ -9,7 +9,8 @@ export function Field({
   label,
   required,
   aux,
-  fromAi,
+  tag,
+  estimate,
   invalid,
   plain,
   children,
@@ -17,8 +18,10 @@ export function Field({
   label: string;
   required?: boolean;
   aux?: string;
-  /** AI가 채운 값 — 사용자가 눈으로 확인해야 하는 자리라는 표시 */
-  fromAi?: boolean;
+  /** 자동으로 채운 값의 출처 배지("AI 채움 — 확인" 등) — 사용자가 눈으로 확인해야 하는 자리라는 표시 */
+  tag?: string;
+  /** 배지가 찾은 값이 아니라 넣어 둔 추정값을 가리킨다 — 출처 배지보다 눈에 띄게 그린다 */
+  estimate?: boolean;
   /** 확인을 시도했는데 비어 있는 필수 칸 — 어디를 채워야 하는지 가리킨다 */
   invalid?: boolean;
   /**
@@ -41,7 +44,7 @@ export function Field({
           {label}
           {required && <span className="req">*</span>}
         </span>
-        {fromAi && <span className="ai-tag">AI 채움 — 확인</span>}
+        {tag && <span className={`ai-tag${estimate ? " estimate" : ""}`}>{tag}</span>}
         {aux && <span className="label-aux">{aux}</span>}
       </span>
       {children}

@@ -185,13 +185,23 @@ body {
 /* 화면 머리의 되돌아가기 — 브라우저 뒤로가기와 같은 곳으로 간다 */
 .stage-head {
   margin-bottom: var(--sp-3);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--sp-2);
 }
+a.stage-back {
+  text-decoration: none;
+}
+/* <button>과 <a>가 한 줄에 나란히 서도 굵기가 같게 버튼 기본(600)을 직접 적는다 */
 .stage-back {
   border: 0;
   background: none;
   padding: 6px 2px;
   font-size: 12.5px;
+  font-weight: 600;
   color: var(--sub);
+  white-space: nowrap;
 }
 .stage-back:hover {
   color: var(--ink);
@@ -261,6 +271,16 @@ h2 {
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
   padding: 1px 7px;
+}
+/* 찾은 값이 아니라 넣어 둔 추정값(로스팅일 기본값, #192) — 출처 배지보다 진하게, 점선으로 "아직 아님"을 말한다.
+   오류가 아니므로 --bad를 쓰지 않고, 장식이 아니므로 accent도 쓰지 않는다. */
+.ai-tag.estimate {
+  color: var(--ink);
+  border-style: dashed;
+  border-color: var(--ink);
+}
+.roast-estimate {
+  color: var(--ink);
 }
 .row2 {
   display: grid;
@@ -526,6 +546,7 @@ details.acc > summary {
 }
 .intake-act {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-3);
   margin-top: var(--sp-3);
@@ -715,6 +736,10 @@ details.acc > summary {
 /* 확인이 막힌 이유 — 버튼 바로 위에서 말한다. 한 번 흔들어 눈이 가게 하고 그 뒤엔 조용히 남는다 */
 .step-blocked {
   margin: var(--sp-3) 0 0;
+  /* 칸을 다 채워 문구가 비어도 한 줄 자리를 지킨다 — 아래 버튼이 밀려 올라오지 않게(#204).
+     줄 높이를 못 박아 두어야 문구가 있을 때와 빌 때의 높이가 소수점까지 같다 */
+  line-height: 1.5;
+  min-height: 1.5em;
   color: var(--bad);
   font-size: 12.5px;
   animation: shake 0.32s ease;
@@ -812,7 +837,7 @@ details.acc > summary {
   color: var(--sub);
   margin-bottom: var(--sp-1);
 }
-/* 주소 자체가 도착지로 가는 링크다 — "미리보기" 버튼을 따로 두지 않는 이유 */
+/* 주소 자체가 도착지로 가는 링크다 — 인쇄 화면은 옆에 "카드 보기 ↗"도 함께 둔다 */
 .qr-url {
   display: inline-block;
   font-family: var(--mono);
@@ -920,6 +945,15 @@ details.acc > summary {
 .print-dest button {
   padding: 3px 9px;
   font-size: 11.5px;
+}
+.print-dest .qr-open {
+  font-size: 11.5px;
+  color: var(--sub);
+  white-space: nowrap;
+  text-underline-offset: 3px;
+}
+.print-dest .qr-open:hover {
+  color: var(--ink);
 }
 .print-stage > .card.acc {
   margin-top: var(--sp-4);
@@ -1042,6 +1076,58 @@ details.acc > summary {
   font-size: 12px;
   padding: 5px 12px;
   border-radius: var(--radius-pill);
+}
+
+/* AI 한도 안내 — 화면을 밀지 않고 위에 겹쳐 뜬다. 막혔을 때(.out)만 경고색 */
+.quota-modal {
+  width: min(380px, calc(100vw - 2 * var(--sp-4)));
+  padding: var(--sp-5);
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.quota-modal.out {
+  border: 2px solid var(--bad);
+}
+.quota-modal::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+.quota-modal-title {
+  display: block;
+  padding-right: 40px; /* X와 겹치지 않게 */
+  font-size: 19px;
+  line-height: 1.35;
+}
+.quota-modal.out .quota-modal-title {
+  color: var(--bad);
+}
+.quota-modal p {
+  margin: var(--sp-2) 0 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.quota-modal-x {
+  position: absolute;
+  top: var(--sp-2);
+  right: var(--sp-2);
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  background: none;
+  border: 0;
+  font-size: 16px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .quota-modal[open] {
+    animation: quota-modal-in 0.18s ease;
+  }
+}
+@keyframes quota-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
 }
 
 /* 대문자 체계인 칸(유저코드·복구키·로스터리) — 저장되는 값 자체가 대문자라

@@ -1,5 +1,6 @@
 // "분류 띠" 스타일(기본) 라벨 배치 — 사이즈별 수치(BAND_SPECS)와 SVG 조립.
 import { displayValue, isBlend, stripParen } from "@bnhd/schema/headline";
+import { roastShortText } from "@bnhd/schema/roast";
 import qrcode from "qrcode-generator";
 import {
   BAND_NOTE_CLEAR,
@@ -347,7 +348,11 @@ export function buildBandLabelSVG(row, design, logoDataUrl, opts = {}) {
 
   // 1) 상단 원산지 줄 — 블렌드·디카페인·인퓨즈드는 분류 띠로만 표현하고 별도 텍스트를 붙이지 않는다.
   // 감열 인쇄에서 과도한 굵기(700)는 획이 번지므로 원산지는 Medium(500), 강조는 SemiBold(600), 본문은 Regular(400)를 쓴다.
-  const headerText = bandHeaderText(row);
+  // 주 타이틀이 원산지 자체로 떨어지면(지역·농장 등이 없는 원두) 같은 말을 두 줄로 쓰지 않는다 — 윗줄을 빼고
+  // 타이틀을 올린다(#202).
+  const { title, usedField } = bandTitleOf(row, cls);
+  const originText = bandHeaderText(row);
+  const headerText = originText && title.toUpperCase() === originText ? "" : originText;
   if (headerText) {
     els.push(
       txt(M, B.originY, headerText, B.originSize, {
@@ -362,7 +367,6 @@ export function buildBandLabelSVG(row, design, logoDataUrl, opts = {}) {
 
   // 2) 주 타이틀 (Yirgacheffe / Signature No.01 …) — 상단 원산지 줄이 없으면 QR 상단과 맞춰 올린다
   // 어절(단어) 단위로만 줄바꿈하고, 어절 단위로도 줄바꿈·배치가 어려우면 글자 크기를 줄여 맞춘다.
-  const { title, usedField } = bandTitleOf(row, cls);
   let y = headerText ? B.titleY : B.titleY - (B.originSize + 0.7);
   if (title) {
     const titleMin = Math.min(1.4, +(S.headline.min * 0.6).toFixed(2));
@@ -412,7 +416,7 @@ export function buildBandLabelSVG(row, design, logoDataUrl, opts = {}) {
   const specPoolKeys = new Set(SPEC_POOL.map(([k]) => k));
   const labelOf = (k) => (SPEC_POOL.find(([key]) => key === k) || [k, k])[1];
   const specVal = (f) => {
-    if (f === "AGTRON") return g(f).split(/\s+/)[0];
+    if (f === "AGTRON") return roastShortText(g(f));
     if (f === "PROCESS" || f === "VARIETY") return displayValue(g(f));
     return g(f);
   };

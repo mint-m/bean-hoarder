@@ -36,6 +36,9 @@ export interface FormState {
 
 export type FormKey = keyof FormState;
 
+/** 자동 채우기의 출처 — 검증 스텝의 배지가 이대로 말한다(#192) */
+export type FillSource = "ai" | "rule";
+
 export function emptyForm(): FormState {
   return {
     ROASTERY: "",
@@ -78,3 +81,9 @@ export interface StatusLine {
   msg: string;
   cls: string; // "ok" | "error" | "loading" | ""
 }
+
+/** 서비스 키 몫 중 무엇이 바닥났나 — /api/extract의 429 응답이 알려 준다(내 하루 · 내 한 달 · 서비스 전체 하루) */
+export type AiQuotaScope = "day" | "month" | "service";
+
+/** 한도 안내 모달에 띄울 것 — 막혔으면 무엇이(out), 얼마 안 남았으면 몇 번(left) */
+export type AiQuotaNotice = { out: AiQuotaScope } | { left: number };

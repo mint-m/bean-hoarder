@@ -1,7 +1,7 @@
 // 기준선 판정만 따로 검증한다 — 나머지(스크롤 구독·클래스 토글)는 실제 브라우저가 필요하지만,
 // "어느 카드가 기준선에 있나"는 순수 계산이라 여기서 경계를 고정할 수 있다.
 import { expect, test } from "vitest";
-import { lineInView, nearestToLine, runwayFor } from "./deck-focus";
+import { lineInView, nearestToLine, runwayFor, targetLine } from "./deck-focus";
 
 test("기준선에 가장 가까운 카드의 인덱스를 고른다", () => {
   expect(nearestToLine([83, 149, 215], 90)).toBe(0);
@@ -42,4 +42,15 @@ test("활주로는 끝까지 스크롤했을 때 마지막 카드를 기준선�
   // 카드 1장: 활주로가 덱 높이를 채울 뿐 스크롤 범위는 0이다
   expect(190 + runwayFor(107, 190, 427, 107, 246)).toBeLessThanOrEqual(427);
   expect(reach(107, 190, 427, 107, 246)).toBe(107);
+});
+
+// 낮은 화면에서 60% 지점이 덱 바닥 가까이 오면, 펼친 카드 하단이 덱 하단 페이드(28px)에 덮였다(#208).
+test("기준선 상한은 펼친 카드 하단이 페이드 띠 위에 오게 한다", () => {
+  // 덱 400px, 카드 180px, 페이드 28px → 카드 하단(선 + 90)이 372px(=400−28)을 넘지 않는다
+  expect(targetLine(390, 107, 400, 180, 28)).toBe(282);
+  expect(targetLine(390, 107, 400, 180, 28) + 90).toBeLessThanOrEqual(400 - 28);
+  // 화면이 넉넉하면 60% 지점 그대로
+  expect(targetLine(250, 107, 800, 180, 28)).toBe(250);
+  // 덱이 너무 낮으면 출발점에 고정
+  expect(targetLine(250, 107, 200, 180, 28)).toBe(107);
 });
