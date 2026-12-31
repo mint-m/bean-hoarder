@@ -3,7 +3,8 @@
 // 렌더러는 하나뿐이다: buildLabelSVG(기기 dpi 스냅) → renderCanvas(기기 dpi) → 1비트 흑백 → verifyQr → 전송.
 // 기종 차이는 연결된 기기의 메타데이터(dpi·출력 방향·헤드 폭)로만 흡수한다 — 모델 이름으로 분기하지 않는다.
 // 사용자가 만질 설정은 두지 않는다 — 흑백 강제, 용지(다이컷 WithGaps), 농도(기기 기본값)는 여기서 정한다.
-// niimbluelib은 버튼을 누를 때 dynamic import로 불러온다(랩 초기 번들에 넣지 않는다).
+// niimbluelib은 인쇄 버튼이 보일 때 dynamic import로 미리 받는다(랩 초기 번들에 넣지 않는다). 누른 뒤에 받으면
+// 느린 회선(폰)에서 기기 선택 창을 열 수 있는 시간(누른 뒤 약 5초)이 지나 연결이 막힌다(#164).
 import {
   buildLabelSVG,
   type LabelDesign,
@@ -33,6 +34,22 @@ const MAX_CROP_MM = 2.5;
 
 type Nav = Navigator & { serial?: unknown; bluetooth?: unknown };
 
+/** iPhone·iPad인지 — iPadOS Safari는 Mac이라고 말하므로 터치 지점 수로 가른다(터치되는 Mac은 없다). */
+export function isIOS(nav: { userAgent: string; maxTouchPoints?: number }): boolean {
+  return (
+    /iPhone|iPad|iPod/.test(nav.userAgent) ||
+    (/Macintosh/.test(nav.userAgent) && (nav.maxTouchPoints ?? 0) > 1)
+  );
+}
+
+/**
+ * 연결 버튼 순서 — 안드로이드는 블루투스가 먼저다. 안드로이드 Chrome에도 navigator.serial이 있지만(138부터)
+ * 공식으로 확인된 건 블루투스 시리얼뿐이라, USB를 앞세우면 폰에서 안 되는 버튼을 먼저 누르게 된다(#164).
+ */
+export function transportOrder(userAgent: string): readonly Transport[] {
+  return /Android/.test(userAgent) ? ["bluetooth", "usb"] : ["usb", "bluetooth"];
+}
+
 /** 이 브라우저에서 쓸 수 있는 연결 방식과, 하나도 없을 때의 이유. */
 export function printSupport(): { usb: boolean; bluetooth: boolean; reason: string } {
   if (typeof window === "undefined" || typeof navigator === "undefined")
@@ -44,13 +61,16 @@ export function printSupport(): { usb: boolean; bluetooth: boolean; reason: stri
       reason: "HTTPS(또는 localhost)에서만 프린터에 연결할 수 있습니다.",
     };
   const nav = navigator as Nav;
+  // iPhone·iPad는 어느 브라우저든 연결 API가 없다 — Chrome을 권하면 깔아도 안 되는 길로 보낸다.
+  const unsupported = isIOS(nav)
+    ? "iPhone·iPad에서는 어떤 브라우저로도 프린터에 바로 연결할 수 없습니다 — 아래 PNG를 저장해 프린터 앱으로 인쇄하세요."
+    : "이 브라우저는 프린터 연결을 지원하지 않습니다 — Chrome이나 Edge를 쓰세요.";
   const usb = "serial" in nav;
   const bluetooth = "bluetooth" in nav;
   return {
     usb,
     bluetooth,
-    reason:
-      usb || bluetooth ? "" : "이 브라우저는 프린터 연결을 지원하지 않습니다 — Chrome이나 Edge를 쓰세요.",
+    reason: usb || bluetooth ? "" : unsupported,
   };
 }
 
@@ -138,6 +158,11 @@ export function getPrinterSnapshot(): PrinterSnapshot {
 }
 
 const loadLib = () => import("@mmote/niimbluelib");
+
+/** 인쇄 코드를 미리 받는다. 실패해도 던지지 않는다 — 버튼을 누르면 connect가 다시 받아 보고 그때 알린다. */
+export async function preloadPrinter(): Promise<void> {
+  await loadLib().catch(() => {});
+}
 
 /** 사용자가 기기 선택 창을 닫은 것 — 오류로 보이지 않는다. 그 밖의 실패(GATT 없음 등)는 그대로 알린다. */
 export class PrintCancelledError extends Error {}

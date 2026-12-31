@@ -7,10 +7,12 @@ import {
   disconnectPrinter,
   getPrinterSnapshot,
   PrintCancelledError,
+  preloadPrinter,
   printLabel,
   printSupport,
   subscribePrinter,
   type Transport,
+  transportOrder,
 } from "../lib/niimbot";
 
 const TRANSPORT_KO: Record<Transport, string> = { usb: "USB", bluetooth: "블루투스" };
@@ -35,6 +37,17 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked }: Prop
   const printer = useSyncExternalStore(subscribePrinter, getPrinterSnapshot);
   const [status, setStatus] = useState<{ msg: string; cls: string }>({ msg: "", cls: "" });
   const [rotateForRoll, setRotateForRoll] = useState(loadRotateForRoll);
+  const canConnect = support.usb || support.bluetooth;
+  // 인쇄 코드를 다 받기 전에는 연결 버튼을 끈다 — 누른 뒤에 받으면 폰에서 기기 선택 창이 막힌다(lib/niimbot 머리 주석)
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!canConnect) return;
+    let alive = true;
+    void preloadPrinter().then(() => alive && setReady(true));
+    return () => {
+      alive = false;
+    };
+  }, [canConnect]);
   const connected = printer.transport;
   const busy = printer.printing;
   const model = printer.model ?? "Niimbot";
@@ -86,7 +99,7 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked }: Prop
     }
   }
 
-  if (!support.usb && !support.bluetooth) {
+  if (!canConnect) {
     return (
       <>
         <div className="btnrow">
@@ -141,12 +154,12 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked }: Prop
             </button>
           </>
         ) : (
-          (["usb", "bluetooth"] as const).map((t) => (
+          transportOrder(navigator.userAgent).map((t) => (
             <button
               key={t}
               type="button"
               className="primary"
-              disabled={busy || blocked || !support[t]}
+              disabled={busy || blocked || !ready || !support[t]}
               title={support[t] ? undefined : "이 브라우저는 이 연결 방식을 지원하지 않습니다."}
               onClick={() => run(t)}
             >
@@ -156,7 +169,7 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked }: Prop
         )}
       </div>
       <div role="status" className={`status-line ${blocked ? "" : status.cls}`}>
-        {blocked ? "" : status.msg}
+        {blocked ? "" : ready ? status.msg : "프린터 연결 준비 중…"}
       </div>
     </>
   );
