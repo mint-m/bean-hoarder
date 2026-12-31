@@ -13,14 +13,16 @@ import {
   SIZE_SPECS,
   withEmbeddedFonts,
 } from "@bnhd/label";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { designForSize, parseSizeGroup, resolveSizeForGroup, SIZE_OPTION_GROUPS } from "../lib/design";
 import { copyText, download } from "../lib/format";
 import { labelFontCss, loadLabelFonts } from "../lib/label-fonts";
+import { printSupport } from "../lib/niimbot";
 import { packageDateChips, WEIGHT_OPTIONS } from "../lib/suggest";
 import type { FormState, StatusLine } from "../types";
 import { CopyButton, Field, SuggestChips } from "./FormBits";
 import PrintButtons from "./PrintButtons";
+import PrintQueue, { type QueueItem } from "./PrintQueue";
 
 interface Props {
   label: { svg: string; content: string };
@@ -45,6 +47,13 @@ interface Props {
   onNew: () => void;
   /** 복원한 값을 다시 읽는 중 — 미리보기가 복원 전 값이라 인쇄·내려받기를 잠시 막는다 */
   syncing?: boolean;
+  /** 덱에서 여러 장 골라 온 원두들(#202) — 한 장이면 비어 있다 */
+  queue: QueueItem[];
+  /** 연속 인쇄의 다음 원두 — 마지막이면 null */
+  nextKey: string | null;
+  onPick: (key: string) => void;
+  /** Niimbot으로 한 장을 다 찍었다 — 그사이 다른 원두로 넘어갔어도 찍은 원두의 KEY */
+  onPrinted: (key: string) => void;
   /** 표시 정보 등 도안 세부 옵션(DesignCard) — "라벨 도안 바꾸기" 안에 놓인다 */
   children?: ReactNode;
   /** QR만 내보내기(QrExport) */
@@ -55,6 +64,12 @@ export default function PrintPanel(p: Props) {
   const detailUrl = `${p.site}/${p.confirmedKey}`;
   const hasWeight = !!p.printWeight.trim();
   const blocked = !hasWeight || !!p.syncing;
+  // 프린터에 연결할 수 없는 브라우저(iPhone·Safari)에서는 PNG가 인쇄로 가는 유일한 길이라 주 버튼이 된다(#202)
+  const [canConnect] = useState(() => {
+    const s = printSupport();
+    return s.usb || s.bluetooth;
+  });
+  const next = p.queue.find((q) => q.key === p.nextKey);
   // 미리보기가 인쇄와 같은 글꼴로 보이게 — 실리면 브라우저가 알아서 다시 그린다.
   useEffect(() => {
     void loadLabelFonts();
@@ -99,6 +114,10 @@ export default function PrintPanel(p: Props) {
       <div role="status" className={`status-line ${p.status.cls}`}>
         {p.status.msg}
       </div>
+
+      {p.queue.length > 1 && (
+        <PrintQueue items={p.queue} current={p.confirmedKey} disabled={!!p.syncing} onPick={p.onPick} />
+      )}
 
       <div className="label-split">
         <div className="label-split-col">
@@ -146,11 +165,18 @@ export default function PrintPanel(p: Props) {
 
       {p.syncing && <p className="hint">복원한 값을 확인하는 중입니다 — 확인되면 인쇄할 수 있습니다.</p>}
 
-      <PrintButtons row={p.row} design={p.design} logoDataUrl={p.logoDataUrl} blocked={blocked} />
+      <PrintButtons
+        row={p.row}
+        design={p.design}
+        logoDataUrl={p.logoDataUrl}
+        blocked={blocked}
+        onPrinted={p.onPrinted}
+      />
 
       <div className="btnrow">
         <button
           type="button"
+          className={canConnect ? undefined : "primary"}
           disabled={blocked}
           onClick={async () =>
             download(`${p.confirmedKey}_${p.design.size}.png`, await renderPngBlob(await svgWithFonts(), 203))
@@ -183,6 +209,19 @@ export default function PrintPanel(p: Props) {
           SVG
         </button>
       </div>
+
+      {next && (
+        <div className="btnrow">
+          <button
+            type="button"
+            className="queue-next"
+            disabled={!!p.syncing}
+            onClick={() => p.onPick(next.key)}
+          >
+            다음 원두 — {next.title} →
+          </button>
+        </div>
+      )}
 
       {/* 주소 자체가 도착지로 가는 링크다 — 스캔하면 무엇이 뜨는지 여기서 바로 열어 본다 */}
       <div className="qr-field print-dest">

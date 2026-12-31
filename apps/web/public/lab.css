@@ -206,6 +206,34 @@ a.stage-back {
 .stage-back:hover {
   color: var(--ink);
 }
+/* 연속 인쇄(#202) — 덱에서 골라 온 원두들. 지금 것은 채우고, 찍은 것은 ✓ */
+.print-queue {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: var(--sp-2) 0 0;
+  padding: 0;
+}
+.print-queue button {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: var(--radius-pill);
+}
+.print-queue button[aria-current="true"] {
+  background: var(--ink);
+  color: var(--bg);
+}
+.queue-next {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .stage-foot {
   display: flex;
   flex-wrap: wrap;

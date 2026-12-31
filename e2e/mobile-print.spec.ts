@@ -80,3 +80,123 @@ test.describe("안드로이드 Chrome", () => {
     await expect(stage.getByRole("button", { name: /Niimbot · 블루투스/ })).toBeEnabled();
   });
 });
+
+/** API로 원두를 하나 등록하고 KEY를 돌려준다 */
+async function createBean(page: Page, name: string): Promise<string> {
+  const token = await page.evaluate(() => localStorage.getItem("bh_session"));
+  const res = await page.request.post("/api/beans", {
+    headers: { Authorization: `Bearer ${token}` },
+    data: {
+      ROASTERY: "QUEUE ROASTERY",
+      ORIGIN: "KENYA",
+      COFFEE_NAME: `${name} ${Date.now().toString(36)}`,
+      VARIETY: "SL28",
+      PROCESS: "Washed",
+      ROAST_DATE: "26.06.01",
+    },
+  });
+  return ((await res.json()) as { key: string }).key;
+}
+
+test.describe("연속 인쇄(#202)", () => {
+  test.use(pixel);
+
+  test("덱에서 여러 장 골라 프린터를 한 번만 연결하고 차례로 인쇄한다", async ({ page }) => {
+    await openAndroidPrint(page);
+    const second = await createBean(page, "Queue");
+
+    await page.goto("/deck");
+    const card = (key: string) => page.locator(`.wcard[data-key="${key}"]`);
+    await page.locator("#filter").fill("TEST26-001");
+    await card("TEST26-001").locator(".wcard-menu").tap();
+    await page.getByRole("button", { name: "여러 장 골라 인쇄" }).tap();
+    await expect(page.locator("#pick-count")).toHaveText("1개 골랐습니다");
+    // 검색으로 카드를 다시 그려도 먼저 고른 것은 남고, 카드를 눌러도 상세로 떠나지 않는다
+    await page.locator("#filter").fill(second);
+    await card(second).tap();
+    await expect(card(second)).toHaveAttribute("aria-checked", "true");
+    await expect(page.locator("#pick-count")).toHaveText("2개 골랐습니다");
+    await page.getByRole("button", { name: "인쇄 화면으로 →" }).tap();
+
+    const stage = page.locator(".print-stage");
+    await expect(stage).toContainText("2개 중 1번째");
+    await expect(stage).toContainText("확정 KEY TEST26-001");
+    await stage.getByRole("button", { name: /Niimbot · 블루투스/ }).tap();
+    await expect(stage.getByText("인쇄했습니다.")).toBeVisible({ timeout: 30_000 });
+
+    await stage.getByRole("button", { name: /^다음 원두/ }).tap();
+    await expect(stage).toContainText(`확정 KEY ${second}`);
+    await expect(stage).toContainText("2개 중 2번째 · 1개 인쇄함");
+    await expect(stage.getByRole("button", { name: /^다음 원두/ })).toHaveCount(0);
+    await stage.getByRole("button", { name: /라벨 인쇄 \(B1 PRO · 블루투스\)/ }).tap();
+    await expect(stage).toContainText("2개 인쇄함", { timeout: 30_000 });
+
+    const state = await fakeState(page);
+    expect(state.chooserOpened).toBe(1);
+    expect(state.pages.map(decodePrinted)).toEqual([
+      expect.stringMatching(/\/TEST26-001$/),
+      expect.stringMatching(new RegExp(`/${second}$`)),
+    ]);
+
+    // 넘겨도 기록을 쌓지 않아 뒤로가기 한 번에 덱이다
+    await page.goBack();
+    await expect(page).toHaveURL(/\/deck$/);
+  });
+
+  test("고른 원두 중 지워진 것은 빼고 알리며, 한 장만 열면 목록이 없다", async ({ page }) => {
+    await openAndroidPrint(page);
+    const second = await createBean(page, "Gone");
+    await page.goto(`/lab/?print=TEST26-998,TEST26-001,${second}`);
+    const stage = page.locator(".print-stage");
+    await expect(stage).toContainText("TEST26-998 는 찾을 수 없어 뺐습니다");
+    await expect(stage).toContainText("2개 중 1번째");
+
+    await page.goto("/lab/?print=TEST26-001");
+    await expect(stage).toContainText("확정 KEY TEST26-001");
+    await expect(stage.getByRole("navigation", { name: "연속 인쇄" })).toHaveCount(0);
+  });
+
+  test("덱: 고르기를 취소하면 카드가 다시 상세로 열린다", async ({ page }) => {
+    await openAndroidPrint(page);
+    await page.goto("/deck");
+    await page.locator("#filter").fill("TEST26-001");
+    const card = page.locator('.wcard[data-key="TEST26-001"]');
+    await card.locator(".wcard-menu").tap();
+    await page.getByRole("button", { name: "여러 장 골라 인쇄" }).tap();
+    await card.tap();
+    await expect(page.getByRole("button", { name: "인쇄 화면으로 →" })).toBeDisabled();
+    await page.locator("#pick-bar").getByRole("button", { name: "취소" }).tap();
+    await expect(page.locator("#pick-bar")).toBeHidden();
+    await expect(card).toHaveAttribute("role", "link");
+    await card.tap();
+    await expect(page).toHaveURL(/\/TEST26-001$/);
+  });
+});
+
+// 엔진은 Chromium이다 — 여기서는 iPhone의 조건(연결 API 없음·UA)에서 안내와 버튼만 본다
+test.describe("iPhone", () => {
+  const { defaultBrowserType: _ios, userAgent, ...iphone } = devices["iPhone 15"];
+  test.use(iphone);
+
+  for (const [browser, ua] of [
+    ["Safari", userAgent],
+    ["Chrome", userAgent.replace(/Version\/[\d.]+/, "CriOS/148.0.0.0")],
+  ] as const) {
+    test.describe(browser, () => {
+      test.use({ userAgent: ua });
+      test(`${browser}: Chrome을 권하지 않고 PNG를 주 버튼으로 둔다`, async ({ page }) => {
+        await page.addInitScript(() => {
+          for (const k of ["serial", "bluetooth"])
+            delete (Navigator.prototype as unknown as Record<string, unknown>)[k];
+        });
+        const stage = await openPrint(page);
+        await expect(stage.getByText(/iPhone·iPad에서는 어떤 브라우저로도/)).toBeVisible();
+        await expect(stage.getByText(/Chrome이나 Edge/)).toHaveCount(0);
+        const png = stage.getByRole("button", { name: "PNG 내려받기" });
+        await expect(png).toHaveClass(/primary/);
+        const [file] = await Promise.all([page.waitForEvent("download"), png.tap()]);
+        expect(file.suggestedFilename()).toBe("TEST26-001_40x20.png");
+      });
+    });
+  }
+});

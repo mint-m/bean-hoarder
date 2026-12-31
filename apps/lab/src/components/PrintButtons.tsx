@@ -25,6 +25,8 @@ interface Props {
   logoDataUrl: string | null;
   /** 아직 인쇄할 수 없는 상태(예: 소분 용량 미입력) — 버튼을 끈다. 이유는 화면이 그 칸 옆에서 말한다 */
   blocked?: boolean;
+  /** 한 장을 다 찍었을 때 — 찍은 라벨의 KEY */
+  onPrinted?: (key: string) => void;
 }
 
 /**
@@ -32,7 +34,7 @@ interface Props {
  * 연결 전에는 USB/블루투스 중 하나를 고르는 버튼, 연결 뒤에는 그 연결로 인쇄하는 버튼과 "연결 끊기".
  * 연결·인쇄 상태는 lib/niimbot의 모듈 상태를 구독한다 — 기기가 끊기거나 다른 화면에서 인쇄 중이면 여기도 바로 반영된다.
  */
-export default function PrintButtons({ row, design, logoDataUrl, blocked }: Props) {
+export default function PrintButtons({ row, design, logoDataUrl, blocked, onPrinted }: Props) {
   const support = printSupport();
   const printer = useSyncExternalStore(subscribePrinter, getPrinterSnapshot);
   const [status, setStatus] = useState<{ msg: string; cls: string }>({ msg: "", cls: "" });
@@ -81,6 +83,7 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked }: Prop
     setStatus({ msg: connected ? "인쇄 중…" : `${TRANSPORT_KO[t]}로 연결 중…`, cls: "" });
     try {
       await printLabel(t, row, design, logoDataUrl, { rotate90: rotatable && rotateForRoll });
+      if (row.KEY) onPrinted?.(row.KEY);
       setStatus({
         msg: gen === targetGen.current ? "인쇄했습니다." : `직전 라벨(${what})을 인쇄했습니다.`,
         cls: "ok",
