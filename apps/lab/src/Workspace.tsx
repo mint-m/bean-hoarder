@@ -616,6 +616,8 @@ export default function Workspace({
     } else {
       setListFailed(false);
       setBeans(list);
+      // 연속 인쇄 목록에서도 사라진 원두를 뺀다 — 남기면 "다음 원두"가 없는 원두에서 막힌다
+      setPrintQueue((q) => keepInQueue(q, list));
       const re = new RegExp(`^${account.usercode}${YY}-(\\d{3})$`);
       let max = 0;
       for (const b of list) {
@@ -651,8 +653,6 @@ export default function Workspace({
       setStatus({ msg: missingMsg(key), cls: "error" });
       return;
     }
-    // 연속 인쇄 목록에서도 사라진 원두를 뺀다 — 남기면 "다음 원두"가 없는 원두에서 막힌다
-    setPrintQueue((q) => keepInQueue(q, list));
     const { next } = rowToForm(row);
     const saved = savedFormRef.current;
     if ((Object.keys(next) as FormKey[]).every((k) => next[k] === saved[k])) return; // 이 원두는 복원으로 바뀌지 않았다

@@ -77,6 +77,28 @@ test.describe("안드로이드 Chrome", () => {
     await expect(stage.getByText("인쇄했습니다.")).toBeVisible({ timeout: 30_000 });
   });
 
+  test("인쇄 화면을 다시 열 때는 준비 문구 없이 바로 연결할 수 있다", async ({ page }) => {
+    const stage = await openAndroidPrint(page);
+    const connect = stage.getByRole("button", { name: /Niimbot · 블루투스/ });
+    await expect(connect).toBeEnabled();
+    await page.getByRole("button", { name: "← 입력으로" }).tap();
+    await expect(stage).toHaveCount(0);
+
+    // 잠깐 떴다 사라지는 것도 잡게 화면이 바뀔 때마다 본다
+    await page.evaluate(() => {
+      const w = window as unknown as { sawPreparing: boolean };
+      w.sawPreparing = false;
+      new MutationObserver(() => {
+        if (document.body.textContent?.includes("프린터 연결 준비 중")) w.sawPreparing = true;
+      }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    });
+    await page.getByRole("button", { name: "라벨 인쇄 →" }).tap();
+    await expect(connect).toBeEnabled();
+    expect(await page.evaluate(() => (window as unknown as { sawPreparing: boolean }).sawPreparing)).toBe(
+      false,
+    );
+  });
+
   test("인쇄 도중 연결이 끊기면 실패를 알리고 다시 연결할 수 있다", async ({ page }) => {
     const stage = await openAndroidPrint(page, { dropAfterRows: 40 });
     await stage.getByRole("button", { name: /Niimbot · 블루투스/ }).tap();
@@ -100,6 +122,15 @@ async function createBean(page: Page, name: string): Promise<string> {
     },
   });
   return ((await res.json()) as { key: string }).key;
+}
+
+/** 다른 탭에서 지운 것처럼 — 랩 화면은 모르게 API로 지운다 */
+async function deleteBean(page: Page, key: string): Promise<void> {
+  const token = await page.evaluate(() => localStorage.getItem("bh_session"));
+  const res = await page.request.delete(`/api/bean/${key}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  expect(res.ok()).toBe(true);
 }
 
 test.describe("연속 인쇄(#202)", () => {
@@ -128,6 +159,9 @@ test.describe("연속 인쇄(#202)", () => {
     await stage.getByRole("button", { name: /Niimbot · 블루투스/ }).tap();
     await expect(stage.getByText("인쇄했습니다.")).toBeVisible({ timeout: 30_000 });
 
+    // 내려가 있던 화면이 맨 위로 돌아오는지 보려면 먼저 내려가 있어야 한다
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
     await stage.getByRole("button", { name: /^다음 원두/ }).tap();
     await expect(stage).toContainText(`확정 KEY ${second}`);
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
@@ -167,6 +201,25 @@ test.describe("연속 인쇄(#202)", () => {
     await expect(page.getByText("TEST26-997, TEST26-998 를 찾을 수 없습니다")).toBeVisible();
   });
 
+  test("다른 탭에서 지운 원두는 수정 저장 뒤 목록에서 빠진다", async ({ page }) => {
+    await openAndroidPrint(page);
+    const first = await createBean(page, "Save First");
+    const gone = await createBean(page, "Save Gone");
+    const last = await createBean(page, "Save Last");
+    await page.goto(`/lab/?print=${first},${gone},${last}`);
+    const stage = page.locator(".print-stage");
+    await expect(stage).toContainText("3개 중 1번째");
+    await deleteBean(page, gone);
+
+    await page.getByRole("button", { name: "← 입력으로" }).tap();
+    await page.locator(".step-head").first().tap();
+    await page.getByPlaceholder("SEY", { exact: true }).fill("QUEUE ROASTERY 2");
+    await page.getByRole("button", { name: /^수정 저장/ }).tap();
+    await expect(stage).toContainText("2개 중 1번째");
+    await stage.getByRole("button", { name: /^다음 원두/ }).tap();
+    await expect(stage).toContainText(`확정 KEY ${last}`);
+  });
+
   test("인쇄 도중 복원으로 사라진 원두는 건너뛰고 다음 원두로 넘어간다", async ({ page }) => {
     await openAndroidPrint(page);
     const gone = await createBean(page, "Restore Gone");
@@ -175,11 +228,7 @@ test.describe("연속 인쇄(#202)", () => {
     const stage = page.locator(".print-stage");
     await expect(stage.getByRole("button", { name: /^다음 원두/ })).toContainText("Restore Gone");
 
-    const token = await page.evaluate(() => localStorage.getItem("bh_session"));
-    const del = await page.request.delete(`/api/bean/${gone}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    expect(del.ok()).toBe(true);
+    await deleteBean(page, gone);
     await page.getByRole("button", { name: "설정" }).tap();
     const downloading = page.waitForEvent("download");
     await page.getByRole("button", { name: "백업 다운로드" }).tap();
