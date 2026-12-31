@@ -157,7 +157,15 @@ export function getPrinterSnapshot(): PrinterSnapshot {
   return snapshot;
 }
 
-const loadLib = () => import("@mmote/niimbluelib");
+let libLoaded = false;
+const loadLib = async () => {
+  const lib = await import("@mmote/niimbluelib");
+  libLoaded = true;
+  return lib;
+};
+
+/** 인쇄 코드를 이미 받았는지 — 인쇄 화면을 다시 열 때 준비 문구가 깜빡이지 않게 첫 렌더부터 안다. */
+export const isPrinterLoaded = (): boolean => libLoaded;
 
 /** 인쇄 코드를 미리 받는다. 실패해도 던지지 않는다 — 버튼을 누르면 connect가 다시 받아 보고 그때 알린다. */
 export async function preloadPrinter(): Promise<void> {

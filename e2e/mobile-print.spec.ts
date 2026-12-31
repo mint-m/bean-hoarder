@@ -61,7 +61,9 @@ test.describe("안드로이드 Chrome", () => {
 
   // 기기 선택 창은 누른 효력(약 5초) 안에서만 열린다 — 인쇄 코드를 누른 뒤에 받으면 느린 회선에서 창이 안 뜬다
   test("인쇄 코드가 늦게 와도 첫 탭에 기기 선택 창이 열린다", async ({ page }) => {
+    let delayed = 0;
     await page.route(/\/lab\/assets\/cjs-.*\.js$/, async (route) => {
+      delayed += 1;
       await new Promise((r) => setTimeout(r, 7_000));
       await route.continue();
     });
@@ -69,6 +71,8 @@ test.describe("안드로이드 Chrome", () => {
     await stage.getByRole("button", { name: /Niimbot · 블루투스/ }).tap({ timeout: 20_000 });
     // 이 동안 화면을 확인하지 않는다 — Playwright의 확인은 사용자 조작으로 쳐서 누른 효력을 되살린다
     await new Promise((r) => setTimeout(r, 8_500));
+    // 빌드가 파일 이름을 바꾸면 아무것도 늦추지 못한 채 통과한다 — 늦춘 요청이 있었는지부터 본다
+    expect(delayed).toBeGreaterThan(0);
     expect((await fakeState(page)).chooserOpened).toBe(1);
     await expect(stage.getByText("인쇄했습니다.")).toBeVisible({ timeout: 30_000 });
   });
@@ -126,6 +130,7 @@ test.describe("연속 인쇄(#202)", () => {
 
     await stage.getByRole("button", { name: /^다음 원두/ }).tap();
     await expect(stage).toContainText(`확정 KEY ${second}`);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
     await expect(stage).toContainText("2개 중 2번째 · 1개 인쇄함");
     await expect(stage.getByRole("button", { name: /^다음 원두/ })).toHaveCount(0);
     await stage.getByRole("button", { name: /라벨 인쇄 \(B1 PRO · 블루투스\)/ }).tap();
@@ -154,6 +159,42 @@ test.describe("연속 인쇄(#202)", () => {
     await page.goto("/lab/?print=TEST26-001");
     await expect(stage).toContainText("확정 KEY TEST26-001");
     await expect(stage.getByRole("navigation", { name: "연속 인쇄" })).toHaveCount(0);
+  });
+
+  test("고른 원두가 모두 없으면 고른 KEY를 전부 알린다", async ({ page }) => {
+    await openAndroidPrint(page);
+    await page.goto("/lab/?print=TEST26-997,TEST26-998");
+    await expect(page.getByText("TEST26-997, TEST26-998 를 찾을 수 없습니다")).toBeVisible();
+  });
+
+  test("인쇄 도중 복원으로 사라진 원두는 건너뛰고 다음 원두로 넘어간다", async ({ page }) => {
+    await openAndroidPrint(page);
+    const gone = await createBean(page, "Restore Gone");
+    const last = await createBean(page, "Restore Last");
+    await page.goto(`/lab/?print=TEST26-001,${gone},${last}`);
+    const stage = page.locator(".print-stage");
+    await expect(stage.getByRole("button", { name: /^다음 원두/ })).toContainText("Restore Gone");
+
+    const token = await page.evaluate(() => localStorage.getItem("bh_session"));
+    const del = await page.request.delete(`/api/bean/${gone}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(del.ok()).toBe(true);
+    await page.getByRole("button", { name: "설정" }).tap();
+    const downloading = page.waitForEvent("download");
+    await page.getByRole("button", { name: "백업 다운로드" }).tap();
+    const file = await (await downloading).path();
+    await page.getByLabel("복원할 CSV 파일").setInputFiles(file);
+    await page
+      .getByRole("dialog", { name: "백업으로 복원할까요?" })
+      .getByRole("button", { name: "복원", exact: true })
+      .tap();
+    await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
+    await page.keyboard.press("Escape");
+
+    await expect(stage).toContainText("2개 중 1번째");
+    await stage.getByRole("button", { name: /^다음 원두/ }).tap();
+    await expect(stage).toContainText(`확정 KEY ${last}`);
   });
 
   test("덱: 고르기를 취소하면 카드가 다시 상세로 열린다", async ({ page }) => {

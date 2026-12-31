@@ -23,7 +23,7 @@ import { clearDraft, type Draft, peekDraft, saveDraft } from "./lib/draft";
 import { findDuplicate } from "./lib/duplicate";
 import { capitalizeNoteSegments, dotToIso, isoOffset, isoToDot, parseIso, withUnit } from "./lib/format";
 import { geminiExtract } from "./lib/gemini";
-import { nextInQueue, parsePrintKeys } from "./lib/print-queue";
+import { keepInQueue, nextInQueue, parsePrintKeys } from "./lib/print-queue";
 import type { WriteGate } from "./lib/restoring";
 import { collectMyNotes, DEFAULT_PRINT_WEIGHT } from "./lib/suggest";
 import {
@@ -645,11 +645,14 @@ export default function Workspace({
     if (!row) {
       // 복원한 목록에 이 원두가 없다 — 다른 화면에서 지웠을 수 있다. 없는 KEY의 QR을 인쇄하지 않게 막고 입력으로 물린다.
       setStale("missing");
+      setPrintQueue([]);
       history.replaceState({ bhStage: "input" }, "");
       setStage("input");
       setStatus({ msg: missingMsg(key), cls: "error" });
       return;
     }
+    // 연속 인쇄 목록에서도 사라진 원두를 뺀다 — 남기면 "다음 원두"가 없는 원두에서 막힌다
+    setPrintQueue((q) => keepInQueue(q, list));
     const { next } = rowToForm(row);
     const saved = savedFormRef.current;
     if ((Object.keys(next) as FormKey[]).every((k) => next[k] === saved[k])) return; // 이 원두는 복원으로 바뀌지 않았다
@@ -705,12 +708,13 @@ export default function Workspace({
     // 여러 장 중 지워진 원두는 건너뛴다 — 전부 없을 때만 못 열었다고 한다
     const found = queue.filter((k) => beans?.some((b) => b.KEY === k));
     const key = found[0] ?? deepLink.key;
+    const asked = found.length || queue.length < 2 ? key : queue.join(", ");
     setDeepLink(null);
     if (!beans) {
       // 주소와 보관한 초안은 그대로 둔다 — 일시적인 실패라면 새로고침이 곧 재시도다
       linkHeld.current = true;
       setAutofillStatus({
-        msg: `원두를 불러오지 못해 ${key} 를 열 수 없습니다. 새로고침해 보세요.`,
+        msg: `원두를 불러오지 못해 ${asked} 를 열 수 없습니다. 새로고침해 보세요.`,
         cls: "error",
       });
       return;
@@ -719,7 +723,7 @@ export default function Workspace({
     history.replaceState({ bhStage: "input" }, "", location.pathname);
     if (!beans.some((b) => b.KEY === key)) {
       abandonPendingOpen(); // 지워진 원두의 초안은 되살릴 곳이 없다
-      setAutofillStatus({ msg: `${key} 를 찾을 수 없습니다 — 이미 삭제됐을 수 있어요.`, cls: "error" });
+      setAutofillStatus({ msg: `${asked} 를 찾을 수 없습니다 — 이미 삭제됐을 수 있어요.`, cls: "error" });
     } else if (act === "edit") {
       const d = editDraft.current?.key === key ? editDraft.current : null;
       // 저장된 값은 방금 읽은 서버 값으로 두고 폼만 고치던 값으로 — 그래서 "수정 있음"으로 남아 인쇄가 막힌다
@@ -1065,8 +1069,13 @@ export default function Workspace({
   /** 연속 인쇄 — 화면을 떠나지 않고 다른 원두로 바꾼다. 기록을 쌓지 않아 뒤로가기는 여전히 덱으로 간다 */
   function openQueued(key: string) {
     if (restoreLocked() || savingRef.current) return;
-    if (loadBean(key)) setStatus({ msg: "", cls: "" });
-    else setStatus({ msg: missingMsg(key), cls: "error" });
+    if (!loadBean(key)) {
+      setStatus({ msg: missingMsg(key), cls: "error" });
+      return;
+    }
+    setStatus({ msg: "", cls: "" });
+    // "다음 원두" 버튼은 화면 아래에 있다 — 바뀐 원두의 KEY와 미리보기부터 보이게 올린다
+    window.scrollTo({ top: 0 });
   }
 
   function loadBeanForEdit(key: string, draftForm?: FormState) {

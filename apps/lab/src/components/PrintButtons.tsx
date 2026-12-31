@@ -6,6 +6,7 @@ import { loadRotateForRoll, saveRotateForRoll } from "../lib/design";
 import {
   disconnectPrinter,
   getPrinterSnapshot,
+  isPrinterLoaded,
   PrintCancelledError,
   preloadPrinter,
   printLabel,
@@ -41,7 +42,7 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked, onPrin
   const [rotateForRoll, setRotateForRoll] = useState(loadRotateForRoll);
   const canConnect = support.usb || support.bluetooth;
   // 인쇄 코드를 다 받기 전에는 연결 버튼을 끈다 — 누른 뒤에 받으면 폰에서 기기 선택 창이 막힌다(lib/niimbot 머리 주석)
-  const [ready, setReady] = useState(false);
+  const [ready, setReady] = useState(isPrinterLoaded);
   useEffect(() => {
     if (!canConnect) return;
     let alive = true;

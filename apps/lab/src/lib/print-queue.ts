@@ -18,3 +18,9 @@ export function nextInQueue(queue: readonly string[], current: string): string |
   const i = queue.indexOf(current);
   return i < 0 ? null : (queue[i + 1] ?? null);
 }
+
+/** 아직 있는 원두만 남긴 목록 — 한 장 이하로 줄면 연속 인쇄가 아니므로 비운다 */
+export function keepInQueue(queue: string[], beans: readonly { KEY: string }[]): string[] {
+  const kept = queue.filter((k) => beans.some((b) => b.KEY === k));
+  return kept.length > 1 ? kept : [];
+}
