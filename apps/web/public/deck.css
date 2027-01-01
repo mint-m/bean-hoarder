@@ -179,6 +179,23 @@ footer {
 .wcard:hover .wcard-menu {
   opacity: 1;
 }
+/* 여러 장 골라 인쇄(#202) — 고르는 동안 메뉴를 감추고, 스택에서 늘 보이는 밴드의 KEY 앞에 ✓를 둔다 */
+.deck.picking .wcard-menu {
+  display: none;
+}
+.wcard.picked::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  border-radius: inherit;
+  pointer-events: none;
+}
+.wcard.picked .w-key::before {
+  content: "✓ ";
+  color: var(--accent);
+  font-weight: 700;
+}
 /* 터치 기기는 호버가 없으므로 메뉴 버튼을 항상 보이게 둔다 */
 @media (hover: none) {
   .wcard-menu {

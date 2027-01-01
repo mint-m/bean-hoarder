@@ -6,6 +6,7 @@ import { FIELD_LABELS_KO, parseBeanText } from "@bnhd/autofill";
 import type { AiImage, AiInput } from "@bnhd/autofill/ai";
 import { buildLabelSVG, buildQrSVG, type LabelDesign, SPEC_POOL, SUB_POOL, verifyQr } from "@bnhd/label";
 import { canonicalizeNotes, parseNotes, serializeNotes } from "@bnhd/schema/flavor";
+import { buildHeadline, type HeadlineRow } from "@bnhd/schema/headline";
 import { canonicalRoast } from "@bnhd/schema/roast";
 import type { Account } from "@bnhd/session";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -22,6 +23,7 @@ import { clearDraft, type Draft, peekDraft, saveDraft } from "./lib/draft";
 import { findDuplicate } from "./lib/duplicate";
 import { capitalizeNoteSegments, dotToIso, isoOffset, isoToDot, parseIso, withUnit } from "./lib/format";
 import { geminiExtract } from "./lib/gemini";
+import { keepInQueue, nextInQueue, parsePrintKeys } from "./lib/print-queue";
 import type { WriteGate } from "./lib/restoring";
 import { collectMyNotes, DEFAULT_PRINT_WEIGHT } from "./lib/suggest";
 import {
@@ -90,14 +92,13 @@ type StaleReason = null | "reread" | "missing";
 // 한 번에 한 맥락만 보여준다 — 입력하다가 인쇄가 같이 눈에 들어오면 무엇을 하던 중인지 흐려진다.
 type Stage = "input" | "print";
 
-/** 덱에서 넘어온 요청 — `?edit=KEY`(정보 수정) 또는 `?print=KEY`(재인쇄) */
-function readDeepLink(): { act: "edit" | "print"; key: string } | null {
+/** 덱에서 넘어온 요청 — `?edit=KEY`(정보 수정) 또는 `?print=KEY[,KEY…]`(재인쇄, 여러 장이면 차례로) */
+function readDeepLink(): { act: "edit" | "print"; key: string; queue: string[] } | null {
   const q = new URLSearchParams(location.search);
-  for (const act of ["edit", "print"] as const) {
-    const key = q.get(act);
-    if (key) return { act, key };
-  }
-  return null;
+  const edit = q.get("edit");
+  if (edit) return { act: "edit", key: edit, queue: [] };
+  const queue = parsePrintKeys(q.get("print") ?? "");
+  return queue[0] ? { act: "print", key: queue[0], queue } : null;
 }
 
 /**
@@ -110,7 +111,7 @@ function initialOpen(usercode: string): { link: ReturnType<typeof readDeepLink>;
   if (!draft) return { link, draft: null };
   if (draft.key) {
     if (link && !(link.act === "edit" && link.key === draft.key)) return { link, draft: null };
-    return { link: link ?? { act: "edit", key: draft.key }, draft };
+    return { link: link ?? { act: "edit", key: draft.key, queue: [] }, draft };
   }
   return link ? { link, draft: null } : { link: null, draft };
 }
@@ -198,6 +199,9 @@ export default function Workspace({
   const [focusField, setFocusField] = useState<{ key: FormKey; seq: number } | undefined>();
   const focusSeq = useRef(1);
   const [stage, setStage] = useState<Stage>("input");
+  // 덱에서 여러 장 골라 온 원두들(#202)과 그중 이 화면에서 인쇄를 마친 것 — 한 장만 열었으면 비어 있다
+  const [printQueue, setPrintQueue] = useState<string[]>([]);
+  const [printedKeys, setPrintedKeys] = useState<ReadonlySet<string>>(new Set());
   // 덱에서 넘어온 원두 — 원두 목록이 도착해 열 때까지 빈 등록 화면 대신 기다리는 중임을 보인다
   const [deepLink, setDeepLink] = useState(opening.link);
   // 수정 중이던 원두의 초안 — 덱 링크가 그 원두를 연 직후 그 위에 덮는다
@@ -612,6 +616,8 @@ export default function Workspace({
     } else {
       setListFailed(false);
       setBeans(list);
+      // 연속 인쇄 목록에서도 사라진 원두를 뺀다 — 남기면 "다음 원두"가 없는 원두에서 막힌다
+      setPrintQueue((q) => keepInQueue(q, list));
       const re = new RegExp(`^${account.usercode}${YY}-(\\d{3})$`);
       let max = 0;
       for (const b of list) {
@@ -641,6 +647,7 @@ export default function Workspace({
     if (!row) {
       // 복원한 목록에 이 원두가 없다 — 다른 화면에서 지웠을 수 있다. 없는 KEY의 QR을 인쇄하지 않게 막고 입력으로 물린다.
       setStale("missing");
+      setPrintQueue([]);
       history.replaceState({ bhStage: "input" }, "");
       setStage("input");
       setStatus({ msg: missingMsg(key), cls: "error" });
@@ -697,13 +704,17 @@ export default function Workspace({
   // biome-ignore lint/correctness/useExhaustiveDependencies: 목록 도착·실패 시 1회만 실행 (loadBean*은 렌더마다 새로 만들어져 의존성에 넣으면 반복 실행된다)
   useEffect(() => {
     if (!deepLink || (!beans && !listFailed)) return;
-    const { act, key } = deepLink;
+    const { act, queue } = deepLink;
+    // 여러 장 중 지워진 원두는 건너뛴다 — 전부 없을 때만 못 열었다고 한다
+    const found = queue.filter((k) => beans?.some((b) => b.KEY === k));
+    const key = found[0] ?? deepLink.key;
+    const asked = found.length || queue.length < 2 ? key : queue.join(", ");
     setDeepLink(null);
     if (!beans) {
       // 주소와 보관한 초안은 그대로 둔다 — 일시적인 실패라면 새로고침이 곧 재시도다
       linkHeld.current = true;
       setAutofillStatus({
-        msg: `원두를 불러오지 못해 ${key} 를 열 수 없습니다. 새로고침해 보세요.`,
+        msg: `원두를 불러오지 못해 ${asked} 를 열 수 없습니다. 새로고침해 보세요.`,
         cls: "error",
       });
       return;
@@ -712,7 +723,7 @@ export default function Workspace({
     history.replaceState({ bhStage: "input" }, "", location.pathname);
     if (!beans.some((b) => b.KEY === key)) {
       abandonPendingOpen(); // 지워진 원두의 초안은 되살릴 곳이 없다
-      setAutofillStatus({ msg: `${key} 를 찾을 수 없습니다 — 이미 삭제됐을 수 있어요.`, cls: "error" });
+      setAutofillStatus({ msg: `${asked} 를 찾을 수 없습니다 — 이미 삭제됐을 수 있어요.`, cls: "error" });
     } else if (act === "edit") {
       const d = editDraft.current?.key === key ? editDraft.current : null;
       // 저장된 값은 방금 읽은 서버 값으로 두고 폼만 고치던 값으로 — 그래서 "수정 있음"으로 남아 인쇄가 막힌다
@@ -727,6 +738,14 @@ export default function Workspace({
       // 기록을 쌓지 않는다 — 브라우저 뒤로가기가 등록 화면이 아니라 떠나온 덱으로 돌아가게
       history.replaceState({ bhStage: "print" }, "");
       setStage("print");
+      if (found.length > 1) setPrintQueue(found);
+      const gone = queue.filter((k) => !found.includes(k));
+      if (gone.length) {
+        setStatus({
+          msg: `${gone.join(", ")} 는 찾을 수 없어 뺐습니다 — 이미 삭제됐을 수 있어요.`,
+          cls: "error",
+        });
+      }
     }
   }, [beans, listFailed, deepLink]);
 
@@ -957,6 +976,8 @@ export default function Workspace({
     setLogoStatus({ msg: "", cls: "" });
     setMode("new");
     setConfirmedKey(null);
+    setPrintQueue([]);
+    setPrintedKeys(new Set());
     setStatus({ msg: "", cls: "" });
     setAiFilled(new Set());
     setRoastEstimated(true);
@@ -1043,6 +1064,18 @@ export default function Workspace({
     setFormSeq((s) => s + 1); // 전 스텝을 완료 상태로 다시 구성
     pruneSelections(shown);
     return { retyped };
+  }
+
+  /** 연속 인쇄 — 화면을 떠나지 않고 다른 원두로 바꾼다. 기록을 쌓지 않아 뒤로가기는 여전히 덱으로 간다 */
+  function openQueued(key: string) {
+    if (restoreLocked() || savingRef.current) return;
+    if (!loadBean(key)) {
+      setStatus({ msg: missingMsg(key), cls: "error" });
+      return;
+    }
+    setStatus({ msg: "", cls: "" });
+    // "다음 원두" 버튼은 화면 아래에 있다 — 바뀐 원두의 KEY와 미리보기부터 보이게 올린다
+    window.scrollTo({ top: 0 });
   }
 
   function loadBeanForEdit(key: string, draftForm?: FormState) {
@@ -1421,6 +1454,17 @@ export default function Workspace({
           onBack={() => goStage("input")}
           onNew={startNew}
           syncing={restoreBusy}
+          queue={printQueue.map((key) => {
+            const bean = beans?.find((b) => b.KEY === key);
+            return {
+              key,
+              title: (bean && buildHeadline(bean as HeadlineRow)) || key,
+              printed: printedKeys.has(key),
+            };
+          })}
+          nextKey={nextInQueue(printQueue, confirmedKey)}
+          onPick={openQueued}
+          onPrinted={(key) => setPrintedKeys((prev) => new Set(prev).add(key))}
           qrExport={
             <QrExport
               key={confirmedKey}

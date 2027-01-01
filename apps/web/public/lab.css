@@ -206,6 +206,34 @@ a.stage-back {
 .stage-back:hover {
   color: var(--ink);
 }
+/* 연속 인쇄(#202) — 덱에서 골라 온 원두들. 지금 것은 채우고, 찍은 것은 ✓ */
+.print-queue {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: var(--sp-2) 0 0;
+  padding: 0;
+}
+.print-queue button {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: var(--radius-pill);
+}
+.print-queue button[aria-current="true"] {
+  background: var(--ink);
+  color: var(--bg);
+}
+.queue-next {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .stage-foot {
   display: flex;
   flex-wrap: wrap;
@@ -456,6 +484,12 @@ details.adv summary {
   font-size: 12px;
   color: var(--sub);
   margin: var(--sp-3) 0 var(--sp-2);
+}
+.print-guide ol {
+  padding-left: 1.4em;
+}
+.print-guide li + li {
+  margin-top: var(--sp-1);
 }
 details.acc > summary {
   font-size: 13px;
@@ -816,7 +850,7 @@ details.acc > summary {
   border-radius: var(--radius-sm);
   padding: 8px;
 }
-.qr-img svg {
+.qr-img img {
   display: block;
   width: 100%;
   height: auto;
@@ -1042,7 +1076,7 @@ details.acc > summary {
 }
 /* 라벨도 인쇄물이라 미리보기는 흰 바탕 고정 — 높이는 비율에 맡기고(max-height로 자르면 세로 라벨에 가짜 좌우 여백이 생긴다)
    컨테이너 max-width를 PrintPanel이 라벨 비율에 맞춰 정한다. */
-.preview-wrap svg {
+.preview-wrap img {
   display: block;
   width: 100%;
   height: auto;

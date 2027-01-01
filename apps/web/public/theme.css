@@ -180,6 +180,14 @@ textarea {
     font-size: 16px;
   }
 }
+/* iOS의 날짜 칸은 기본 모양이 제 폭을 고집해 width: 100%를 무시하고 카드 밖으로 삐져나온다(#164) */
+@supports (-webkit-touch-callout: none) {
+  input[type="date"] {
+    -webkit-appearance: none;
+    appearance: none;
+    min-width: 0;
+  }
+}
 input:focus-visible,
 textarea:focus-visible {
   outline: 2px solid var(--focus-ring);

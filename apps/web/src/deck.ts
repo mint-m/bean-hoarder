@@ -9,6 +9,8 @@ import { sortBeans, walletCardHTML } from "./lib/wallet-card";
 
 let account: Account = loadSession();
 let allBeans: HeadlineRow[] = [];
+// 여러 장 골라 인쇄(#202) — 고른 순서대로의 KEY. null이면 고르는 중이 아니다
+let picked: string[] | null = null;
 // 카드에 테이스팅 노트 미리보기를 표시할지 — 기본 켜짐, 사용자가 끄면 기억
 let notesEnabled = localStorage.getItem("bh_deck_notes") !== "0";
 
@@ -43,11 +45,15 @@ function renderDeck(beans: HeadlineRow[]): void {
   for (const node of deck.querySelectorAll<HTMLElement>(".wcard")) {
     const key = node.dataset.key as string;
     node.addEventListener("click", () => {
-      location.href = `/${key}`;
+      if (picked) togglePick(key);
+      else location.href = `/${key}`;
     });
     node.addEventListener("keydown", (e) => {
       if (e.target !== node) return; // 메뉴 버튼에 포커스 중이면 카드 자체의 엔터 동작을 건너뜀
-      if (e.key === "Enter") {
+      if (picked && (e.key === " " || e.key === "Enter")) {
+        e.preventDefault();
+        togglePick(key);
+      } else if (e.key === "Enter") {
         e.preventDefault();
         location.href = `/${key}`;
       }
@@ -58,7 +64,43 @@ function renderDeck(beans: HeadlineRow[]): void {
     });
   }
   disposeCardFocus = enableCardFocus(deck);
+  paintPicks();
 }
+
+// ── 여러 장 골라 인쇄(#202) ──
+// 고른 KEY들로 랩의 인쇄 화면을 한 번만 연다 — 그 안에서 차례로 넘기므로 프린터 연결이 끊기지 않는다.
+/** 고르는 중인지와 고른 카드를 화면에 맞춘다 — 검색으로 카드를 다시 그려도 고른 것은 남는다 */
+function paintPicks(): void {
+  el("deck").classList.toggle("picking", picked !== null);
+  el("pick-bar").classList.toggle("hidden", picked === null);
+  for (const node of document.querySelectorAll<HTMLElement>("#deck .wcard")) {
+    const on = !!picked?.includes(node.dataset.key as string);
+    node.classList.toggle("picked", on);
+    // 고르는 동안 카드는 링크가 아니라 체크박스다
+    node.setAttribute("role", picked ? "checkbox" : "link");
+    if (picked) node.setAttribute("aria-checked", String(on));
+    else node.removeAttribute("aria-checked");
+  }
+  const n = picked?.length ?? 0;
+  el("pick-count").textContent = picked ? (n ? `${n}개 골랐습니다` : "인쇄할 원두를 고르세요") : "";
+  el<HTMLButtonElement>("pick-print").disabled = n === 0;
+}
+
+function togglePick(key: string): void {
+  if (!picked) return;
+  picked = picked.includes(key) ? picked.filter((k) => k !== key) : [...picked, key];
+  paintPicks();
+}
+
+function setPicking(keys: string[] | null): void {
+  picked = keys;
+  paintPicks();
+}
+
+el("pick-cancel").addEventListener("click", () => setPicking(null));
+el("pick-print").addEventListener("click", () => {
+  if (picked?.length) location.href = `/lab/?print=${picked.map(encodeURIComponent).join(",")}`;
+});
 
 // ── 카드 메뉴(⋯): 라벨 인쇄 · 상세보기 · 정보 수정 · 보관 · 삭제 ──
 const sheetBackdrop = el("sheet-backdrop");
@@ -187,13 +229,20 @@ for (const btn of sheetBackdrop.querySelectorAll<HTMLButtonElement>(".sheet-btn"
     if (act === "detail") location.href = `/${key}`;
     // 인쇄와 수정은 랩의 일이다 — 프린터 연결·라벨 설정·입력 폼이 모두 랩에 있어 그 원두로 랩을 연다(#141)
     if (act === "print") location.href = `/lab/?print=${encodeURIComponent(key)}`;
+    if (act === "print-many") setPicking([key]);
     if (act === "edit") location.href = `/lab/?edit=${encodeURIComponent(key)}`;
     if (act === "archive") toggleArchive(key);
     if (act === "delete") deleteBeanFromDeck(key);
   });
 }
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") closeSheet();
+  if (e.key !== "Escape") return;
+  if (picked && !sheetBackdrop.classList.contains("open")) setPicking(null);
+  closeSheet();
+});
+// 랩에서 뒤로 왔을 때 브라우저가 화면을 그대로 되살려도 고르던 상태로 남지 않게
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted) setPicking(null);
 });
 
 const SEARCH_FIELDS = [

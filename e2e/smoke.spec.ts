@@ -283,6 +283,7 @@ test("랩: 연결 API가 없는 브라우저에선 인쇄가 꺼지고 PNG로 �
   const stage = page.locator(".print-stage");
   await expect(stage.getByRole("button", { name: "Niimbot으로 인쇄" })).toBeDisabled();
   await expect(stage.getByText(/Chrome이나 Edge/)).toBeVisible();
+  await expect(stage.getByText(/beacio/)).toHaveCount(0);
   await expect(stage.getByRole("button", { name: "PNG 내려받기" })).toBeEnabled();
 });
 
@@ -299,7 +300,7 @@ test("재인쇄: 덱 카드 메뉴에서 인쇄 화면으로 바로 가고, 뒤�
 
   const stage = page.locator(".print-stage");
   await expect(stage).toContainText("TEST26-001");
-  await expect(stage.locator(".preview-wrap svg")).toBeVisible();
+  await expect(stage.locator(".preview-wrap img")).toBeVisible();
   await expect(page.locator(".register-bar")).toHaveCount(0); // 수정 폼을 거치지 않았다
   expect(new URL(page.url()).search, "주소를 정리해 새로고침에 되살아나지 않는다").toBe("");
   const print = stage.getByRole("button", { name: /라벨 인쇄|Niimbot으로 인쇄/ }).first();
@@ -531,8 +532,8 @@ test("랩: 인쇄 화면을 열어 둔 채 CSV를 복원하면 그 원두를 다
   const { key } = (await res.json()) as { key: string };
 
   await page.goto(`/lab/?print=${key}`);
-  const preview = page.locator(".print-stage .preview-wrap svg");
-  await expect(preview).toContainText(before);
+  const preview = page.locator(".print-stage .preview-wrap img");
+  await expect(preview).toHaveAttribute("alt", new RegExp(before));
 
   await page.getByRole("button", { name: "설정" }).click();
   const downloading = page.waitForEvent("download");
@@ -544,7 +545,7 @@ test("랩: 인쇄 화면을 열어 둔 채 CSV를 복원하면 그 원두를 다
 
   await restoreFrom(page, edited);
   await expect(page.getByText(/복원 완료/)).toBeVisible({ timeout: 15_000 });
-  await expect(preview).toContainText(after);
+  await expect(preview).toHaveAttribute("alt", new RegExp(after));
   await expect(page.locator(".print-stage")).toContainText(`복원한 값으로 ${key} 를 다시 불러왔습니다`);
 });
 
@@ -2390,11 +2391,11 @@ test("랩: 퇴역한 용량·소분일은 새 원두엔 비어 있고, 옛 원�
   const packDateVal = await page.locator('.label-split input[type="date"]').inputValue();
   expect(packDateVal).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   // 기본 스타일은 분류 띠(band) — 소분일("Packed")·용량("20g")이 표시되고, 베이직 전환도 동작한다
-  await expect(page.locator(".preview-wrap svg")).toContainText("Packed");
+  await expect(page.locator(".preview-wrap img")).toHaveAttribute("alt", /Packed/);
 
   await page.locator('.label-split input[placeholder="20"]').fill("20");
   await expect(dlBtn).toBeEnabled();
-  await expect(page.locator(".preview-wrap svg")).toContainText("20g");
+  await expect(page.locator(".preview-wrap img")).toHaveAttribute("alt", /20g/);
 
   // 기본 화면에서는 분류 띠 라벨만 사용하며 베이직 유형·색상·글자 크기·로고는 실험·개발자 기능으로 숨긴다
   await expect(page.getByLabel("베이직")).toHaveCount(0);
@@ -2437,10 +2438,10 @@ test("랩: 퇴역한 용량·소분일은 새 원두엔 비어 있고, 옛 원�
   await expect(page.locator('.label-split input[placeholder="20"]')).toHaveValue("150");
   await expect(page.locator('.label-split input[type="date"]')).toHaveValue(packDateVal);
   await expect(page.getByRole("button", { name: "PNG 내려받기" })).toBeEnabled();
-  await expect(page.locator(".preview-wrap svg")).toContainText("150g");
+  await expect(page.locator(".preview-wrap img")).toHaveAttribute("alt", /150g/);
 
   // ③ "생략" 칩으로 소분일을 비우면 라벨에서 소분일(Packed)이 빠진다
   await page.getByRole("group", { name: "소분일 추천" }).getByRole("button", { name: "생략" }).click();
   await expect(page.locator('.label-split input[type="date"]')).toHaveValue("");
-  await expect(page.locator(".preview-wrap svg")).not.toContainText("Packed");
+  await expect(page.locator(".preview-wrap img")).not.toHaveAttribute("alt", /Packed/);
 });

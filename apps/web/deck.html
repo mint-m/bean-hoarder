@@ -61,6 +61,16 @@
   .sheet-sub { display: block; font-size: 12px; color: var(--sub); margin-top: 2px; }
   .sheet-btn.cancel { color: var(--sub); margin-top: 4px; border-top: 1px solid var(--line); border-radius: 0; }
 
+  /* ── 여러 장 골라 인쇄(#202) — 고르는 동안만 아래에 뜨는 막대 ── */
+  .pick-bar {
+    position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + var(--sp-3));
+    transform: translateX(-50%); width: calc(100% - 24px); max-width: 460px; z-index: 90;
+    display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-hover);
+  }
+  .pick-bar.hidden { display: none; }
+  #pick-count { flex: 1; font-size: 13.5px; }
+
   /* ── 오류 토스트 — alert() 대신 화면 아래에 잠깐 (src/lib/confirm-sheet.ts showToast) ── */
   .toast {
     position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + var(--sp-5));
@@ -87,10 +97,17 @@
 </main>
 <footer>BEAN-HOARDER — 원두 라벨 &amp; 조회</footer>
 
+<section id="pick-bar" class="pick-bar hidden" aria-label="인쇄할 원두 고르기">
+  <span id="pick-count" role="status"></span>
+  <button type="button" id="pick-cancel">취소</button>
+  <button type="button" id="pick-print" class="primary">인쇄 화면으로 →</button>
+</section>
+
 <div id="sheet-backdrop" class="sheet-backdrop">
   <div class="sheet-panel" role="menu" aria-label="원두 카드 메뉴">
     <div class="sheet-title" id="sheet-title"></div>
     <button type="button" class="sheet-btn" data-act="print">라벨 인쇄 →</button>
+    <button type="button" class="sheet-btn" data-act="print-many">여러 장 골라 인쇄</button>
     <button type="button" class="sheet-btn" data-act="detail">상세보기 →</button>
     <button type="button" class="sheet-btn" data-act="edit">정보 수정 →</button>
     <button type="button" class="sheet-btn" data-act="archive" aria-labelledby="sheet-archive-label" aria-describedby="sheet-archive-sub"><span class="sheet-label" id="sheet-archive-label">보관</span> <span class="sheet-sub" id="sheet-archive-sub">보관해도 QR 카드는 계속 공개돼요</span></button>

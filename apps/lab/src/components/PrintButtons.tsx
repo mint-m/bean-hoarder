@@ -6,14 +6,44 @@ import { loadRotateForRoll, saveRotateForRoll } from "../lib/design";
 import {
   disconnectPrinter,
   getPrinterSnapshot,
+  isIOS,
+  isPrinterLoaded,
   PrintCancelledError,
+  type PrintSupport,
+  preloadPrinter,
   printLabel,
-  printSupport,
   subscribePrinter,
   type Transport,
+  transportOrder,
 } from "../lib/niimbot";
 
 const TRANSPORT_KO: Record<Transport, string> = { usb: "USB", bluetooth: "블루투스" };
+
+/** iPhone·iPad에서 바로 인쇄하는 길 — 켜면 이 화면의 버튼이 새로고침 없이 켜진다(watchPrintSupport). */
+function BeacioGuide() {
+  return (
+    <details className="adv print-guide">
+      <summary>beacio로 바로 인쇄하는 방법</summary>
+      <ol className="hint">
+        <li>
+          <a href="https://apps.apple.com/app/id6761301368" target="_blank" rel="noopener">
+            App Store에서 beacio 설치 ↗
+          </a>{" "}
+          — 무료, iOS·iPadOS 18 이상
+        </li>
+        <li>
+          Safari에서 이 화면을 열고, 주소창 왼쪽 버튼 → 확장 프로그램 관리에서 beacio를 켭니다. iPad는 설정 →
+          앱 → Safari → 확장 프로그램에서 켭니다.
+        </li>
+        <li>
+          같은 메뉴의 beacio를 눌러 이 사이트를 허용합니다. “Enable Web Bluetooth”가 보이면 그것도 켭니다.
+        </li>
+        <li>이 화면의 인쇄 버튼이 켜지면 눌러서 프린터를 고릅니다.</li>
+      </ol>
+      <p className="hint">beacio는 다른 회사의 앱이며, 블루투스를 쓴 사이트의 주소가 그 회사로 전송됩니다.</p>
+    </details>
+  );
+}
 
 interface Props {
   /** 라벨에 들어가는 값(buildLabelSVG의 row) — 인쇄는 이 값으로 기기 dpi에 맞춘 도안을 다시 굽는다 */
@@ -21,8 +51,12 @@ interface Props {
   /** 인쇄할 라벨 디자인 — 마지막으로 저장된 사이즈·옵션 그대로 */
   design: LabelDesign;
   logoDataUrl: string | null;
+  /** 이 브라우저에서 쓸 수 있는 연결 방식 — 나중에 생길 수도 있어 화면(PrintPanel)이 지켜본다 */
+  support: PrintSupport;
   /** 아직 인쇄할 수 없는 상태(예: 소분 용량 미입력) — 버튼을 끈다. 이유는 화면이 그 칸 옆에서 말한다 */
   blocked?: boolean;
+  /** 한 장을 다 찍었을 때 — 찍은 라벨의 KEY */
+  onPrinted?: (key: string) => void;
 }
 
 /**
@@ -30,11 +64,21 @@ interface Props {
  * 연결 전에는 USB/블루투스 중 하나를 고르는 버튼, 연결 뒤에는 그 연결로 인쇄하는 버튼과 "연결 끊기".
  * 연결·인쇄 상태는 lib/niimbot의 모듈 상태를 구독한다 — 기기가 끊기거나 다른 화면에서 인쇄 중이면 여기도 바로 반영된다.
  */
-export default function PrintButtons({ row, design, logoDataUrl, blocked }: Props) {
-  const support = printSupport();
+export default function PrintButtons({ row, design, logoDataUrl, support, blocked, onPrinted }: Props) {
   const printer = useSyncExternalStore(subscribePrinter, getPrinterSnapshot);
   const [status, setStatus] = useState<{ msg: string; cls: string }>({ msg: "", cls: "" });
   const [rotateForRoll, setRotateForRoll] = useState(loadRotateForRoll);
+  const canConnect = support.usb || support.bluetooth;
+  // 인쇄 코드를 다 받기 전에는 연결 버튼을 끈다 — 누른 뒤에 받으면 폰에서 기기 선택 창이 막힌다(lib/niimbot 머리 주석)
+  const [ready, setReady] = useState(isPrinterLoaded);
+  useEffect(() => {
+    if (!canConnect) return;
+    let alive = true;
+    void preloadPrinter().then(() => alive && setReady(true));
+    return () => {
+      alive = false;
+    };
+  }, [canConnect]);
   const connected = printer.transport;
   const busy = printer.printing;
   const model = printer.model ?? "Niimbot";
@@ -68,6 +112,7 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked }: Prop
     setStatus({ msg: connected ? "인쇄 중…" : `${TRANSPORT_KO[t]}로 연결 중…`, cls: "" });
     try {
       await printLabel(t, row, design, logoDataUrl, { rotate90: rotatable && rotateForRoll });
+      if (row.KEY) onPrinted?.(row.KEY);
       setStatus({
         msg: gen === targetGen.current ? "인쇄했습니다." : `직전 라벨(${what})을 인쇄했습니다.`,
         cls: "ok",
@@ -86,7 +131,7 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked }: Prop
     }
   }
 
-  if (!support.usb && !support.bluetooth) {
+  if (!canConnect) {
     return (
       <>
         <div className="btnrow">
@@ -97,6 +142,7 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked }: Prop
         <div role="status" className="status-line">
           {support.reason}
         </div>
+        {window.isSecureContext && isIOS(navigator) && <BeacioGuide />}
       </>
     );
   }
@@ -141,12 +187,12 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked }: Prop
             </button>
           </>
         ) : (
-          (["usb", "bluetooth"] as const).map((t) => (
+          transportOrder(navigator).map((t) => (
             <button
               key={t}
               type="button"
               className="primary"
-              disabled={busy || blocked || !support[t]}
+              disabled={busy || blocked || !ready || !support[t]}
               title={support[t] ? undefined : "이 브라우저는 이 연결 방식을 지원하지 않습니다."}
               onClick={() => run(t)}
             >
@@ -156,7 +202,7 @@ export default function PrintButtons({ row, design, logoDataUrl, blocked }: Prop
         )}
       </div>
       <div role="status" className={`status-line ${blocked ? "" : status.cls}`}>
-        {blocked ? "" : status.msg}
+        {blocked ? "" : ready ? status.msg : "프린터 연결 준비 중…"}
       </div>
     </>
   );
