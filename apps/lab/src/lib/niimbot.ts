@@ -81,27 +81,17 @@ export type PrintSupport = ReturnType<typeof printSupport>;
 /**
  * 연결 방식이 없던 브라우저에 나중에 생기는지 지켜본다. iPhone Safari의 블루투스 확장 프로그램은 화면이 뜬 뒤에
  * navigator.bluetooth를 넣기도 해서, 처음 한 번만 보면 인쇄 버튼이 새로고침 전까지 꺼져 있다.
- * 처음 10초는 자주, 그 뒤에는 확장 프로그램 메뉴에서 돌아올 때마다 본다. 돌려받은 함수로 멈춘다.
+ * 기한을 두지 않는다 — 안내를 보고 설치·허용하고 오면 몇 분이 지나고, 확장 프로그램 메뉴는 닫혀도 focus 같은
+ * 이벤트가 오지 않을 수 있다. 속성이 있는지만 보므로 계속 봐도 부담이 없다. 돌려받은 함수로 멈춘다.
  */
 export function watchPrintSupport(onFound: (support: PrintSupport) => void): () => void {
-  const events = ["focus", "pageshow", "visibilitychange"];
-  const stop = () => {
-    clearInterval(timer);
-    for (const e of events) window.removeEventListener(e, check, true);
-  };
-  const check = () => {
+  const timer = setInterval(() => {
     const support = printSupport();
     if (!support.usb && !support.bluetooth) return;
-    stop();
+    clearInterval(timer);
     onFound(support);
-  };
-  let left = 40;
-  const timer = setInterval(() => {
-    if (--left <= 0) clearInterval(timer);
-    check();
-  }, 250);
-  for (const e of events) window.addEventListener(e, check, true);
-  return stop;
+  }, 500);
+  return () => clearInterval(timer);
 }
 
 /**

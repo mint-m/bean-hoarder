@@ -142,7 +142,7 @@ export default function PrintButtons({ row, design, logoDataUrl, support, blocke
         <div role="status" className="status-line">
           {support.reason}
         </div>
-        {isIOS(navigator) && <BeacioGuide />}
+        {window.isSecureContext && isIOS(navigator) && <BeacioGuide />}
       </>
     );
   }

@@ -1,6 +1,6 @@
 // 브라우저별 인쇄 안내 — 기기 판별과 연결 버튼 순서(#164).
-import { expect, test } from "vitest";
-import { isIOS, transportOrder } from "./niimbot";
+import { afterEach, expect, test, vi } from "vitest";
+import { isIOS, transportOrder, watchPrintSupport } from "./niimbot";
 
 const UA = {
   iphoneSafari:
@@ -26,4 +26,31 @@ test("폰·태블릿은 블루투스를, 데스크톱은 USB를 앞에 둔다", 
   expect(transportOrder({ userAgent: UA.iphoneSafari, maxTouchPoints: 5 })).toEqual(["bluetooth", "usb"]);
   expect(transportOrder({ userAgent: UA.macSafari, maxTouchPoints: 5 })).toEqual(["bluetooth", "usb"]); // iPadOS
   expect(transportOrder({ userAgent: UA.macSafari, maxTouchPoints: 0 })).toEqual(["usb", "bluetooth"]);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+test("확장 프로그램을 설치하고 몇 분 뒤에 블루투스가 생겨도 한 번 알리고 멈춘다", () => {
+  vi.useFakeTimers();
+  const nav: Record<string, unknown> = { userAgent: UA.iphoneSafari, maxTouchPoints: 5 };
+  vi.stubGlobal("window", { isSecureContext: true });
+  vi.stubGlobal("navigator", nav);
+  const onFound = vi.fn();
+  watchPrintSupport(onFound);
+  vi.advanceTimersByTime(5 * 60_000);
+  expect(onFound).not.toHaveBeenCalled();
+
+  nav.bluetooth = {};
+  vi.advanceTimersByTime(1000);
+  expect(onFound).toHaveBeenCalledExactlyOnceWith({ usb: false, bluetooth: true, reason: "" });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("인쇄 화면을 떠나면 더 지켜보지 않는다", () => {
+  vi.useFakeTimers();
+  watchPrintSupport(vi.fn())();
+  expect(vi.getTimerCount()).toBe(0);
 });
