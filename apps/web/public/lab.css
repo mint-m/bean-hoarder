@@ -485,6 +485,12 @@ details.adv summary {
   color: var(--sub);
   margin: var(--sp-3) 0 var(--sp-2);
 }
+.print-guide ol {
+  padding-left: 1.4em;
+}
+.print-guide li + li {
+  margin-top: var(--sp-1);
+}
 details.acc > summary {
   font-size: 13px;
   font-weight: 700;

@@ -45,9 +45,10 @@ export function isIOS(nav: { userAgent: string; maxTouchPoints?: number }): bool
 /**
  * 연결 버튼 순서 — 안드로이드는 블루투스가 먼저다. 안드로이드 Chrome에도 navigator.serial이 있지만(138부터)
  * 공식으로 확인된 건 블루투스 시리얼뿐이라, USB를 앞세우면 폰에서 안 되는 버튼을 먼저 누르게 된다(#164).
+ * iPhone·iPad도 같다 — 확장 프로그램(beacio)이 넣어 주는 것은 블루투스뿐이다.
  */
-export function transportOrder(userAgent: string): readonly Transport[] {
-  return /Android/.test(userAgent) ? ["bluetooth", "usb"] : ["usb", "bluetooth"];
+export function transportOrder(nav: { userAgent: string; maxTouchPoints?: number }): readonly Transport[] {
+  return /Android/.test(nav.userAgent) || isIOS(nav) ? ["bluetooth", "usb"] : ["usb", "bluetooth"];
 }
 
 /** 이 브라우저에서 쓸 수 있는 연결 방식과, 하나도 없을 때의 이유. */
@@ -61,9 +62,10 @@ export function printSupport(): { usb: boolean; bluetooth: boolean; reason: stri
       reason: "HTTPS(또는 localhost)에서만 프린터에 연결할 수 있습니다.",
     };
   const nav = navigator as Nav;
-  // iPhone·iPad는 어느 브라우저든 연결 API가 없다 — Chrome을 권하면 깔아도 안 되는 길로 보낸다.
+  // iPhone·iPad는 Safari도 Chrome도 연결 API가 없다 — Chrome을 권하면 깔아도 안 되는 길로 보낸다.
+  // Safari에 블루투스 확장 프로그램(beacio)을 켜면 생긴다 — 켜는 순서는 PrintButtons가 펼쳐 보인다.
   const unsupported = isIOS(nav)
-    ? "iPhone·iPad에서는 어떤 브라우저로도 프린터에 바로 연결할 수 없습니다 — 아래 PNG를 저장해 프린터 앱으로 인쇄하세요."
+    ? "iPhone·iPad에서 바로 인쇄하려면 Safari에 beacio 확장 프로그램이 필요합니다 — 없으면 아래 PNG를 저장해 프린터 앱으로 인쇄하세요."
     : "이 브라우저는 프린터 연결을 지원하지 않습니다 — Chrome이나 Edge를 쓰세요.";
   const usb = "serial" in nav;
   const bluetooth = "bluetooth" in nav;
@@ -72,6 +74,34 @@ export function printSupport(): { usb: boolean; bluetooth: boolean; reason: stri
     bluetooth,
     reason: usb || bluetooth ? "" : unsupported,
   };
+}
+
+export type PrintSupport = ReturnType<typeof printSupport>;
+
+/**
+ * 연결 방식이 없던 브라우저에 나중에 생기는지 지켜본다. iPhone Safari의 블루투스 확장 프로그램은 화면이 뜬 뒤에
+ * navigator.bluetooth를 넣기도 해서, 처음 한 번만 보면 인쇄 버튼이 새로고침 전까지 꺼져 있다.
+ * 처음 10초는 자주, 그 뒤에는 확장 프로그램 메뉴에서 돌아올 때마다 본다. 돌려받은 함수로 멈춘다.
+ */
+export function watchPrintSupport(onFound: (support: PrintSupport) => void): () => void {
+  const events = ["focus", "pageshow", "visibilitychange"];
+  const stop = () => {
+    clearInterval(timer);
+    for (const e of events) window.removeEventListener(e, check, true);
+  };
+  const check = () => {
+    const support = printSupport();
+    if (!support.usb && !support.bluetooth) return;
+    stop();
+    onFound(support);
+  };
+  let left = 40;
+  const timer = setInterval(() => {
+    if (--left <= 0) clearInterval(timer);
+    check();
+  }, 250);
+  for (const e of events) window.addEventListener(e, check, true);
+  return stop;
 }
 
 /**

@@ -13,11 +13,11 @@ import {
   SIZE_SPECS,
   withEmbeddedFonts,
 } from "@bnhd/label";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { designForSize, parseSizeGroup, resolveSizeForGroup, SIZE_OPTION_GROUPS } from "../lib/design";
 import { copyText, download } from "../lib/format";
 import { labelFontCss } from "../lib/label-fonts";
-import { printSupport } from "../lib/niimbot";
+import { printSupport, watchPrintSupport } from "../lib/niimbot";
 import { packageDateChips, WEIGHT_OPTIONS } from "../lib/suggest";
 import type { FormState, StatusLine } from "../types";
 import { CopyButton, Field, SuggestChips } from "./FormBits";
@@ -66,10 +66,9 @@ export default function PrintPanel(p: Props) {
   const hasWeight = !!p.printWeight.trim();
   const blocked = !hasWeight || !!p.syncing;
   // 프린터에 연결할 수 없는 브라우저(iPhone·Safari)에서는 PNG가 인쇄로 가는 유일한 길이라 주 버튼이 된다(#202)
-  const [canConnect] = useState(() => {
-    const s = printSupport();
-    return s.usb || s.bluetooth;
-  });
+  const [support, setSupport] = useState(printSupport);
+  const canConnect = support.usb || support.bluetooth;
+  useEffect(() => (canConnect ? undefined : watchPrintSupport(setSupport)), [canConnect]);
   const next = p.queue.find((q) => q.key === p.nextKey);
   const svgWithFonts = async () => withEmbeddedFonts(p.label.svg, await labelFontCss(p.label.svg));
 
@@ -167,6 +166,7 @@ export default function PrintPanel(p: Props) {
         row={p.row}
         design={p.design}
         logoDataUrl={p.logoDataUrl}
+        support={support}
         blocked={blocked}
         onPrinted={p.onPrinted}
       />

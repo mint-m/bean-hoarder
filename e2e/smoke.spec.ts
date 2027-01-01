@@ -283,6 +283,7 @@ test("랩: 연결 API가 없는 브라우저에선 인쇄가 꺼지고 PNG로 �
   const stage = page.locator(".print-stage");
   await expect(stage.getByRole("button", { name: "Niimbot으로 인쇄" })).toBeDisabled();
   await expect(stage.getByText(/Chrome이나 Edge/)).toBeVisible();
+  await expect(stage.getByText(/beacio/)).toHaveCount(0);
   await expect(stage.getByRole("button", { name: "PNG 내려받기" })).toBeEnabled();
 });
 

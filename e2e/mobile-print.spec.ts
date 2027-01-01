@@ -281,8 +281,13 @@ test.describe("iPhone", () => {
             delete (Navigator.prototype as unknown as Record<string, unknown>)[k];
         });
         const stage = await openPrint(page);
-        await expect(stage.getByText(/iPhone·iPad에서는 어떤 브라우저로도/)).toBeVisible();
+        await expect(stage.getByText(/iPhone·iPad에서 바로 인쇄하려면 Safari에 beacio/)).toBeVisible();
         await expect(stage.getByText(/Chrome이나 Edge/)).toHaveCount(0);
+        await stage.getByText("beacio로 바로 인쇄하는 방법").tap();
+        await expect(stage.getByRole("link", { name: /beacio 설치/ })).toHaveAttribute(
+          "href",
+          "https://apps.apple.com/app/id6761301368",
+        );
         const png = stage.getByRole("button", { name: "PNG 내려받기" });
         await expect(png).toHaveClass(/primary/);
         const [file] = await Promise.all([page.waitForEvent("download"), png.tap()]);
@@ -290,6 +295,27 @@ test.describe("iPhone", () => {
       });
     });
   }
+
+  // Safari의 블루투스 확장 프로그램(beacio 등)은 화면이 뜬 뒤에 navigator.bluetooth를 넣기도 한다
+  test("화면이 뜬 뒤에 블루투스가 생겨도 새로고침 없이 인쇄한다", async ({ page }) => {
+    await installFakeNiimbot(page);
+    await page.addInitScript(() => {
+      const late = Object.getOwnPropertyDescriptor(navigator, "bluetooth") as PropertyDescriptor;
+      for (const k of ["serial", "bluetooth"]) {
+        delete (navigator as unknown as Record<string, unknown>)[k];
+        delete (Navigator.prototype as unknown as Record<string, unknown>)[k];
+      }
+      (window as unknown as { __enable: () => void }).__enable = () =>
+        Object.defineProperty(navigator, "bluetooth", late);
+    });
+    const stage = await openPrint(page);
+    await expect(stage.getByRole("button", { name: "Niimbot으로 인쇄" })).toBeDisabled();
+    await page.evaluate(() => (window as unknown as { __enable: () => void }).__enable());
+    await stage.getByRole("button", { name: /Niimbot · 블루투스/ }).tap();
+    await expect(stage.getByText("beacio로 바로 인쇄하는 방법")).toHaveCount(0);
+    await expect(stage.getByText("인쇄했습니다.")).toBeVisible({ timeout: 30_000 });
+    await expect(stage.getByRole("button", { name: "PNG 내려받기" })).not.toHaveClass(/primary/);
+  });
 
   // 다크 모드 확장 프로그램은 페이지에 넣은 SVG의 fill을 바꾼다 — 잉크와 바탕이 같은 색이 돼 라벨이 하얗게만 보였다
   test("확장 프로그램이 SVG 색을 바꿔도 미리보기의 QR이 읽힌다", async ({ page }) => {

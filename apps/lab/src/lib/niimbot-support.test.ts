@@ -21,7 +21,9 @@ test("iPhone은 브라우저와 무관하게, iPad는 Mac이라고 말해도 알
   expect(isIOS({ userAgent: UA.androidChrome, maxTouchPoints: 5 })).toBe(false);
 });
 
-test("안드로이드는 블루투스를, 데스크톱은 USB를 앞에 둔다", () => {
-  expect(transportOrder(UA.androidChrome)).toEqual(["bluetooth", "usb"]);
-  expect(transportOrder(UA.macSafari)).toEqual(["usb", "bluetooth"]);
+test("폰·태블릿은 블루투스를, 데스크톱은 USB를 앞에 둔다", () => {
+  expect(transportOrder({ userAgent: UA.androidChrome, maxTouchPoints: 5 })).toEqual(["bluetooth", "usb"]);
+  expect(transportOrder({ userAgent: UA.iphoneSafari, maxTouchPoints: 5 })).toEqual(["bluetooth", "usb"]);
+  expect(transportOrder({ userAgent: UA.macSafari, maxTouchPoints: 5 })).toEqual(["bluetooth", "usb"]); // iPadOS
+  expect(transportOrder({ userAgent: UA.macSafari, maxTouchPoints: 0 })).toEqual(["usb", "bluetooth"]);
 });
