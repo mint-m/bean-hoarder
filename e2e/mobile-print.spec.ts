@@ -309,4 +309,26 @@ test.describe("iPhone", () => {
     }, shot);
     expect(jsQR(Uint8ClampedArray.from(data), width, height)?.data).toMatch(/\/TEST26-001$/);
   });
+
+  test("내려받기 창에서 '보기'로 연 PNG는 새로고침해도 남아 있다", async ({ page }) => {
+    await page.addInitScript(() => {
+      const create = URL.createObjectURL.bind(URL);
+      URL.createObjectURL = (o: Blob) => {
+        const url = create(o);
+        if (o.type === "image/png") (window as unknown as { __png: string }).__png = url;
+        return url;
+      };
+    });
+    const stage = await openPrint(page);
+    await Promise.all([
+      page.waitForEvent("download"),
+      stage.getByRole("button", { name: "PNG 내려받기" }).tap(),
+    ]);
+    await page.waitForTimeout(1000);
+    const size = await page.evaluate(async () => {
+      const res = await fetch((window as unknown as { __png: string }).__png);
+      return (await res.blob()).size;
+    });
+    expect(size).toBeGreaterThan(0);
+  });
 });

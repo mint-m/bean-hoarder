@@ -99,8 +99,9 @@ export function download(filename: string, blob: Blob | null): void {
   a.href = url;
   a.download = filename;
   a.click();
-  // 즉시 revoke하면 일부 브라우저에서 다운로드가 시작되기 전에 URL이 해제될 수 있다
-  setTimeout(() => URL.revokeObjectURL(url), 100);
+  // 곧바로 revoke하지 않는다 — iPhone Safari는 "보기"로 연 파일을 새로고침할 때 이 주소를 다시 읽어, 지워졌으면
+  // 흰 오류 화면이 된다. 파일이 작아 1분쯤 들고 있어도 부담이 없다.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 /**
