@@ -1,6 +1,7 @@
 // 폰에서 Niimbot 인쇄(#164) — 안드로이드 Chrome 화면·터치로 블루투스 연결부터 전송까지, iPhone은 PNG 안내까지 본다.
 // 프린터는 가짜(fake-niimbot.ts)라 전파·용지·농도는 실기기로 따로 확인한다.
 import { devices, expect, type Page, test } from "@playwright/test";
+import jsQR from "jsqr";
 import { decodePrinted, type FakePrinterOptions, fakeState, installFakeNiimbot } from "./fake-niimbot";
 
 const { defaultBrowserType: _android, ...pixel } = devices["Pixel 7"];
@@ -289,4 +290,23 @@ test.describe("iPhone", () => {
       });
     });
   }
+
+  // 다크 모드 확장 프로그램은 페이지에 넣은 SVG의 fill을 바꾼다 — 잉크와 바탕이 같은 색이 돼 라벨이 하얗게만 보였다
+  test("확장 프로그램이 SVG 색을 바꿔도 미리보기의 QR이 읽힌다", async ({ page }) => {
+    const stage = await openPrint(page);
+    await page.addStyleTag({ content: "svg, svg * { fill: #e8e7e3 !important; }" });
+    const shot = (await stage.locator(".preview-wrap").screenshot()).toString("base64");
+    const { data, width, height } = await page.evaluate(async (b64) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      [canvas.width, canvas.height] = [img.width, img.height];
+      const ctx = canvas.getContext("2d") as CanvasRenderingContext2D;
+      ctx.drawImage(img, 0, 0);
+      const px = ctx.getImageData(0, 0, img.width, img.height);
+      return { data: Array.from(px.data), width: px.width, height: px.height };
+    }, shot);
+    expect(jsQR(Uint8ClampedArray.from(data), width, height)?.data).toMatch(/\/TEST26-001$/);
+  });
 });

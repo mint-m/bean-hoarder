@@ -844,7 +844,7 @@ details.acc > summary {
   border-radius: var(--radius-sm);
   padding: 8px;
 }
-.qr-img svg {
+.qr-img img {
   display: block;
   width: 100%;
   height: auto;
@@ -1070,7 +1070,7 @@ details.acc > summary {
 }
 /* 라벨도 인쇄물이라 미리보기는 흰 바탕 고정 — 높이는 비율에 맡기고(max-height로 자르면 세로 라벨에 가짜 좌우 여백이 생긴다)
    컨테이너 max-width를 PrintPanel이 라벨 비율에 맞춰 정한다. */
-.preview-wrap svg {
+.preview-wrap img {
   display: block;
   width: 100%;
   height: auto;

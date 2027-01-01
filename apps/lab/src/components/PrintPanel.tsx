@@ -13,16 +13,17 @@ import {
   SIZE_SPECS,
   withEmbeddedFonts,
 } from "@bnhd/label";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { designForSize, parseSizeGroup, resolveSizeForGroup, SIZE_OPTION_GROUPS } from "../lib/design";
 import { copyText, download } from "../lib/format";
-import { labelFontCss, loadLabelFonts } from "../lib/label-fonts";
+import { labelFontCss } from "../lib/label-fonts";
 import { printSupport } from "../lib/niimbot";
 import { packageDateChips, WEIGHT_OPTIONS } from "../lib/suggest";
 import type { FormState, StatusLine } from "../types";
 import { CopyButton, Field, SuggestChips } from "./FormBits";
 import PrintButtons from "./PrintButtons";
 import PrintQueue, { type QueueItem } from "./PrintQueue";
+import { SvgImage } from "./SvgImage";
 
 interface Props {
   label: { svg: string; content: string };
@@ -70,10 +71,6 @@ export default function PrintPanel(p: Props) {
     return s.usb || s.bluetooth;
   });
   const next = p.queue.find((q) => q.key === p.nextKey);
-  // 미리보기가 인쇄와 같은 글꼴로 보이게 — 실리면 브라우저가 알아서 다시 그린다.
-  useEffect(() => {
-    void loadLabelFonts();
-  }, []);
   const svgWithFonts = async () => withEmbeddedFonts(p.label.svg, await labelFontCss(p.label.svg));
 
   function selectSize(key: string) {
@@ -157,8 +154,9 @@ export default function PrintPanel(p: Props) {
       </div>
 
       <div className="preview-wrap">
-        {/* biome-ignore lint/security/noDangerouslySetInnerHtml: 라벨 SVG는 우리 렌더러(@bnhd/label)가 escape를 책임지는 신뢰 출력 */}
-        <div style={{ maxWidth: previewMaxW }} dangerouslySetInnerHTML={{ __html: p.label.svg }} />
+        <div style={{ maxWidth: previewMaxW }}>
+          <SvgImage svg={p.label.svg} label="라벨 미리보기" />
+        </div>
       </div>
 
       {!hasWeight && <p className="hint label-net-need">라벨을 출력하려면 소분 용량(g)을 입력하세요.</p>}

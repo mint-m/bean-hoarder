@@ -7,6 +7,7 @@ import { useState } from "react";
 import { copyImage, download } from "../lib/format";
 import type { StatusLine } from "../types";
 import { CopyButton } from "./FormBits";
+import { SvgImage } from "./SvgImage";
 
 interface Props {
   qr: { svg: string; moduleCount: number };
@@ -35,8 +36,9 @@ export default function QrExport(p: Props) {
       <summary>다른 프린터·양식용 — QR만 내려받기</summary>
       <div className="qr-out">
         <div className="qr-visual">
-          {/* biome-ignore lint/security/noDangerouslySetInnerHtml: QR SVG는 우리 렌더러(@bnhd/label)가 만든 신뢰 출력 */}
-          <div className="qr-img" dangerouslySetInnerHTML={{ __html: p.qr.svg }} />
+          <div className="qr-img">
+            <SvgImage svg={p.qr.svg} label="QR 미리보기" />
+          </div>
           <div className={`verify ${p.verify.cls}`}>{p.verify.text}</div>
         </div>
 
